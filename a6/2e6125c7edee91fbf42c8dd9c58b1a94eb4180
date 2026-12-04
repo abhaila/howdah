@@ -1,0 +1,53 @@
+engine/executors/executors.test.ts
+  s_c302782bab678e::t_1d2cae3019bacf 593,600-602
+  s_c302782bab678e::t_b2a88b58be49b2 617-618,620,624,629
+  s_c302782bab678e::t_d37bae051058c9 592,594-599,603-616
+engine/attention-inbox.test.ts
+  s_db6081011c2697::t_744ef389cfd35d 10
+  s_db6081011c2697::t_5ff20fcc798611 172-198
+engine/attention-inbox.ts
+  s_db6081011c2697::t_671015b91d59c1 28
+  s_db6081011c2697::t_18a2904547d049 127,130,133
+  s_db6081011c2697::t_1fa544f0bb295a 92
+  s_db6081011c2697::t_12dcdb5c93e37c 151,155
+  s_db6081011c2697::t_7deb153679f3ef 138
+  s_db6081011c2697::t_c4a9b04fb285f1 72-78
+adapter/codex.ts
+  s_c302782bab678e::t_be81e923dab73f 120,232-233
+web/board.ts
+  s_db6081011c2697::t_6ea68c69761bad 146-150
+engine/executors/codex.ts
+  s_c302782bab678e::t_be81e923dab73f 18-19,282-283,285-305
+engine/executors/fake-codex.ts
+  s_c302782bab678e::t_d37bae051058c9 69,126
+adapter/adapter.test.ts
+  s_c302782bab678e::t_1d2cae3019bacf 280-287
+web/server.ts
+  s_db6081011c2697::t_a1a2bc5b55bfe6 615
+adapter/events.ts
+  s_c302782bab678e::t_be81e923dab73f 60,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a62e6125c7edee91fbf42c8dd9c58b1a94eb4180",
+  "prompts": {},
+  "sessions": {
+    "s_c302782bab678e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21938-03f8-7931-ba15-91bb3d115c8d",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "areeb.bhaila <areeb.bhaila@gmail.com>"
+    },
+    "s_db6081011c2697": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fcbae661-3517-4b8d-9566-c250487f5346",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "areeb.bhaila <areeb.bhaila@gmail.com>"
+    }
+  }
+}
