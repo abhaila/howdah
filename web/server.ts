@@ -612,7 +612,7 @@ export function createHowdahServer(opts: ServerOpts) {
        * rings by, so the screen's count and the banner's count cannot drift apart.
        */
       if (url.pathname === "/api/attention" && req.method === "GET")
-        return json(inboxItems({ runsDir: opts.runsDir, attentionDir: opts.attentionDir }));
+        return json(inboxItems({ runsDir: opts.runsDir, attentionDir: opts.attentionDir, readRunEvents: board.eventsWithoutChunks }));
       /**
        * HOW-67: the QUIET tier — finished drafts nobody has saved or discarded. A separate route
        * on purpose: /api/attention is the list the watchdog rings by, and keeping this out of it

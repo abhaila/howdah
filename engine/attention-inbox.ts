@@ -25,6 +25,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { LoggedEvent } from "../log/events";
 import { readLog } from "../log/write";
 import { replayState } from "./replay";
 import { runnerHolder } from "./control";
@@ -68,7 +69,13 @@ export interface InboxItem {
  * Does this pending record still need a human? Answered from the run's log alone, so the
  * watchdog (out of process) and the viewer can never disagree.
  */
-export function stillNeedsHuman(runsDir: string, record: Pick<AttentionRecord, "run" | "node" | "visit">): boolean {
+export type RunEventsReader = (logPath: string) => LoggedEvent[];
+
+export function stillNeedsHuman(
+  runsDir: string,
+  record: Pick<AttentionRecord, "run" | "node" | "visit">,
+  readRunEvents: RunEventsReader = readLog,
+): boolean {
   if (RUNLESS_NODES.has(record.node)) return true;
   const runDir = join(runsDir, record.run);
   // the lock is its own evidence: kept while a non-runner still holds it (so `howdah up`'s
@@ -82,7 +89,7 @@ export function stillNeedsHuman(runsDir: string, record: Pick<AttentionRecord, "
   if (!existsSync(path)) return false; // the run was deleted; its ask went with it
   let events;
   try {
-    events = readLog(path);
+    events = readRunEvents(path);
   } catch {
     return true; // corrupt log: never drop an ask on a read error
   }
@@ -117,17 +124,18 @@ export function stillNeedsHuman(runsDir: string, record: Pick<AttentionRecord, "
  * it is coming anyway. Records leave disk through resolve(), which the reply, approval and
  * effect paths call.
  */
-export function inboxItems(opts: { runsDir: string; attentionDir: string; clock?: () => Date }): InboxItem[] {
+export function inboxItems(opts: { runsDir: string; attentionDir: string; clock?: () => Date; readRunEvents?: RunEventsReader }): InboxItem[] {
   const now = opts.clock?.() ?? new Date();
   const center = new AttentionCenter(opts.attentionDir, [], { clock: opts.clock });
+  const readRunEvents = opts.readRunEvents ?? readLog;
   const items: InboxItem[] = [];
   for (const r of center.pending()) {
-    if (!stillNeedsHuman(opts.runsDir, r)) continue;
+    if (!stillNeedsHuman(opts.runsDir, r, readRunEvents)) continue;
     items.push({
       id: r.id,
       run: r.run,
       href: RUNLESS_NODES.has(r.node) ? null : `/run/${r.run}#needs-input`,
-      graph: graphOf(opts.runsDir, r.run),
+      graph: graphOf(opts.runsDir, r.run, readRunEvents),
       node: r.node,
       visit: r.visit,
       reason: r.reason,
@@ -140,11 +148,11 @@ export function inboxItems(opts: { runsDir: string; attentionDir: string; clock?
   return items;
 }
 
-function graphOf(runsDir: string, run: string): string {
+function graphOf(runsDir: string, run: string, readRunEvents: RunEventsReader): string {
   const path = join(runsDir, run, "run.jsonl");
   if (!existsSync(path)) return "";
   try {
-    const started = readLog(path).find((e) => e.type === "run-started");
+    const started = readRunEvents(path).find((e) => e.type === "run-started");
     return started?.type === "run-started" ? started.graph : "";
   } catch {
     return "";

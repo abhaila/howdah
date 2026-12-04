@@ -15,8 +15,8 @@
  * answered allow/deny; a `request_user_input` question is the HOW-25 question card
  * (`user-question`), answered mid-turn in codex's own answer shape; an MCP elicitation in
  * `url` mode parks `mcp-elicitation` quoting the message and the URL (done = accept, a deny =
- * decline) while a `form` mode, which carries a schema nothing here can draw, is declined at
- * once with a note; and a kind the adapter does not model is refused with a JSON-RPC error
+ * decline); confirmation-only forms use the question card, while forms requiring data
+ * are declined with a note; and a kind the adapter does not model is refused with a JSON-RPC error
  * naming it. A park that ends with the harness gone, or past the configured wait, fails the
  * attempt with that reason — nothing waits in silence (same contract as claude.ts).
  *
@@ -279,10 +279,30 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     /**
      * An MCP server asking the HUMAN. `url` mode is a place to go (captured: "Reconnect Linear
      * on ChatGPT…" + the link): park with both, and any reply that is not a refusal means it
-     * was done. A `form` mode carries a JSON schema nothing here can draw: declined at once,
-     * and the transcript says why, so the model sees the tool fail instead of a frozen turn.
+     * was done. Empty-object forms ask for consent through the existing question card.
+     * Other schemas remain unsupported; never invent their requested field values.
      */
-    const answerElicitation = async (ev: { id: string; server: string; mode: string; message: string; url?: string }) => {
+    const answerElicitation = async (ev: { id: string; server: string; mode: string; message: string; url?: string; requestedSchema?: unknown }) => {
+      const schema = ev.requestedSchema as Record<string, unknown> | null | undefined;
+      const confirmation = ev.mode === "form" && schema?.type === "object"
+        && Object.keys(schema).every((k) => ["type", "properties", "required", "additionalProperties", "title", "description", "$schema"].includes(k))
+        && schema.properties !== null && typeof schema.properties === "object"
+        && !Array.isArray(schema.properties) && Object.keys(schema.properties).length === 0
+        && (schema.required === undefined || (Array.isArray(schema.required) && schema.required.length === 0));
+      if (confirmation) {
+        const questions = normalizeAskPayload({ questions: [{
+          header: ev.server, question: ev.message,
+          options: [{ label: "Allow", description: "Allow this MCP request." }, { label: "Deny", description: "Decline this MCP request." }],
+        }] })!;
+        const got = await awaitOperator(askReason(questions), { kind: "user-question", request_id: ev.id, tool_name: "mcp-elicitation", questions });
+        if (!got.ok) { stopped = got.reason; killGroup(proc.pid); return; }
+        const answers = validateAnswers(questions, got.answers) ?? parseFreeTextAnswer(questions, got.reply);
+        const accept = answers.length === 1 && answers[0]!.selected.length === 1
+          && answers[0]!.selected[0] === "Allow" && !answers[0]!.other;
+        send(buildCodexElicitationResponse(ev.id, accept ? "accept" : "decline", accept ? {} : undefined));
+        chunk("tool_result", accept ? "elicitation accepted" : "elicitation declined", { name: ev.server });
+        return;
+      }
       if (ev.mode !== "url") {
         send(buildCodexElicitationResponse(ev.id, "decline"));
         chunk("text", `\n[${ev.server} asked for a ${ev.mode} form howdah cannot draw — declined: ${ev.message}]`);

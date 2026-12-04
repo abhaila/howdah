@@ -143,6 +143,11 @@ export class BoardCache {
     return { ...f, provisional };
   }
 
+  eventsWithoutChunks = (path: string): LoggedEvent[] => {
+    const { events, provisional } = this.fold(path);
+    return provisional && provisional.type !== "chunk" ? [...events, provisional] : events;
+  };
+
   /** forget runs that no longer exist, so a long-lived viewer does not hold dead folds */
   retain(paths: Iterable<string>): void {
     const keep = new Set(paths);

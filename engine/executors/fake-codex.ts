@@ -66,7 +66,7 @@ for await (const chunk of Bun.stdin.stream()) {
       if (kind === "elicit") {
         const action = String(msg.result?.action ?? (msg.error ? "error" : "none"));
         out({ jsonrpc: "2.0", method: "item/completed", params: { item: { type: "mcpToolCall", id: "mcp1", server: "codex_apps", tool: "linear.get_issue", status: action === "accept" ? "completed" : "failed", error: action === "accept" ? null : { message: "Reconnect Linear on ChatGPT to restore access for this request." } } } });
-        note = `[fake: elicitation ${action}] `;
+        note = `[fake: elicitation ${action}] [fake: content ${JSON.stringify(msg.result?.content ?? null)}] `;
       } else if (kind === "ask") {
         note = msg.error ? `[fake: question refused: ${msg.error.message}] ` : `[fake: answered ${JSON.stringify(msg.result?.answers ?? null)}] `;
       } else {
@@ -123,6 +123,7 @@ for await (const chunk of Bun.stdin.stream()) {
             out({ jsonrpc: "2.0", method: "thread/status/changed", params: { threadId: "fake-thread-1", status: { type: "active", activeFlags: ["waitingOnApproval"] } } });
             out({ jsonrpc: "2.0", id: 7, method: "mcpServer/elicitation/request", params: {
               threadId: "fake-thread-1", turnId, serverName: "codex_apps", mode: process.env.FAKE_CODEX_ELICIT_MODE ?? "url",
+              ...(process.env.FAKE_CODEX_ELICIT_SCHEMA ? { requestedSchema: JSON.parse(process.env.FAKE_CODEX_ELICIT_SCHEMA) } : {}),
               message: "Reconnect Linear on ChatGPT to restore access for this request.", url: "https://chatgpt.com/apps/linear/fake", elicitationId: "codex_apps_auth_mcp1",
             } });
           } else if (request === "ask") {

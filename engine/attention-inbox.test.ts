@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog } from "../log/write";
+import { BoardCache } from "../web/board";
 import { AttentionCenter } from "./attention";
 import { inboxItems, stillNeedsHuman } from "./attention-inbox";
 
@@ -167,5 +168,32 @@ describe("inboxItems", () => {
 
     expect(inboxItems({ runsDir, attentionDir })).toEqual([]);
     expect(center.pending()).toHaveLength(1); // the watchdog clears it; the screen only reads
+  });
+
+  test("the viewer's incremental reader gives the same inbox as a full read of every log", async () => {
+    const base = home();
+    const runsDir = join(base, "runs");
+    const attentionDir = join(base, "attention");
+    const streaming = parked(runsDir, "run-streaming");
+    streaming.append({ type: "chunk", node: "implement", visit: 1, turn: 1, index: 0, kind: "text", content: "working" });
+    const finished = parked(runsDir, "run-finished");
+    finished.append({ type: "run-finished", outcome: "success" });
+    const center = new AttentionCenter(attentionDir, []);
+    await center.raise({ run: "run-streaming", node: "implement", visit: 1, reason: "attempt failed" });
+    await center.raise({ run: "run-finished", node: "implement", visit: 1, reason: "attempt failed" });
+    const clock = () => new Date("2026-11-27T12:00:00Z");
+
+    const board = new BoardCache();
+    const logsRead: string[] = [];
+    const incremental = inboxItems({
+      runsDir,
+      attentionDir,
+      clock,
+      readRunEvents: (path) => { logsRead.push(path); return board.eventsWithoutChunks(path); },
+    });
+
+    expect(incremental).toEqual(inboxItems({ runsDir, attentionDir, clock }));
+    expect(incremental.map((i) => i.run)).toEqual(["run-streaming"]);
+    expect(logsRead.length).toBeGreaterThan(0);
   });
 });

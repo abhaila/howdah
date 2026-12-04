@@ -277,6 +277,14 @@ describe("codex server requests are modelled or reported, never dropped", () => 
     expect(JSON.parse(buildCodexElicitationResponse(0, "decline"))).toEqual({ id: 0, result: { action: "decline" } });
   });
 
+  test("MCP form schemas survive the adapter and consent content survives the response", () => {
+    const requestedSchema = { type: "object", properties: {} };
+    expect(mapCodexEvent({ id: 7, method: "mcpServer/elicitation/request", params: {
+      serverName: "linear", mode: "form", message: 'Allow tool "save_issue"?', requestedSchema,
+    } })).toEqual([{ type: "elicitation", id: "7", server: "linear", mode: "form", message: 'Allow tool "save_issue"?', requestedSchema }]);
+    expect(JSON.parse(buildCodexElicitationResponse("7", "accept", {}))).toEqual({ id: 7, result: { action: "accept", content: {} } });
+  });
+
   test("every tool-shaped item with an id is shown; messages and reasoning are not", () => {
     for (const type of ["dynamicToolCall", "webSearch", "someFutureKind"])
       expect(mapCodexEvent({ method: "item/started", params: { item: { type, id: "x1" } } })).toEqual([{ type: "tool_call", id: "x1", name: type, input: { type, id: "x1" } }]);

@@ -589,17 +589,44 @@ describe("codex executor over the fake app-server wire", () => {
     expect(events.find((e) => e.type === "chunk" && e.kind === "tool_result" && e.tool_id === "sub-cx1")?.content).toContain("diff --git");
   }, 30000);
 
-  test("codex: a form elicitation is declined at once with a note — nothing here can draw a schema", async () => {
+  test("codex: confirmation forms wait for explicit operator consent and return empty content", async () => {
+    for (const [reply, action] of [["Allow", "accept"], ["Deny", "decline"], ["clicked allow", "accept"], ["clicked deny", "decline"], ["", "decline"], ["maybe", "decline"], ["Allow but stop", "decline"]] as const) {
+      const dir = mkdtempSync(join(tmpdir(), "howdah-codex-consent-"));
+      const engine = codexEngine(dir, {
+        FAKE_CODEX_ELICIT: "1", FAKE_CODEX_ELICIT_MODE: "form",
+        FAKE_CODEX_ELICIT_SCHEMA: JSON.stringify({ type: "object", properties: {} }),
+      });
+      const stop = { done: false };
+      const replier = codexReplier(dir, () => reply.startsWith("clicked")
+        ? { reply, answers: [{ id: "q0", selected: [reply === "clicked allow" ? "Allow" : "Deny"] }] }
+        : { reply }, stop);
+      try {
+        expect(await engine.start({ goal: "consent" })).toEqual({ state: "finished", outcome: "success" });
+      } finally {
+        stop.done = true;
+        for (const k of ["FAKE_CODEX_ELICIT", "FAKE_CODEX_ELICIT_MODE", "FAKE_CODEX_ELICIT_SCHEMA"]) delete process.env[k];
+      }
+      const [ask] = await replier;
+      expect(ask.ask).toMatchObject({ kind: "user-question", tool_name: "mcp-elicitation" });
+      expect(ask.ask.questions[0].options.map((o: any) => o.label)).toEqual(["Allow", "Deny"]);
+      expect(finalText(engine)).toContain(`[fake: elicitation ${action}]`);
+      expect(finalText(engine)).toContain(`[fake: content ${action === "accept" ? "{}" : "null"}]`);
+    }
+  }, 30000);
+
+  test("codex: unsupported form schemas are declined without inventing data", async () => {
+    for (const schema of [undefined, { type: "object", properties: { name: { type: "string" } } }, { type: "object", properties: {}, required: ["name"] }, { type: "object", properties: {}, allOf: [] }]) {
     const dir = mkdtempSync(join(tmpdir(), "howdah-codex-form-"));
-    const engine = codexEngine(dir, { FAKE_CODEX_ELICIT: "1", FAKE_CODEX_ELICIT_MODE: "form" });
+    const engine = codexEngine(dir, { FAKE_CODEX_ELICIT: "1", FAKE_CODEX_ELICIT_MODE: "form", ...(schema ? { FAKE_CODEX_ELICIT_SCHEMA: JSON.stringify(schema) } : {}) });
     try {
       expect(await engine.start({ goal: "form" })).toEqual({ state: "finished", outcome: "success" });
     } finally {
-      for (const k of ["FAKE_CODEX_ELICIT", "FAKE_CODEX_ELICIT_MODE"]) delete process.env[k];
+      for (const k of ["FAKE_CODEX_ELICIT", "FAKE_CODEX_ELICIT_MODE", "FAKE_CODEX_ELICIT_SCHEMA"]) delete process.env[k];
     }
     expect(engine.log.read().some((e) => e.type === "attention-raised")).toBe(false);
     expect(finalText(engine)).toContain("asked for a form form howdah cannot draw — declined");
     expect(finalText(engine)).toContain("[fake: elicitation decline]");
+    }
   }, 20000);
 
   test("codex: request_user_input is the HOW-25 question park, answered in codex's own shape", async () => {

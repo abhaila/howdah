@@ -57,7 +57,7 @@ export type AgentEvent =
        * `mcpServer/elicitation/request` and holds the turn until it is answered (captured live
        * against 0.162.1: the ChatGPT Linear connector asking to be reconnected). `url` mode is
        * answerable from a card (go there, then say done); a `form` mode carries a JSON schema
-       * nothing here can draw, so the executor declines it and says so.
+       * requiring data is declined; confirmation-only forms use the question card.
        */
       type: "elicitation";
       /** answer with this id via the adapter's buildCodexElicitationResponse */
@@ -66,6 +66,7 @@ export type AgentEvent =
       mode: string;
       message: string;
       url?: string;
+      requestedSchema?: unknown;
     }
   | {
       /**

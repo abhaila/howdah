@@ -117,6 +117,7 @@ export function mapCodexEvent(raw: unknown): AgentEvent[] {
           mode: String(p.mode ?? "form"),
           message: String(p.message ?? ""),
           ...(typeof p.url === "string" ? { url: p.url } : {}),
+          ...(p.requestedSchema !== undefined ? { requestedSchema: p.requestedSchema } : {}),
         }];
       default:
         return [{ type: "unsupported_request", id, method: e.method }];
@@ -228,8 +229,8 @@ export function buildCodexUserInputResponse(id: string | number, answers: Record
 }
 
 /** `mcpServer/elicitation/request`: accept / decline / cancel (captured: decline fails the tool cleanly) */
-export function buildCodexElicitationResponse(id: string | number, action: "accept" | "decline" | "cancel"): string {
-  return JSON.stringify({ id: wireId(id), result: { action } }) + "\n";
+export function buildCodexElicitationResponse(id: string | number, action: "accept" | "decline" | "cancel", content?: Record<string, unknown>): string {
+  return JSON.stringify({ id: wireId(id), result: { action, ...(content !== undefined ? { content } : {}) } }) + "\n";
 }
 
 /** the JSON-RPC refusal for a request nothing here can answer — so the turn carries on */
