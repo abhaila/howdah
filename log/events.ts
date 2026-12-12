@@ -512,6 +512,8 @@ export type RunEvent =
       /** remaining fraction 0..1 when the harness reports one — never an invented estimate */
       remaining?: number;
       resets_at?: string;
+      /** HOW-96: which window the figure is for (claude `rateLimitType`, e.g. "five_hour") */
+      limit_type?: string;
       /** raw payload (claude rate_limit_event / codex account/rateLimits/updated) */
       raw?: unknown;
     }

@@ -139,6 +139,58 @@ describe("engine loop + routing", () => {
   });
 
   /**
+   * HOW-96: a harness that said WHEN its allowance comes back is spent only until then. A
+   * reset still ahead behaves exactly as an unknown one; a reset that has passed spends nothing.
+   */
+  describe("HOW-96: spent only until the allowance's own resets_at", () => {
+    const run = (resetsAt: string, implementFails: boolean) => {
+      const seen: Array<{ node: string; visit: number; harness?: string }> = [];
+      const engine = new Engine(pipelineGraph(), {
+        dir: mkdtempSync(join(tmpdir(), "howdah-run-")),
+        promptsDir: promptFixtures(),
+        executors: {
+          agent: async ({ nodeId, visit, agentConfig, log }) => {
+            seen.push({ node: nodeId, visit, harness: agentConfig?.harness });
+            if (nodeId === "implement" && agentConfig?.harness === "claude") {
+              log.append({ type: "allowance", harness: "claude", state: "exhausted", resets_at: resetsAt });
+              if (implementFails) return { status: "failed", writes: {} };
+            }
+            return nodeId === "review" ? ok({ verdict: "pass" }) : ok({ summary: "done" });
+          },
+          command: async () => ok(),
+        },
+      });
+      return { engine, seen };
+    };
+
+    test("a reset still ahead hops the node to codex and keeps the rest of the run there", async () => {
+      const { engine, seen } = run(new Date(Date.now() + 3600e3).toISOString(), true);
+      expect(await engine.start({ goal: "g", summary: "" })).toEqual({ state: "finished", outcome: "success" });
+      expect(seen).toEqual([
+        { node: "implement", visit: 1, harness: "claude" },
+        { node: "implement", visit: 2, harness: "codex" },
+        { node: "review", visit: 1, harness: "codex" },
+      ]);
+    });
+
+    test("a reset that has passed does not spend claude for the next node", async () => {
+      const { engine, seen } = run("2000-01-01T00:00:00Z", false);
+      expect(await engine.start({ goal: "g", summary: "" })).toEqual({ state: "finished", outcome: "success" });
+      expect(seen).toEqual([
+        { node: "implement", visit: 1, harness: "claude" },
+        { node: "review", visit: 1, harness: "claude" },
+      ]);
+    });
+
+    test("a reset that has passed is no reason to hop the failed node", async () => {
+      const { engine, seen } = run("2000-01-01T00:00:00Z", true);
+      const result = await engine.start({ goal: "g", summary: "" });
+      expect(result.state).toBe("parked");
+      expect(seen).toEqual([{ node: "implement", visit: 1, harness: "claude" }]);
+    });
+  });
+
+  /**
    * HOW-17, the ticket's own case: "allow cursor to be used as a backup when we run out of
    * tokens for claude or codex". Before this the fallback was a BOOLEAN — claude→codex or
    * nothing — so a run whose codex allowance was also gone simply parked. The chain makes

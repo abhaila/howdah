@@ -92,9 +92,29 @@ describe("claude executor over the fake wire", () => {
       input_tokens: 321, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200, output_tokens: 45,
       cost_usd: 0.0042, cost_source: "reported",
     });
-    expect(events.some((e: any) => e.type === "allowance" && e.harness === "claude" && e.remaining === 0.31)).toBe(true);
+    // HOW-96: the fake now replays the REAL capture (claude-steer.jsonl: five_hour utilisation 0.13)
+    const allowance: any = events.find((e: any) => e.type === "allowance" && e.harness === "claude");
+    expect(allowance.state).toBe("ok");
+    expect(allowance.remaining).toBeCloseTo(0.87, 5);
+    expect(allowance.resets_at).toBe(new Date(1791846000 * 1000).toISOString());
+    expect(allowance.limit_type).toBe("five_hour");
     const finish: any = events.find((e: any) => e.type === "node-finished" && e.node === "draft");
     expect(finish.writes).toEqual({ doc_summary: "fake doc_summary" });
+  });
+
+  test("HOW-96: a rejected rate_limit_info is logged as an exhausted allowance with its reset", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-exec-"));
+    try {
+      const engine = engineWith({ FAKE_CLAUDE_ASK: "0", FAKE_CLAUDE_RATELIMIT: "1", FAKE_CLAUDE_RATELIMIT_STATUS: "rejected", FAKE_CLAUDE_VERDICT: "pass" }, join(dir, "attn"), dir);
+      await engine.start({ goal: "g" });
+      const allowance: any = engine.log.read().find((e: any) => e.type === "allowance" && e.harness === "claude");
+      expect(allowance).toMatchObject({
+        harness: "claude", state: "exhausted", limit_type: "five_hour",
+        resets_at: new Date(1791846000 * 1000).toISOString(),
+      });
+    } finally {
+      for (const k of ["FAKE_CLAUDE_RATELIMIT", "FAKE_CLAUDE_RATELIMIT_STATUS"]) delete process.env[k];
+    }
   });
 
   test("HOW-33: a node's resolved effort reaches the claude CLI as --effort", async () => {

@@ -1294,7 +1294,7 @@ export class Engine {
     const events = this.log.read();
     const from = this.renderedHarness(events, node, visit);
     if (!from) return undefined;
-    const limited = this.latestAllowanceState(events, from) === "exhausted" || this.attemptLooksRateLimited(events, node, visit);
+    const limited = this.allowanceSpent(events, from) || this.attemptLooksRateLimited(events, node, visit);
     if (!limited) return undefined;
     const spent = this.spentHarnesses(events);
     spent.add(from);
@@ -1314,6 +1314,10 @@ export class Engine {
    * exhausted, and one whose failed attempt READ as rate-limited (the harness may die before
    * it emits an allowance event, which is why the text is evidence too). Derived from the
    * log, so it survives a resume in another process.
+   *
+   * HOW-96: spent only until the harness's own `resets_at`, when it said one. Once that has
+   * passed, neither the in-process hop memo nor an older failed attempt's text keeps it spent,
+   * so later nodes go back to it. With no reset time it stays spent for the rest of the run.
    */
   private spentHarnesses(events: readonly LoggedEvent[]): Set<Harness> {
     // a harness-pinned event is a line: the operator took the run back, so only spend
@@ -1323,17 +1327,35 @@ export class Engine {
     const spent = new Set<Harness>();
     if (sincePin === events) for (const h of this.hoppedAwayFrom) spent.add(h);
     events = sincePin;
-    for (const h of harnessNames()) if (this.latestAllowanceState(events, h) === "exhausted") spent.add(h);
+    for (const h of harnessNames()) if (this.allowanceSpent(events, h)) spent.add(h);
     for (const h of this.priorLimitFailureHarnesses(events)) spent.add(h);
+    for (const h of [...spent]) if (this.allowanceReopened(events, h)) spent.delete(h);
     return spent;
   }
 
-  private latestAllowanceState(
-    events: readonly LoggedEvent[],
-    harness: Harness,
-  ): "ok" | "exhausted" | "unreachable" | "unavailable" | undefined {
+  /** the harness's latest allowance report, or undefined when it never sent one */
+  private latestAllowance(events: readonly LoggedEvent[], harness: Harness): Extract<LoggedEvent, { type: "allowance" }> | undefined {
     const event = events.filter((e) => e.type === "allowance" && e.harness === harness).at(-1);
-    return event?.type === "allowance" ? event.state : undefined;
+    return event?.type === "allowance" ? event : undefined;
+  }
+
+  /**
+   * HOW-96: the latest report says exhausted, and its reset is still ahead — or unknown (no
+   * `resets_at`, or one that does not parse), which keeps the old whole-run behaviour.
+   */
+  private allowanceSpent(events: readonly LoggedEvent[], harness: Harness): boolean {
+    const a = this.latestAllowance(events, harness);
+    if (a?.state !== "exhausted") return false;
+    const reset = a.resets_at === undefined ? Number.NaN : Date.parse(a.resets_at);
+    return Number.isNaN(reset) || reset > Date.now();
+  }
+
+  /** HOW-96: the latest report said exhausted with a known reset time, and that time has passed */
+  private allowanceReopened(events: readonly LoggedEvent[], harness: Harness): boolean {
+    const a = this.latestAllowance(events, harness);
+    if (a?.state !== "exhausted" || a.resets_at === undefined) return false;
+    const reset = Date.parse(a.resets_at);
+    return !Number.isNaN(reset) && reset <= Date.now();
   }
 
   private attemptLooksRateLimited(events: readonly LoggedEvent[], node: string, visit: number): boolean {
