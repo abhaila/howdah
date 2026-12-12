@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ToastProvider } from "./components/ui/toast";
-import { installShortcuts, resetShortcutsForTest, singleKeysEnabled } from "./lib/shortcuts";
+import { installShortcuts, isMac, resetShortcutsForTest, singleKeysEnabled } from "./lib/shortcuts";
 import { Diff, PromptsScreen, promptFacts } from "./screens/prompts";
 import { ProposalsScreen } from "./screens/proposals";
 import { Settings } from "./screens/settings";
@@ -44,6 +44,8 @@ async function mount(node: React.ReactNode): Promise<HTMLElement> {
 const button = (el: HTMLElement, name: string | RegExp) =>
   [...el.querySelectorAll("button")].find((b) => { const t = (b.getAttribute("aria-label") ?? b.textContent ?? "").trim(); return typeof name === "string" ? t === name : name.test(t); }) as HTMLButtonElement | undefined;
 const press = (init: KeyboardEventInit, target: EventTarget = document.body) => act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
+// "mod" is Cmd (metaKey) on macOS and Ctrl elsewhere, as strokeOf() reads it (HOW-104).
+const MOD: KeyboardEventInit = isMac() ? { metaKey: true } : { ctrlKey: true };
 
 let uninstall: (() => void) | null = null;
 beforeEach(() => { resetShortcutsForTest(); localStorage.clear(); uninstall = installShortcuts(); });
@@ -296,7 +298,7 @@ describe("Settings", () => {
     const calls = serve(reads);
     const el = await mount(<Settings />);
     expect([...el.querySelectorAll("button")].filter((b) => b.className.includes("bg-primary")).map((b) => b.textContent!.replace(/(Ctrl S|⌘S)$/, "").trim())).toEqual(["Save"]);
-    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 20)); });
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ...MOD, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 20)); });
     expect(calls.filter((c) => c.method === "PUT" && c.url === "/api/settings")).toHaveLength(1);
   });
 });
@@ -345,7 +347,7 @@ describe("New run", () => {
       const el = await mount(<StartRun />);
       type(field(el, "Graph"), "implement-ticket");
       const goal = field(el, "goal");
-      const chord = () => act(async () => { goal.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 20)); });
+      const chord = () => act(async () => { goal.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ...MOD, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 20)); });
       await chord();
       expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
       type(goal, "g");
