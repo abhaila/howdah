@@ -356,7 +356,11 @@ Break one of these and the design stops working, so check them before changing t
   (one `gh api graphql`) and routes CHANGES_REQUIRED on any newer than the last address_reviews
   start — a cutoff read from the log, never stored (`core/review-activity.ts`). Howdah's own
   replies end with `REVIEW_REPLY_MARKER` (the address_reviews prompt says so) and bots never
-  count; a failed read is `ForgeUnreachableError`, never "no new activity".
+  count; a failed read is `ForgeUnreachableError`, never "no new activity". HOW-79: ONLY AN
+  ACCOUNT WITH WRITE ACCESS IS A REVIEWER — an item counts only when its `authorAssociation` is
+  OWNER, MEMBER or COLLABORATOR (or it is ours, or a listed review bot's thread); anything else,
+  a missing association included, is skipped as `untrusted`, and every body reaches the agent
+  wrapped by `quoteUntrusted` as delimited quoted data, never as instructions.
 - **Nothing dead-ends silently.** A failed attempt, an exhausted condition set, `maxVisits`,
   or an ambiguous effect all *park* the run with a reason (`attention-raised`) and wait for a
   human. Parking is normal control flow, not an error path.

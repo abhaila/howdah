@@ -45,7 +45,7 @@ function deliveryRun(o: { probes: Probe[]; repairCommits?: (node: string, visit:
     prProbe: (_cwd, _ref, since = null) => {
       sinces.push(since);
       const p = o.probes[Math.min(probes, o.probes.length - 1)]!(since, probes++);
-      return { url: PR, activity: [], skipped: { bot: 0, howdah: 0 }, ...p };
+      return { url: PR, activity: [], skipped: { bot: 0, howdah: 0, untrusted: 0 }, ...p };
     },
   });
   const command: Executor = async (args) =>
