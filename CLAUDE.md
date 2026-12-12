@@ -120,7 +120,9 @@ bun reviser/eval/ab.ts --cases reviser/eval/cases/implement-ticket --a <variant>
 ```
 
 Env: `HOWDAH_HOME` (state root, default `~/.howdah`), `HOWDAH_STUB=1` (executors park
-instead of spawning real agents — how tests and dry runs avoid spending tokens),
+instead of spawning real agents — how tests and dry runs avoid spending tokens; it also implies
+`HOWDAH_NOTIFY=off`), `HOWDAH_NOTIFY=off` (HOW-106: the OS notifier posts no banner; the ring is
+still recorded, as `notified_via: "suppressed"`),
 `HOWDAH_MODEL` (run-level model default), `HOWDAH_HARNESS` (run-level harness default, beats
 config.json `defaultHarness`), `HOWDAH_PORT` (viewer port, default 4711).
 

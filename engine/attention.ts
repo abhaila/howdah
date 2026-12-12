@@ -41,8 +41,12 @@ export interface AttentionRecord {
    * (HOW-68 D18, engine/viewer-presence.ts). It still counts as notified — the browser's
    * notification is the delivery — but `reRaise` re-opens it the moment the viewer is shown
    * not to have been there, so the watchdog rings through the OS path after all.
+   *
+   * `suppressed` when every notifier deliberately posted nothing because notifications are off
+   * in this process (HOW-106, `notificationsOff`). The ring is still RECORDED and stamped, so a
+   * test can assert it and the watchdog treats it as delivered under the usual re-ring timer.
    */
-  notified_via?: "viewer";
+  notified_via?: "viewer" | "suppressed";
 }
 
 export interface Notification {
@@ -51,14 +55,27 @@ export interface Notification {
   link: string;
 }
 
-/**
- * A notifier delivers, or says it LEFT the delivery to the open viewer (`"viewer"`). Anything
- * else it cannot do is a throw, which leaves the record undelivered for the watchdog.
- */
 /** where the viewer lives when nothing at all says otherwise — the base of every deep link */
 export const DEFAULT_VIEWER_BASE = "http://localhost:4711";
 
-export type Notifier = (n: Notification) => Promise<void | "viewer">;
+/**
+ * A notifier delivers, says it LEFT the delivery to the open viewer (`"viewer"`), or says it
+ * posted nothing on purpose because notifications are off here (`"suppressed"`, HOW-106).
+ * Anything else it cannot do is a throw, which leaves the record undelivered for the watchdog.
+ */
+export type Notifier = (n: Notification) => Promise<void | "viewer" | "suppressed">;
+
+/**
+ * HOW-106: whether this process must post NO operating-system notification. A stub run
+ * (`HOWDAH_STUB`) is a test or a dry run by definition — `bun test` was ringing the operator's
+ * desktop with "agent executor not built yet" on every run, including every `verify:run` inside
+ * a Howdah run — and false alerts train the operator to ignore real ones. `HOWDAH_NOTIFY=off`
+ * is the explicit switch for every other case. Read per call, never at import, so one process
+ * (a test file) can flip it between cases.
+ */
+export function notificationsOff(env: Record<string, string | undefined> = process.env): boolean {
+  return !!env.HOWDAH_STUB || env.HOWDAH_NOTIFY?.toLowerCase() === "off";
+}
 
 /**
  * The macOS ring. A notification whose whole point is its deep link must be CLICKABLE
@@ -139,16 +156,24 @@ export function resolveViewerBase(home: string, env: Record<string, string | und
  * D18: and it does not ring at all while an open viewer will announce the ask itself — see
  * engine/viewer-presence.ts. It returns `"viewer"` then, so the record can say who was trusted
  * with the delivery. `spawn` is injectable so the decision is testable without a banner.
+ *
+ * HOW-106: and it spawns nothing while `notificationsOff()` — it returns `"suppressed"` so the
+ * record still says it rang. This is the ONE place a banner is posted, and every call site
+ * (the CLI's park and runner-lock rings, the watchdog, the claude/codex executors) shares
+ * `osNotifier`, so the switch needs no help from them.
  */
 export function makeOsNotifier(opts: {
   home?: string;
   clock?: () => Date;
   spawn?: (argv: string[]) => void;
   which?: (bin: string) => string | null;
+  /** default: `process.env`, read at CALL time */
+  env?: Record<string, string | undefined>;
 } = {}): Notifier {
   return async (n) => {
     const home = opts.home ?? howdahHome();
     if (viewerDelivers(readPresence(home), opts.clock?.() ?? new Date())) return "viewer";
+    if (notificationsOff(opts.env ?? process.env)) return "suppressed";
     let sound = false;
     try { sound = loadConfig(home).chime === true; } catch { /* deliver silently */ }
     const argv = notifierArgv(n, (opts.which ?? ((b: string) => Bun.which(b)))(CLICKABLE_NOTIFIER), sound);
@@ -284,16 +309,21 @@ export class AttentionCenter {
           body: list.map((r) => `${one(r)} · ${formatWait(r.raised_at, this.now())}`).join(", "),
           link: `${this.viewerBase()}/attention`,
         };
-    let deferred = false;
-    for (const fire of this.notifiers) if ((await fire(n)) === "viewer") deferred = true;
+    const results: (void | "viewer" | "suppressed")[] = [];
+    for (const fire of this.notifiers) results.push(await fire(n));
+    const suppressed = results.length > 0 && results.every((r) => r === "suppressed");
+    const deferred = !suppressed && results.includes("viewer");
     // stamped only after every notifier returned: a throw above leaves the records
     // undelivered on disk, which is what makes the watchdog deliver them later.
     // A banner LEFT TO THE VIEWER counts as notified (D18) — the browser's notification is the
     // delivery — and says so, which is what lets reRaise take it back if nobody was there.
+    // A ring every notifier SUPPRESSED (HOW-106) is stamped too and says so: it is due again
+    // only after the re-notify window, when it is suppressed again under the same env.
     const at = this.now().toISOString();
     for (const r of list) {
       r.notified_at = at;
-      if (deferred) r.notified_via = "viewer";
+      if (suppressed) r.notified_via = "suppressed";
+      else if (deferred) r.notified_via = "viewer";
       else delete r.notified_via;
       writeFileSync(this.path(r.id), JSON.stringify(r, null, 2));
     }

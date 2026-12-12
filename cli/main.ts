@@ -228,7 +228,8 @@ function raiseParkAttention(runId: string) {
     const ask = readLog(join(runsDir, runId, "run.jsonl")).findLast((e) => e.type === "attention-raised");
     const visit = ask?.type === "attention-raised" && ask.node === result.node ? ask.visit : 1;
     // the deep link's base is resolved by AttentionCenter (HOWDAH_PORT, else where a viewer
-    // last said it was) — it used to be :4711 whatever port the viewer was on (HOW-68 D18)
+    // last said it was) — it used to be :4711 whatever port the viewer was on (HOW-68 D18).
+    // HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106): a stub run that parks is a test, not news
     const center = new AttentionCenter(join(base, "attention"), [osNotifier]);
     await center.raise({ run: runId, node: result.node, visit, reason: result.reason }).catch(() => {});
   };
@@ -283,6 +284,7 @@ export async function resumeCommand(runId: string, opts: { force?: boolean } = {
     // another live runner holds this run (`up`, a decision route and a resume can race): it owns it
     if (result.holder.genuine)
       return void console.log(`run ${runId} already has a live runner (pid ${result.holder.pid ?? "?"}) — nothing to do`);
+    // HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106)
     throw new Error(await raiseRunnerLock(join(base, "attention"), [osNotifier], runId, result.holder));
   }
   console.log(`run ${runId}: ${JSON.stringify(result)}`);
@@ -387,7 +389,7 @@ export async function upCommand(opts: { intervalMs?: number; once?: boolean } = 
         const replayed = replayState(readLog(join(runDir, "run.jsonl")));
         if (runnerAlive(runDir)) {
           // a lock held by something that is not this run's runner never resolves by itself:
-          // say so (once) instead of skipping the run silently every tick
+          // say so (once) instead of skipping the run silently every tick. HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106)
           const holder = runnerHolder(runDir);
           if (holder && !holder.genuine) await raiseRunnerLock(join(base, "attention"), [osNotifier], id, holder);
           continue;

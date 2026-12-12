@@ -6,6 +6,7 @@ import {
   AttentionCenter,
   formatWait,
   makeOsNotifier,
+  notificationsOff,
   notifierArgv,
   notifierStatus,
   OS_SOUND,
@@ -206,7 +207,7 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
   test("the OS notifier skips while a notifying viewer is fresh, and rings otherwise", async () => {
     const home = dir();
     const spawned: string[][] = [];
-    const os = (now: Date) => makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null });
+    const os = (now: Date) => makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null, env: {} });
 
     expect(await os(t0)(n)).toBeUndefined(); // no viewer.json at all
     expect(spawned).toHaveLength(1);
@@ -506,5 +507,78 @@ describe("watchdog check()", () => {
     const corpsePath = join(dir(), "corrupt.json");
     writeFileSync(corpsePath, "not json");
     expect(readHeartbeat(corpsePath)).toBeNull();
+  });
+});
+
+describe("a stub run or HOWDAH_NOTIFY=off posts no OS notification (HOW-106)", () => {
+  const n: Notification = { title: "Howdah needs you — r · n", body: "agent executor not built yet", link: "http://localhost:4711/run/r#needs-input" };
+  const os = (env?: Record<string, string | undefined>) => {
+    const spawned: string[][] = [];
+    const notifier = makeOsNotifier({ home: dir(), spawn: (a) => void spawned.push(a), which: () => null, ...(env ? { env } : {}) });
+    return { spawned, notifier };
+  };
+
+  test("notificationsOff: HOWDAH_STUB, or HOWDAH_NOTIFY=off in any case, and nothing else", () => {
+    expect(notificationsOff({})).toBe(false);
+    expect(notificationsOff({ HOWDAH_STUB: "1" })).toBe(true);
+    expect(notificationsOff({ HOWDAH_NOTIFY: "off" })).toBe(true);
+    expect(notificationsOff({ HOWDAH_NOTIFY: "OFF" })).toBe(true);
+    expect(notificationsOff({ HOWDAH_NOTIFY: "on" })).toBe(false);
+    expect(notificationsOff({ HOWDAH_STUB: "" })).toBe(false);
+  });
+
+  for (const env of [{ HOWDAH_STUB: "1" }, { HOWDAH_NOTIFY: "off" }, { HOWDAH_NOTIFY: "OFF" }]) {
+    test(`${JSON.stringify(env)}: suppressed, and no process is spawned`, async () => {
+      const { spawned, notifier } = os(env);
+      expect(await notifier(n)).toBe("suppressed");
+      expect(spawned).toHaveLength(0);
+    });
+  }
+
+  test("with neither set, the banner is still posted", async () => {
+    const { spawned, notifier } = os({});
+    expect(await notifier(n)).toBeUndefined();
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]![0]).toBe("osascript");
+  });
+
+  test("the default env is process.env, read when the notifier FIRES — what the shared osNotifier relies on", async () => {
+    const before = { stub: process.env.HOWDAH_STUB, notify: process.env.HOWDAH_NOTIFY };
+    try {
+      delete process.env.HOWDAH_STUB;
+      delete process.env.HOWDAH_NOTIFY;
+      const { spawned, notifier } = os(); // built while notifications are on
+      process.env.HOWDAH_STUB = "1";
+      expect(await notifier(n)).toBe("suppressed");
+      expect(spawned).toHaveLength(0);
+      delete process.env.HOWDAH_STUB;
+      expect(await notifier(n)).toBeUndefined();
+      expect(spawned).toHaveLength(1);
+    } finally {
+      if (before.stub === undefined) delete process.env.HOWDAH_STUB; else process.env.HOWDAH_STUB = before.stub;
+      if (before.notify === undefined) delete process.env.HOWDAH_NOTIFY; else process.env.HOWDAH_NOTIFY = before.notify;
+    }
+  });
+
+  test("a suppressed ring is still recorded: durable, stamped, and not re-rung early", async () => {
+    const t0 = new Date("2026-01-01T00:00:00Z");
+    let now = t0;
+    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const], { clock: () => now, presence: () => null });
+    const r = await center.raise({ run: "r", node: "n", visit: 1, reason: "agent executor not built yet" });
+    expect(r.notified_at).toBe(t0.toISOString());
+    expect(center.pending()[0]).toMatchObject({ id: "r:n:1", notified_at: t0.toISOString(), notified_via: "suppressed" });
+
+    now = new Date(t0.getTime() + 5000); // inside the cooldown: one situation, the record keeps both
+    await center.raise({ run: "r", node: "n", visit: 1, reason: "park: no matching edge" });
+    expect(center.pending()[0]).toMatchObject({ notified_at: t0.toISOString(), notified_via: "suppressed" });
+
+    now = new Date(t0.getTime() + 60_000); // unlike a viewer deferral, nothing makes it due early
+    expect(await center.reRaise(30 * 60_000)).toEqual([]);
+  });
+
+  test("a ring is suppressed only when EVERY notifier suppressed it", async () => {
+    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const, async () => {}], { presence: () => null });
+    await center.raise({ run: "r", node: "n", visit: 1, reason: "x" });
+    expect(center.pending()[0]!.notified_via).toBeUndefined(); // Slack (say) still delivered it
   });
 });

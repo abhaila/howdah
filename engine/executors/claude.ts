@@ -239,6 +239,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
       | { ok: true; reply: string; answers?: unknown }
       | { ok: false; reason: string }
     > => {
+      // HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106)
       const center = new AttentionCenter(opts.attentionDir, opts.notifiers ?? [osNotifier], { viewerBase: opts.viewerBase });
       // durable BEFORE delivered (engine/attention.ts): the record outlives a kill -9, so the
       // watchdog still rings even if this process never gets to notify
