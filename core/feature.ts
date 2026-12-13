@@ -524,6 +524,15 @@ export interface FeatureInputBox {
 // ---------------------------------------------------------------------------------------
 // HOW-115 (FC-4): launching a feature's plan
 
+/**
+ * R18: plan-feature's first step, the command built-in that refuses a plan given a `feature`
+ * without a launch claim naming its own run id (engine/executors/feature-claim.ts). Its contract
+ * is data here because core/graph-spec.ts COMMAND_BUILTINS repeats it and core/ may import core/.
+ */
+export const FEATURE_CLAIM_BUILTIN = "feature:check-claim";
+export const FEATURE_CLAIM_READS = ["feature"] as const;
+export const FEATURE_CLAIM_PRODUCES = [] as const;
+
 /** the plan run's id: deterministic, so a retry or a second Approve finds the same run (R6) */
 export function planRunId(featureId: string, revision: number): string {
   return `feature--${featureId}--r${revision}`;

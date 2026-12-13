@@ -479,6 +479,13 @@ export const REPLY_RULES: Readonly<Record<ParkCode, Rule>> = {
       `the graph changed since this run started; \`resume ${run} --graph pinned\` to continue on the graph it started on, ` +
       `or \`resume ${run} --graph current\` to migrate to the current one; or \`abort ${run}\``,
   }),
+  // HOW-115 (R18): only the feature's own launcher may start its plan; a resume parks again
+  "feature-unclaimed": ({ run }) => ({
+    accept: false,
+    message:
+      `this plan was given a feature but was not launched from it; start the feature's plan with ` +
+      `\`bun cli/main.ts feature launch <feature-id>\` (the message above names the feature), then \`abort ${run}\``,
+  }),
   // HOW-91: the runner process kept crashing; words cannot fix the code or the graph that threw
   "engine-error": ({ run }) => ({
     accept: false,

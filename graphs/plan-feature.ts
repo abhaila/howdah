@@ -4,7 +4,7 @@
  * independent `implement-ticket` run for each. One graph becomes many runs, each with its own
  * worktree, branch and pull request.
  *
- *   create_worktree → map.extract → plan.propose (read-only) → plan.approve ─┬─ approved ─▶ [requires gate] tickets.create → runs.launch → cleanup ─┬─ clean ─▶ launched
+ *   feature.check_claim → create_worktree → map.extract → plan.propose (read-only) → plan.approve ─┬─ approved ─▶ [requires gate] tickets.create → runs.launch → cleanup ─┬─ clean ─▶ launched
  *                          ▲             ▲                                   ├─ feedback ─┘                                                          └─────────▶ cleanup_pending
  *                          │             └───────────────────────────────────┤
  *                          ├──────────────── stale ────────────────────────────┘                    N × `bun cli/main.ts run implement-ticket` (detached)
@@ -12,11 +12,12 @@
  *
  * | Node             | Kind                                   | Reads                                                   | Writes (scope)                                  |
  * |------------------|----------------------------------------|---------------------------------------------------------|-------------------------------------------------|
+ * | feature.check_claim | command `feature:check-claim` (HOW-115) | feature                                              | — (parks `feature-unclaimed` without a claim)   |
  * | create_worktree  | worktree `create`                      | —                                                       | —                                               |
  * | map.extract      | command `map:extract`, maxVisits 5     | goal, work (+ pending redesign messages)                | map.base, map.neighbourhood (sticky); plan.feedback is ENGINE-OWNED here (D22) |
- * | plan.propose     | agent, readOnly (plan mode, enforced)  | goal, work, map.base, map.neighbourhood, plan.feedback  | plan.slices (per-visit) — a SlicePlan, validated by validateProposal |
+ * | plan.propose     | agent, readOnly (plan mode, enforced)  | goal, work, map.base, map.neighbourhood, plan.feedback, feature | plan.slices (per-visit) — a SlicePlan, validated by validateProposal |
  * | plan.approve     | approval                               | plan.slices, map.base                                   | plan.approval (per-visit), plan.feedback (sticky) |
- * | tickets.create   | agent, maxVisits 2, requires approval  | goal, work, plan.slices, plan.approval                  | tickets (sticky)                                |
+ * | tickets.create   | agent, maxVisits 2, requires approval  | goal, work, plan.slices, plan.approval, feature         | tickets (sticky)                                |
  * | runs.launch      | command `runs:launch`, maxVisits 3     | plan.slices, tickets                                    | launched (sticky)                               |
  * | cleanup          | worktree `remove`                      | —                                                       | worktree.clean (per-visit)                      |
  *
@@ -62,6 +63,11 @@ import { validateSlicePlan, type LaunchResult, type SlicePlan, type SliceTicket 
 export interface PlanFeatureCtx {
   goal: string;
   work: string;
+  /**
+   * HOW-115 (FC-4): the feature this plan is for, as JSON text (core/feature.ts
+   * PlanFeatureInput), or "" — the optional input's default — for a plan with no feature.
+   */
+  feature: string;
   "map.base": BaseSnapshot;
   "map.neighbourhood": string;
   "plan.slices": SlicePlan;
@@ -106,10 +112,16 @@ export const planFeature = defineGraph<PlanFeatureCtx>({
   // plan.propose is read-only regardless (plan, and codex's read-only sandbox)
   defaults: { permissionMode: "auto" },
   description: "Deliver one feature across repos: plan it into BE/FE slices, approve the plan, then each slice runs implement-ticket — stacked or waiting on the ones before it — and is merged one by one",
-  entry: "create_worktree",
+  entry: "feature.check_claim",
   inputs: ["goal", "work"],
+  // HOW-115 (FC-5): "" is the one value {{#if}} and is-empty read as absent — a plan with no
+  // feature renders and routes exactly as it did before the input existed (R10)
+  optionalInputs: { feature: "" },
   validateProposal: (proposal, _approval, run) => validatePlanProposal(proposal, run),
   nodes: {
+    // HOW-115 (R18): a plan given a feature runs only if the feature's log claimed this run's id
+    // (claimAndLaunchPlan); with no feature it publishes nothing and routes on
+    "feature.check_claim": { kind: "command", run: "feature:check-claim", reads: ["feature"], writes: {}, class: "plan" },
     create_worktree: { kind: "worktree", action: "create" },
 
     "map.extract": {
@@ -124,7 +136,7 @@ export const planFeature = defineGraph<PlanFeatureCtx>({
       kind: "agent",
       prompt: "plan.propose",
       readOnly: true,
-      reads: ["goal", "work", "map.base", "map.neighbourhood", "plan.feedback"],
+      reads: ["goal", "work", "map.base", "map.neighbourhood", "plan.feedback", "feature"],
       writes: { "plan.slices": perVisit },
       class: "plan",
     },
@@ -141,7 +153,7 @@ export const planFeature = defineGraph<PlanFeatureCtx>({
       kind: "agent",
       prompt: "plan.tickets",
       requires: { approvalOf: "plan.approve" },
-      reads: ["goal", "work", "plan.slices", "plan.approval"],
+      reads: ["goal", "work", "plan.slices", "plan.approval", "feature"],
       writes: { tickets: sticky },
       maxVisits: 2,
       class: "tickets",
@@ -160,6 +172,7 @@ export const planFeature = defineGraph<PlanFeatureCtx>({
     cleanup_pending: { kind: "terminal", outcome: "failed", label: "Worktree retained to preserve local work" },
   },
   edges: [
+    { from: "feature.check_claim", to: "create_worktree" },
     { from: "create_worktree", to: "map.extract" },
     { from: "map.extract", to: "plan.propose" },
     { from: "plan.propose", to: "plan.approve" },
