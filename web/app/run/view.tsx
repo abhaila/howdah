@@ -35,8 +35,9 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Play, Pause, OctagonX, RotateCcw, ExternalLink, CornerDownRight, X, FolderOpen, Copy, Hand,
   ArrowLeft, Ellipsis, PanelRight,
-  RotateCw, ChevronRight, GitPullRequest, Maximize2, Minimize2,
+  RotateCw, ChevronRight, GitPullRequest, Maximize2, Minimize2, Shapes,
 } from "lucide-react";
+import { navigate } from "@/lib/nav";
 import type { RunDetail } from "../../derive";
 import { applyLiveEvent, type CoalescedTurn } from "../../../log/coalesce";
 import type { LoggedEvent } from "../../../log/events";
@@ -97,6 +98,10 @@ const TABS: ReadonlyArray<{ value: RunTab; label: string }> = [
 /** a PR opens in the operator's browser, in a new tab — never inside the viewer */
 const EXTERNAL = { target: "_blank", rel: "noopener noreferrer" } as const;
 const PR_LINK = `${buttonVariants({ variant: "ghost", size: "sm" })} shrink-0 font-normal text-foreground`;
+/** HOW-122: the "Part of <feature>" chip — quiet, and it gives way before the run's name does */
+const FEATURE_LINK = `${buttonVariants({ variant: "ghost", size: "sm" })} min-w-0 max-w-[28ch] font-normal text-muted-foreground`;
+/** HOW-122: a feature's Build tab, where its runs are drawn (screens/feature.tsx `openingTab` reads `?tab=`) */
+export const featureHref = (id: string) => `/features/${encodeURIComponent(id)}?tab=build`;
 /** links that read as buttons: going back to Runs is navigation, so each is an `<a>` */
 const BACK_LINK = `${buttonVariants({ variant: "ghost", size: "icon-sm" })} shrink-0`;
 const PRIMARY_LINK = buttonVariants({ variant: "default" });
@@ -936,6 +941,8 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
     { id: "run.ask", scope: "A run", label: "Go to what the run is asking", keys: "a", run: jumpToAsk, disabled: !ask },
     { id: "run.open-ide", scope: "A run", label: "Open in IDE", keys: "o", run: () => void openIde(), disabled: ide !== "ready" },
     { id: "run.more", scope: "A run", label: "More run actions", keys: ".", run: () => moreButton.current?.click(), palette: false },
+    // HOW-122: no single key; listed in the ? sheet and the palette like Open run folder
+    { id: "run.feature", scope: "A run", label: summary.feature ? `Open the feature this run is part of (${summary.feature.name ?? summary.feature.id})` : "Open the feature this run is part of", keywords: "feature canvas build", disabled: !summary.feature, run: () => { if (summary.feature) navigate(featureHref(summary.feature.id)); } },
     { id: "run.open-folder", scope: "A run", label: "Open run folder", run: () => void openFolder() },
     ...(resumeCommand ? [{ id: "run.copy-resume", scope: "A run", label: "Copy resume command", run: () => void copyResume() }] : []),
   ]);
@@ -1021,6 +1028,18 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
     </Tooltip>
   );
 
+  // HOW-122: the feature this run is part of, from run-started only (derive.ts `featureRunTag`);
+  // it opens that feature's Build tab, where the run is drawn on its boxes. Lineage, so it is
+  // quiet: no amber, no status. Like the PR chip it lives in the header, which Focus hides.
+  const featureLink = summary.feature && (
+    <Tooltip side="bottom" className="min-w-0 shrink" content="Open this feature's Build tab">
+      <a className={FEATURE_LINK} href={featureHref(summary.feature.id)} data-slot="run-feature">
+        <Shapes aria-hidden />
+        <Truncate>{`Part of ${summary.feature.name ?? summary.feature.id}`}</Truncate>
+      </a>
+    </Tooltip>
+  );
+
   return (
     <div className="runview">
       <div className="thread-col @container">
@@ -1032,6 +1051,7 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
           <h1><Truncate>{runLabel({ ...summary, id })}</Truncate></h1>
           {statusLine}
           {prLink}
+          {featureLink}
           <Toolbar label="Run actions" className="ml-auto">
             <RunControls
               runId={id} summary={summary} onAction={reload} now={now}
@@ -1172,6 +1192,8 @@ function RunDetails({ id, detail, liveGit, now, tab, reload, resumeCommand, onCo
     // HOW-23: a child of a fan-out says which run planned it. A link, not a status — the
     // parent's own log is the only thing that knows how the parent is doing.
     ...(summary.parent ? [{ label: "Planned by", value: <a href={`/run/${summary.parent}`} className="run-link m">{summary.parent}</a> }] : []),
+    // HOW-122: and a run started for a feature says which, from run-started
+    ...(summary.feature ? [{ label: "Feature", value: <a href={featureHref(summary.feature.id)} className="run-link">{summary.feature.name ?? summary.feature.id}</a> }] : []),
   ];
   const folded = useMemo(() => foldTimeline(detail.timeline), [detail.timeline]);
   const askKey = askRowKey(detail.timeline, detail.ask);

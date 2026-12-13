@@ -15,6 +15,8 @@ import { processStart } from "../log/lockfile";
 import { loadConfig, resolveTypesafeApiKey } from "../config/config";
 import { shellToken, withApiToken } from "./test-token";
 import { apiTokenPath, readApiToken } from "./api-token";
+import { featureInput } from "../core/feature";
+import { createFeature } from "./feature";
 
 // HOW-81: every write to the viewer carries its token, read from the shell it serves
 const fetch = withApiToken(globalThis.fetch);
@@ -72,6 +74,20 @@ describe("derive", () => {
     const s = deriveSummary("r1", log.read());
     expect(s).toMatchObject({ id: "r1", graph: "write-doc", goal: "draft the blog post", status: "needs-input", needs_input_reason: "needs your reply" });
     expect(s.waiting_since).not.toBeNull();
+  });
+
+  test("HOW-122: the summary's feature is read from run-started only, through featureRunTag", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-web-"));
+    const summaryOf = (id: string, inputs: Record<string, unknown>) => {
+      const log = new EventLog(join(dir, id, "run.jsonl"), fixedClock());
+      log.append({ type: "run-started", graph: "quick-task", inputs, pinned_prompts: {} });
+      return deriveSummary(id, log.read()).feature;
+    };
+    expect(summaryOf("a", { goal: "g", feature: featureInput("checkout-abc123", ["api"]) })).toEqual({ id: "checkout-abc123", boxes: ["api"], name: null });
+    expect(summaryOf("b", { goal: "g", feature: { id: "checkout-abc123", boxes: ["api", "db"] } })).toEqual({ id: "checkout-abc123", boxes: ["api", "db"], name: null });
+    expect(summaryOf("c", { goal: "g", feature: "checkout-abc123" })).toEqual({ id: "checkout-abc123", boxes: [], name: null });
+    expect(summaryOf("d", { goal: "g" })).toBeNull();
+    expect(summaryOf("e", { goal: "g", feature: "{broken" })).toBeNull();
   });
 
   test("detail: coalesced turns, timeline durations, usage totals, allowance, pinned prompts", () => {
@@ -2260,4 +2276,32 @@ describe("POST /api/runs/:id/effects — resolving an ambiguous side effect (HOW
     expect((await opposite.json()) as { code: string }).toMatchObject({ code: "already-resolved" });
     expect(run.events().filter((e) => e.type === "side-effect-resolved")).toHaveLength(1);
   }, 15000);
+});
+
+describe("HOW-122: a run's feature name, served from the feature's own log", () => {
+  const base = mkdtempSync(join(tmpdir(), "howdah-srv-feature-"));
+  const runsDir = join(base, "runs");
+  const featuresDir = join(base, "features");
+  mkdirSync(runsDir, { recursive: true });
+  const server = createHowdahServer({ runsDir, attentionDir: join(base, "attention"), featuresDir, port: 0, pollMs: 20, openTerminal: () => {} });
+  const url = (p: string) => `http://localhost:${server.port}${p}`;
+  afterAll(() => server.stop(true));
+
+  test("GET /api/runs and the run route fill feature.name; a missing feature keeps null", async () => {
+    const made = createFeature(featuresDir, { name: "Checkout redesign", goal: "g", workspaces: ["app"] }, ["app"]);
+    if (!made.ok) throw new Error(made.error);
+    const start = (id: string, feature: string) => {
+      const log = new EventLog(join(runsDir, id, "run.jsonl"), fixedClock());
+      log.append({ type: "run-started", graph: "quick-task", inputs: { goal: "g", feature }, pinned_prompts: {} });
+    };
+    start("for-feature", featureInput(made.id, ["api"]));
+    start("for-ghost", featureInput("no-such-feature-1", []));
+    const runs = (await (await fetch(url("/api/runs"))).json()) as Array<{ id: string; feature: unknown }>;
+    expect(runs.find((r) => r.id === "for-feature")!.feature).toEqual({ id: made.id, boxes: ["api"], name: "Checkout redesign" });
+    expect(runs.find((r) => r.id === "for-ghost")!.feature).toEqual({ id: "no-such-feature-1", boxes: [], name: null });
+    const detail = (await (await fetch(url("/api/runs/for-feature"))).json()) as { summary: { feature: unknown } };
+    expect(detail.summary.feature).toEqual({ id: made.id, boxes: ["api"], name: "Checkout redesign" });
+    // nothing was written beside the run's own log
+    expect(readdirSync(join(runsDir, "for-feature"))).toEqual(["run.jsonl"]);
+  });
 });

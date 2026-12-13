@@ -22,6 +22,7 @@ import { askQuestions, type UserQuestion } from "../core/ask";
 import { asEvidenceResult, EVIDENCE_KEY, type EvidenceResult } from "../core/evidence";
 import { evidenceSources, latestAcceptance, unmetCriteria, unprovable, waivedCriteria, type AcceptanceRow } from "../core/acceptance";
 import type { LoggedEvent, RunOutcome } from "../log/events";
+import { featureRunTag } from "../core/feature";
 import { currentProposal, decisionAnswers, decisionKind, findDecision } from "../engine/slice-decision";
 import { replayState } from "../engine/replay";
 import { replyVerdict, type ReplyVerdict } from "../engine/control";
@@ -56,6 +57,13 @@ export interface RunSummary {
    * operator started. Lineage only — a child is an ordinary independent run.
    */
   parent: string | null;
+  /**
+   * HOW-122: the feature this run is part of, read from run-started ONLY, through
+   * `featureRunTag` — the same parser the Feature page's run list uses, never a second.
+   * Lineage like `parent`; nothing routes on it. `name` is null here: derive reads one run's
+   * log, and the server fills the feature's name in from the feature's own log.
+   */
+  feature: { id: string; boxes: string[]; name: string | null } | null;
   goal: string;
   status: RunStatus;
   started_at: string | null;
@@ -418,6 +426,7 @@ export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
     graph: started?.type === "run-started" ? started.graph : "?",
     name: started?.type === "run-started" ? started.name ?? null : null,
     parent: started?.type === "run-started" ? started.parent ?? null : null,
+    feature: runFeature(started),
     goal: started?.type === "run-started" ? String((started.inputs as any)?.goal ?? "") : "",
     status,
     started_at: events[0]?.ts ?? null,
@@ -428,6 +437,13 @@ export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
     paused,
     outcome,
   };
+}
+
+/** HOW-122: the run's feature, from run-started via the ONE parser */
+function runFeature(started: LoggedEvent | undefined): RunSummary["feature"] {
+  if (started?.type !== "run-started") return null;
+  const tag = featureRunTag(started as { feature?: unknown; inputs?: Record<string, unknown> });
+  return tag ? { id: tag.feature, boxes: tag.boxes, name: null } : null;
 }
 
 /** HOW-34: one turn-finalized in words — an absent figure reads `unknown`, never 0 */

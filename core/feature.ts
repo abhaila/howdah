@@ -22,6 +22,8 @@
  *                        removed after build") and R8 ("link unproven"). HOW-116 draws them.
  *   - `featureRunTag`    THE contract for which runs belong to a feature. HOW-115's
  *                        `runs:launch` must write exactly this shape (see the function).
+ *   - `featureInput`     its one writer (HOW-122): the `feature` input New run sends. A pair
+ *                        with `featureRunTag`, so the mark and its reader cannot drift.
  *   - `rollupStatus`     FCD-10's "most urgent first", shared by the Build overlay and the
  *                        Features list.
  */
@@ -477,6 +479,16 @@ export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<s
   }
   const mine = listed.filter((b) => b.mine);
   return { feature: o.id, boxes: (mine.length > 0 ? mine : listed).map((b) => b.slug) };
+}
+
+/**
+ * The `feature` input that marks a run as part of a feature (HOW-122): the value New run sends
+ * through POST /api/runs → core/launch-args.ts as `-i feature=…`, and the shape HOW-115's
+ * `runs:launch` writes too. A CLI input is a string, so this is JSON text; `featureRunTag`
+ * reads it back. Plain slugs, in the order given.
+ */
+export function featureInput(id: string, boxes: readonly string[]): string {
+  return JSON.stringify({ id, boxes: [...boxes] });
 }
 
 export interface FeatureRun {

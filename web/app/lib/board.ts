@@ -115,10 +115,10 @@ export function runAge(r: Pick<RunBoardRow, "status" | "waiting_since" | "starte
   return { text: ms === null ? "—" : `${fmtAgo(ms)} ago`, what: r.status === "harness-dead" || r.status === "failed-recoverable" ? "Last event" : "Finished", at: r.last_event_at };
 }
 
-/** does a row match the list's filter box: every word, in its name, goal, id, graph, status or step */
-export function matchesFilter(r: Pick<RunBoardRow, "id" | "name" | "goal" | "graph" | "status" | "current">, query: string): boolean {
+/** does a row match the list's filter box: every word, in its name, goal, id, graph, status, step or feature (HOW-122) */
+export function matchesFilter(r: Pick<RunBoardRow, "id" | "name" | "goal" | "graph" | "status" | "current"> & Partial<Pick<RunBoardRow, "feature">>, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const hay = [r.name ?? "", r.goal ?? "", r.id, r.graph, r.status.replace("-", " "), r.status, r.current?.node ?? ""].join(" ").toLowerCase();
+  const hay = [r.name ?? "", r.goal ?? "", r.id, r.graph, r.status.replace("-", " "), r.status, r.current?.node ?? "", r.feature?.name ?? r.feature?.id ?? ""].join(" ").toLowerCase();
   return words.every((w) => hay.includes(w));
 }

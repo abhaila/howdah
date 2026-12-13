@@ -851,13 +851,15 @@ const bindThree = (id: string) => {
   bindThree(FEAT.building);
   must("approve 6", F.approve(FEATURES, FEAT.building, { scene_hash: h6 }));
   const tag = (boxes: string[]) => ({ id: FEAT.building, boxes });
+  // HOW-122: this one carries the input exactly as New run's launch writes it (a JSON string)
+  const { featureInput } = await import("../../core/feature");
   await run("quick-task-mhw1fc01", { graph: quickTask, cwd: API, name: "Checkout: validate the address server-side", inputs: { goal: "Validate the checkout address in the API", feature: tag(["api"]) } }, [5 * 60, 4 * 60], "feature run on a box (done)", "finished success");
   await run("quick-task-mhw1fc02", {
     graph: quickTask, cwd: WEB, name: "Checkout: one-page form", inputs: { goal: "Build the one-page checkout form", feature: tag(["web-app"]) },
     script: () => ({ steps: [text("The form is in; the payment step needs a decision.")], fail: { reason: "Should a declined card keep the address and shipping fields filled, or clear the whole form? The design doc does not say." } }),
   }, [40, 35], "feature run waiting on you", "parked");
   await run("implement-ticket-mhw1fc03", {
-    name: "Checkout: orders table migration", inputs: { goal: "Add the checkout columns to the orders table", work: "Add shipping_method and address_validated_at to orders.", feature: JSON.stringify(tag(["database"])) },
+    name: "Checkout: orders table migration", inputs: { goal: "Add the checkout columns to the orders table", work: "Add shipping_method and address_validated_at to orders.", feature: featureInput(FEAT.building, ["database"]) },
     prUrl: "https://github.com/acme/acme-api/pull/4170", pr: () => "MERGED", clean: false,
   }, [3 * 60, 2 * 60], "feature run failed", "finished failed");
   // closed

@@ -61,7 +61,7 @@ import { timingSafeEqual } from "node:crypto";
 import { LogTail, readLog, type RunLogEvents } from "../log/write";
 import { API_TOKEN_HEADER, ensureApiToken } from "./api-token";
 import { loadRunReport } from "./report";
-import { featuresDirOf, handleFeatureRoute, type FeatureCtx } from "./feature";
+import { featureName, featuresDirOf, handleFeatureRoute, type FeatureCtx } from "./feature";
 import { deriveDetail, deriveSummary, deriveTimeline, runDigest, snapshotIndex, sortRuns, type RunSummary, type SnapshotIndex } from "./derive";
 import { LiveGitHub, liveTargetOf, type LiveTarget } from "./live-git";
 import { softStop, steer } from "../engine/steer";
@@ -356,6 +356,12 @@ export function createHowdahServer(opts: ServerOpts) {
       return { status: summary.status, graph: summary.graph, name: summary.name, goal: summary.goal };
     },
   };
+  /**
+   * HOW-122: a run's feature NAME, filled in from the feature's own log. The run's feature itself
+   * comes from run-started (derive.ts, `featureRunTag`); nothing is stored on the run.
+   */
+  const withFeatureName = <T extends Pick<RunSummary, "feature">>(summary: T): T =>
+    summary.feature ? { ...summary, feature: { ...summary.feature, name: featureName(featureCtx.featuresDir, summary.feature.id) } } : summary;
   /** one incremental fold per run log: shell, transcript and log pages all read it */
   const runViews = new RunViewCache();
   /**
@@ -1035,12 +1041,12 @@ export function createHowdahServer(opts: ServerOpts) {
           const p = logPath(opts.runsDir, rid);
           const fold = board.fold(p);
           const started = fold.events.find((e) => e.type === "run-started");
-          return boardRow(rid, fold, {
+          return withFeatureName(boardRow(rid, fold, {
             // the run's own repo: a removed worktree's commits still live in its object store
             cwd: started?.type === "run-started" ? started.cwd : undefined,
             commits: (cwd, base, head) => board.commitsBetween(cwd, base, head),
             liveness: (summary, events) => withRunnerLiveness(summary, events, join(opts.runsDir, rid)),
-          });
+          }));
         });
         return json(sortRuns(runs));
       }
@@ -1370,7 +1376,7 @@ export function createHowdahServer(opts: ServerOpts) {
             graphs: reg.graphs, // HOW-69: the reply route's registry, so the card and the route agree
           });
           derived.log_rows = view.notices;
-          derived.summary = withRunnerLiveness(derived.summary, view.shellEvents, runDir);
+          derived.summary = withFeatureName(withRunnerLiveness(derived.summary, view.shellEvents, runDir));
           const target = effectiveCwd(path, derived.identity.cwd ?? undefined);
           const wt = readWorktreeRecord(runDir);
           derived.persistence = { home, run_dir: runDir, log_path: path, worktree_path: wt?.path ?? null, runner_alive: alive };
@@ -1414,7 +1420,7 @@ export function createHowdahServer(opts: ServerOpts) {
       // probed ONCE: the rail's "runner alive" and the turn states (HOW-46) must read the same answer
       const alive = runnerAlive(runDir);
       const detail = deriveDetail(id, events, declarations, { snapshot: baseIndex(runDir, events), runnerAlive: alive, graphs: reg.graphs });
-      detail.summary = withRunnerLiveness(detail.summary, events, runDir);
+      detail.summary = withFeatureName(withRunnerLiveness(detail.summary, events, runDir));
       const target = effectiveCwd(path, detail.identity.cwd ?? undefined);
       const wt = readWorktreeRecord(runDir);
       detail.persistence = {

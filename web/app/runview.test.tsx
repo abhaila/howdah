@@ -227,6 +227,52 @@ describe("the fan-out is visible from both ends (HOW-23)", () => {
   });
 });
 
+/**
+ * HOW-122: a run started for a feature says so in its header — "Part of <feature>", linking to
+ * that feature's Build tab — read from run-started through `featureRunTag`, never stored. The
+ * server fills the name in from the feature's own log; the id stands in while it has none.
+ */
+describe("a run that is part of a feature (HOW-122)", () => {
+  function featureRun(feature: unknown) {
+    const log = new FakeLog();
+    log.add({ type: "run-started", graph: "quick-task", inputs: { goal: "g", feature }, pinned_prompts: {} });
+    return deriveDetail("r1", log.events);
+  }
+
+  test("the header chip renders from run-started and opens the feature's Build tab", async () => {
+    const detail = featureRun(JSON.stringify({ id: "checkout-abc123", boxes: ["api"] }));
+    expect(detail.summary.feature).toEqual({ id: "checkout-abc123", boxes: ["api"], name: null });
+    detail.summary.feature!.name = "Checkout redesign"; // what web/server.ts withFeatureName adds
+    serve([{ status: 200, body: detail }]);
+    const el = render(OPEN_GRACE_MS);
+    await settle(50);
+    const chip = el.querySelector<HTMLAnchorElement>('[data-slot="run-feature"]')!;
+    expect(chip.textContent).toBe("Part of Checkout redesign");
+    expect(chip.getAttribute("href")).toBe("/features/checkout-abc123?tab=build");
+    expect(chip.closest("header")).not.toBeNull(); // a Tab stop in the run's header
+    const { allShortcuts } = await import("@/lib/shortcuts");
+    const row = allShortcuts().find((s) => s.id === "run.feature")!;
+    expect(row.disabled).toBeFalsy();
+    expect(row.label).toContain("Checkout redesign");
+  });
+
+  test("a bare feature id works too, and the id stands in for a feature with no name", async () => {
+    serve([{ status: 200, body: featureRun("checkout-abc123") }]);
+    const el = render(OPEN_GRACE_MS);
+    await settle(50);
+    expect(el.querySelector('[data-slot="run-feature"]')!.textContent).toBe("Part of checkout-abc123");
+  });
+
+  test("an ordinary run has no chip, and its shortcut is off", async () => {
+    serve([{ status: 200, body: runDetail() }]);
+    const el = render(OPEN_GRACE_MS);
+    await settle(50);
+    expect(el.querySelector('[data-slot="run-feature"]')).toBeNull();
+    const { allShortcuts } = await import("@/lib/shortcuts");
+    expect(allShortcuts().find((s) => s.id === "run.feature")?.disabled).toBe(true);
+  });
+});
+
 describe("aborting a run", () => {
   // HOW-68: Abort is a secondary action, so it is an item in the header's one More menu
   // (DESIGN.md: "secondary actions go behind one More menu") rather than a button in the row.

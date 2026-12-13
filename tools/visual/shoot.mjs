@@ -422,6 +422,32 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
       }
     });
   }
+  // HOW-122: Start a run on the Feature page (disabled before approval, with why), the run's
+  // "Part of <feature>" chip, and New run with a feature attached (chip + box checklist) or picked
+  await step("feature-start-run-disabled", async () => {
+    await openFeature(page, go, FEAT.bound, "plan");
+    await page.locator("[data-slot=start-run]").hover();
+    await snap("feature-start-run-disabled-tooltip", { wait: 600 });
+  });
+  await step("run-feature-chip", async () => {
+    await go("/run/quick-task-mhw1fc01");
+    await page.waitForSelector("header [data-slot=run-feature]", { timeout: 8000 });
+    await snap("run-feature-chip", aud);
+    await page.locator("header [data-slot=run-feature]").focus();
+    await snap("run-feature-chip-focused", { wait: 500 });
+  });
+  await step("new-run-feature", async () => {
+    await go(`/new?feature=${FEAT.building}`);
+    await page.waitForSelector("[data-slot=launch-feature]", { timeout: 8000 });
+    await page.locator("main select").first().selectOption("quick-task");
+    await snap("new-run-feature-attached", aud);
+  });
+  await step("new-run-feature-picker", async () => {
+    await go("/new");
+    await page.locator("main select").first().selectOption("quick-task");
+    await page.waitForSelector("[data-slot=launch-feature-picker]", { timeout: 8000 });
+    await snap("new-run-feature-picker", aud);
+  });
   // a glyph's tooltip lists every run on the box (FCD-10)
   await step("feature-building-glyph-tooltip", async () => {
     await openFeature(page, go, FEAT.building, "build");

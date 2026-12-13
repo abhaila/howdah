@@ -7,10 +7,10 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canonicalScene, sceneHash, type FeatureRunStatus, type SceneElement } from "../core/feature";
+import { canonicalScene, featureInput, sceneHash, type FeatureRunStatus, type SceneElement } from "../core/feature";
 import type { RunStatus } from "./derive";
 import {
-  approve, bindBox, bindLink, boxAction, closeFeature, createFeature, editDecision, featurePaths, featureView, handleFeatureRoute,
+  approve, bindBox, bindLink, boxAction, closeFeature, createFeature, editDecision, featureName, featurePaths, featureRuns, featureView, handleFeatureRoute,
   listFeatures, loadScene, pinDecision, readFeatureEvents, reopenFeature, saveScene, sortFeatures, unbindLink, type FeatureCtx,
 } from "./feature";
 
@@ -297,6 +297,24 @@ describe("read model (4-1, FCD-2, FCD-10)", () => {
     expect(v.notOnBox).toEqual(["plan-1"]);
     expect(v.waiting).toEqual(["r-api-2"]);
     expect(v.phase.word).toBe("Building 1/2");
+  });
+
+  test("HOW-122: a run launched from New run (featureInput) is one of the feature's runs, on its ticked boxes", async () => {
+    const { dir, id, hash } = await drawn();
+    approve(dir, id, { scene_hash: hash });
+    const runs = tmp();
+    // exactly what POST /api/runs → core/launch-args.ts → run-started carries: the input as a string
+    writeRun(runs, "quick-task-1", { goal: "g", feature: featureInput(id, ["api"]) });
+    expect(featureRuns(ctxFor(dir, runs, { "quick-task-1": "running" }), id)).toEqual([
+      { id: "quick-task-1", name: "quick-task-1", graph: "implement-ticket", status: "running", boxes: ["api"] },
+    ]);
+  });
+
+  test("HOW-122: featureName reads the name from the feature's first line, and null for no such feature", async () => {
+    const { dir, id } = fresh();
+    expect(featureName(dir, id)).toBe("Billing");
+    expect(featureName(dir, "not-there-1")).toBeNull();
+    expect(featureName(dir, "../etc")).toBeNull();
   });
 
   test("the list: waiting first, then latest update; Closed last", () => {

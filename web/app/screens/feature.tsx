@@ -13,7 +13,13 @@
  * drawer never hides an ask (FCD-11). Focus (F) gives the pane the window, as on a run.
  *
  * The opening tab follows the phase — Drawing or Approved opens Plan, anything later opens
- * Build — and within a session the last tab visited wins (sessionStorage).
+ * Build — and within a session the last tab visited wins (sessionStorage). A `?tab=plan|build`
+ * in the URL beats both: a run's "Part of <feature>" chip opens Build that way (HOW-122).
+ *
+ * START A RUN (HOW-122) is the single-run path: a link to New run with the feature attached
+ * (`/new?feature=<id>`), enabled once the feature has an approved revision. New run sends the
+ * feature as the run's `feature` input (core/feature.ts `featureInput`), which is how the run
+ * shows up on Build. Launching plan-feature from Approve is HOW-115's, not this button's.
  *
  * PLAN draws on the latest saved scene and saves it as FCD-3 and R5 say: after 2 s idle when
  * its hash changed, on leaving, and right before Approve (feature/autosave.ts). A save refused
@@ -27,8 +33,9 @@
  * No amber anywhere except a run that is waiting on you; red only for a run that failed.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, Download, Maximize2, Minimize2, MoreHorizontal, PanelRight, RotateCw } from "lucide-react";
+import { ArrowLeft, Check, Download, Maximize2, Minimize2, MoreHorizontal, PanelRight, Play, RotateCw } from "lucide-react";
 import { useDocumentTitle } from "@/lib/page";
+import { navigate } from "@/lib/nav";
 import { useEscapeLayer, useShortcuts } from "@/lib/shortcuts";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Drawer, useDrawer } from "@/components/ui/drawer";
@@ -58,6 +65,8 @@ const OUTLINE = buttonVariants({ variant: "outline" });
 const OUTLINE_SM = buttonVariants({ variant: "outline", size: "sm" });
 const GHOST_SM = buttonVariants({ variant: "ghost", size: "sm" });
 const GHOST_ICON = buttonVariants({ variant: "ghost", size: "icon" });
+/** HOW-122: Start a run is primary on Build and outline beside Approve on Plan */
+const START_PRIMARY = buttonVariants({ size: "sm" });
 
 export type FeatureTab = "plan" | "build";
 const TABS: Array<{ value: FeatureTab; label: string; hint: string }> = [
@@ -70,8 +79,12 @@ export const PANEL_SIDE_FROM = 1100;
 const FOCUS_KEY = "howdah.feature.focus";
 export const tabKey = (id: string) => `howdah.feature.${id}.tab`;
 
-/** FCD-1: the opening tab follows the phase; the last tab visited in this session wins */
-export function openingTab(id: string, phase: PhaseKind, store: Pick<Storage, "getItem"> | null = typeof sessionStorage === "undefined" ? null : sessionStorage): FeatureTab {
+/**
+ * FCD-1: the opening tab follows the phase; the last tab visited in this session wins; and a
+ * tab the URL asks for (`?tab=`, HOW-122's run chip) beats both
+ */
+export function openingTab(id: string, phase: PhaseKind, store: Pick<Storage, "getItem"> | null = typeof sessionStorage === "undefined" ? null : sessionStorage, asked: string | null = null): FeatureTab {
+  if (asked === "plan" || asked === "build") return asked;
   let kept: string | null = null;
   try { kept = store?.getItem(tabKey(id)) ?? null; } catch { kept = null; }
   if (kept === "plan" || kept === "build") return kept;
@@ -174,7 +187,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   useDocumentTitle(view?.state.name ? `${view.state.name} · Feature` : "Feature");
 
   // the opening tab, once the phase is known
-  useEffect(() => { if (view && tab === null) setTabState(openingTab(id, view.phase.kind)); }, [view, tab, id]);
+  useEffect(() => { if (view && tab === null) setTabState(openingTab(id, view.phase.kind, undefined, new URLSearchParams(location.search).get("tab"))); }, [view, tab, id]);
 
   // ---- layout: the panel beside the canvas, or a drawer (FCD-11)
   const page = useRef<HTMLDivElement | null>(null);
@@ -311,12 +324,17 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const openDrawer = drawer.setOpen;
   useEffect(() => { if (conflict && narrow) openDrawer(true); }, [conflict, narrow, openDrawer]);
   const canApprove = !!view && !closed && !conflict && liveProblems.length === 0 && planLoad.kind === "ready";
+  // HOW-122: a run can start once there is an approved picture for it to cover
+  const startHref = `/new?feature=${encodeURIComponent(id)}`;
+  const canStart = !!view && !closed && view.state.revisions.length > 0;
 
   useShortcuts([
     { id: "feature.plan", scope: "A feature", label: "Plan: draw, bind and approve", keys: "1", run: () => setTab("plan") },
     { id: "feature.build", scope: "A feature", label: "Build: the approved picture and its runs", keys: "2", run: () => setTab("build") },
     { id: "feature.focus", scope: "A feature", label: focus ? "Leave focus" : "Focus the pane (hide the sidebar and the panel)", keys: "f", run: () => setFocus(!focus) },
     { id: "feature.panel", scope: "A feature", label: drawer.open ? "Hide the panel" : "Show the panel", keys: "mod+i", disabled: !narrow, run: drawer.toggle },
+    // HOW-122: no single key — the drawing owns single keys while it has focus (FCD-12)
+    { id: "feature.start-run", scope: "A feature", label: "Start a run for this feature", keywords: "new launch", disabled: !canStart, run: () => navigate(startHref) },
     { id: "feature.bind", scope: "A feature", label: "Bind the selection as a box or link", keys: "b", disabled: tab !== "plan" || closed, run: requestBind },
     // FC-2 / FCD-12: listed, handled by the canvas — the ? sheet has to say what Esc and single keys do there
     { id: "canvas.keys", scope: "Feature drawing", label: "Commands, even while the drawing has focus (its single keys are its own)", keys: "mod+k", passive: true },
@@ -363,6 +381,16 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => void approve()}>Approve revision {nextRevision}</Button>
     </Tooltip>
   ) : null;
+  // HOW-122: Approve keeps the one primary on Plan, so Start a run is outline there and primary on Build
+  const startRun = closed ? null : canStart ? (
+    <Tooltip content="Start one run for this feature">
+      <a className={primary ? OUTLINE_SM : START_PRIMARY} href={startHref} data-slot="start-run"><Play aria-hidden />Start a run</a>
+    </Tooltip>
+  ) : (
+    <Tooltip content="Approve the drawing first">
+      <Button data-slot="start-run" variant={primary ? "outline" : undefined} size="sm" disabled><Play aria-hidden />Start a run</Button>
+    </Tooltip>
+  );
   const more = (
     <Menu
       label="More feature actions"
@@ -433,6 +461,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
             {tab === "plan" && !closed && <SaveStatus state={save} onRetry={() => void autosave.current?.retry()} />}
             {waitingLink}
             <Toolbar label="Feature actions" className="ml-auto">
+              {startRun}
               {primary}
               {panelToggle}
               <Tooltip content={<span className="inline-flex items-center gap-2">Focus the pane <Kbd keys="f" /></span>} side="bottom" align="end">

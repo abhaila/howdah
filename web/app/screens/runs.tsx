@@ -27,7 +27,8 @@
  * row stays one 36px line down to 1024px wide.
  *
  * KEYBOARD (lib/list-nav.ts): J/K or the arrows move a visible selection, Enter opens it, `/`
- * focuses the filter. The filter is client-side over name, goal, id, graph, status and step.
+ * focuses the filter. The filter is client-side over name, goal, id, graph, status, step and
+ * feature (HOW-122, whose name a feature run's row shows as secondary text).
  *
  * The home / source / supervisor strip that sat above the list is one quiet line now, and
  * only when it has something to say: a supervisor that is not running. Where the home and the
@@ -131,7 +132,11 @@ function RunRow({ r, now, selected }: { r: RunBoardRow; now: number; selected: b
   return (
     <Row className={RUN_ROW} href={`/run/${r.id}`} needsInput={r.status === "needs-input"} selected={selected} data-nav-row={r.id}>
       <StatusGlyph status={r.status} label={STATUS_LABEL[r.status]} />
-      <span data-col="name" className="flex min-w-0"><Truncate className="text-body font-medium text-foreground">{runLabel(r)}</Truncate></span>
+      {/* HOW-122: a run for a feature names it as secondary text under its own name (run-started only) */}
+      <span data-col="name" className="flex min-w-0 flex-col">
+        <Truncate className="text-body font-medium text-foreground">{runLabel(r)}</Truncate>
+        {r.feature && <span data-col="feature" className="flex min-w-0"><Truncate className="text-sm text-muted-foreground">{r.feature.name ?? r.feature.id}</Truncate></span>}
+      </span>
       {/* the PR chip rides at the end of the line's cell: a column of its own would be `auto`, and
           every row is its own grid, so an auto column would knock the rows out of alignment */}
       <span data-col="line" data-quiet={line.quiet ? "true" : "false"} className="flex min-w-0 items-center gap-2">
