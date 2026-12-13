@@ -550,6 +550,67 @@ describe("server API", () => {
     await reader.cancel();
   });
 
+  // HOW-95: the page's EventSource URL keeps the `since` it subscribed with, so a reconnect
+  // re-sends it stale. Only Last-Event-ID — echoed from our `id:` lines — knows how far it got.
+  test("SSE frames carry id: <seq> and a reconnect with Last-Event-ID sends each chunk once", async () => {
+    const path = join(runsDir, "run-sse-resume", "run.jsonl");
+    seedParkedRun(runsDir, "run-sse-resume");
+    const stale = readLog(path).at(-1)!.seq;
+    const log = new EventLog(path);
+    const chunk = (index: number, content: string) =>
+      log.append({ type: "chunk", node: "doc.draft", visit: 1, turn: 2, index, kind: "text", content });
+    chunk(0, "Hello ");
+    chunk(1, "world");
+
+    // read until `want` run-event frames have arrived; return [id line, json seq] per frame
+    const readFrames = async (res: Response, want: number) => {
+      const reader = res.body!.getReader();
+      let buf = "";
+      const frames: { id: number | null; seq: number; content: string }[] = [];
+      for (let i = 0; i < 40 && frames.length < want; i++) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += new TextDecoder().decode(value);
+        const parts = buf.split("\n\n");
+        buf = parts.pop() ?? "";
+        for (const part of parts) {
+          const data = part.split("\n").find((l) => l.startsWith("data: "));
+          if (!data || part.includes("event: ")) continue;
+          const idLine = part.split("\n").find((l) => l.startsWith("id: "));
+          const e = JSON.parse(data.slice(6));
+          frames.push({ id: idLine ? Number(idLine.slice(4)) : null, seq: e.seq, content: e.content });
+        }
+      }
+      await reader.cancel();
+      return frames;
+    };
+
+    const first = await readFrames(await fetch(url(`/api/runs/run-sse-resume/events?since=${stale}`)), 2);
+    expect(first.map((f) => f.content)).toEqual(["Hello ", "world"]);
+    for (const f of first) expect(f.id).toBe(f.seq);
+    const lastId = first.at(-1)!.id!;
+
+    // the "server restart / laptop wake": one more chunk lands while disconnected, then the
+    // browser reconnects with the SAME stale URL plus the id it last saw
+    chunk(2, "!");
+    const second = await readFrames(
+      await fetch(url(`/api/runs/run-sse-resume/events?since=${stale}`), { headers: { "last-event-id": String(lastId) } }),
+      1,
+    );
+    expect(second.map((f) => f.content)).toEqual(["!"]);
+
+    const seqs = [...first, ...second].map((f) => f.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(seqs.length).toBe(3);
+
+    // an unparseable header is ignored: the query's `since` decides
+    const fallback = await readFrames(
+      await fetch(url(`/api/runs/run-sse-resume/events?since=${stale}`), { headers: { "last-event-id": "not-a-seq" } }),
+      3,
+    );
+    expect(fallback.map((f) => f.content)).toEqual(["Hello ", "world", "!"]);
+  });
+
   test("static: app shell served for page routes, assets by name", async () => {
     const shell = await (await fetch(url("/run/run-a"))).text();
     expect(shell).toContain('<div id="root">');

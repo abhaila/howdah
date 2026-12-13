@@ -526,6 +526,12 @@ export function RunView({ id, graceMs = OPEN_GRACE_MS }: { id: string; graceMs?:
   // the transcript is loaded once and then extended. A shell refetch must not replace it:
   // the shell document deliberately carries no turns.
   const turnsRef = useRef<CoalescedTurn[] | null>(null);
+  // HOW-95: the highest seq whose effect is already in turnsRef. A reconnecting EventSource
+  // replays from wherever the server thinks it got to, so the stream may repeat events the
+  // transcript holds; anything at or below this is dropped. It moves only with the turns
+  // (installed from the same snapshot, advanced per applied event, reset with them) — never
+  // from a shell refetch, whose events_seq can run ahead of what the transcript absorbed.
+  const appliedSeqRef = useRef(0);
   const windowRef = useRef({ start: 0, total: 0 });
   const triedSteps = useRef(new Set<string>());
   const gen = useRef(0);
@@ -557,8 +563,10 @@ export function RunView({ id, graceMs = OPEN_GRACE_MS }: { id: string; graceMs?:
           turnsRef.current = page.turns;
           windowRef.current = { start: page.start, total: page.total };
           shell = { ...shell, events_seq: page.last_seq };
+          appliedSeqRef.current = page.last_seq;
         } else {
           turnsRef.current = shell.turns;
+          appliedSeqRef.current = shell.events_seq;
           windowRef.current = { start: 0, total: shell.turns.length };
         }
         setTranscriptStart(windowRef.current.start);
@@ -610,6 +618,7 @@ export function RunView({ id, graceMs = OPEN_GRACE_MS }: { id: string; graceMs?:
   useEffect(() => {
     gen.current += 1;
     turnsRef.current = null;
+    appliedSeqRef.current = 0; // HOW-95: the watermark belongs to the transcript it describes
     windowRef.current = { start: 0, total: 0 };
     triedSteps.current.clear();
     setTranscriptStart(0);
@@ -665,6 +674,10 @@ export function RunView({ id, graceMs = OPEN_GRACE_MS }: { id: string; graceMs?:
     es.onmessage = (msg) => {
       let event: LoggedEvent;
       try { event = JSON.parse(String((msg as MessageEvent).data)) as LoggedEvent; } catch { return; }
+      // HOW-95: after a reconnect the stream can replay events already applied — a text delta
+      // applied twice is text shown twice, and a replayed step event would refetch for nothing.
+      if (typeof event.seq !== "number" || event.seq <= appliedSeqRef.current) return;
+      appliedSeqRef.current = event.seq;
       // a streaming chunk joins the open turn here. Reloading the shell per chunk is what
       // blanked the page: one text delta used to re-derive and re-download the whole run.
       if (event.type === "chunk" || event.type === "turn-finalized") {

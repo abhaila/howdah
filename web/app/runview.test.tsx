@@ -356,3 +356,41 @@ describe("the transcript does not re-render on the frame's clock", () => {
     expect(renders).toBeGreaterThan(settled);
   });
 });
+
+/**
+ * HOW-95: the browser's EventSource reconnects on its own (server restart, laptop wake) and the
+ * server resumes from whatever it is told — so the page must apply each logged event once,
+ * whatever the stream repeats. A replayed text delta used to be appended a second time.
+ */
+describe("HOW-95: a reconnecting stream shows each chunk once", () => {
+  test("replayed chunks are dropped; events at or below the snapshot seq are ignored", async () => {
+    StubEventSource.open = [];
+    const log = new FakeLog();
+    log.add({ type: "run-started", graph: "write-doc", inputs: { goal: "g" }, pinned_prompts: {} });
+    log.add({ type: "node-started", node: "doc.draft", visit: 1, attempt_id: "doc.draft#1" });
+    log.add({ type: "chunk", node: "doc.draft", visit: 1, turn: 1, index: 0, kind: "text", content: "Snapshot. " });
+    const detail = deriveDetail("r1", log.events, {}, { runnerAlive: true });
+    serve([{ status: 200, body: detail }]);
+    const el = render(OPEN_GRACE_MS);
+    await settle(50);
+    const es = StubEventSource.open.at(-1)!;
+    expect(es.url).toContain(`since=${detail.events_seq}`);
+    const n = detail.events_seq;
+    const ts = new Date().toISOString();
+    const push = (seq: number, index: number, content: string) => act(() => es.onmessage!({
+      data: JSON.stringify({ seq, ts, type: "chunk", node: "doc.draft", visit: 1, turn: 1, index, kind: "text", content }),
+    }));
+    // an event the snapshot already holds (the server resumed one too early)
+    push(n, 0, "Snapshot. ");
+    push(n + 1, 1, "Hello ");
+    push(n + 2, 2, "world");
+    // the reconnect: the stream replays from the stale `since` the URL was opened with
+    push(n + 1, 1, "Hello ");
+    push(n + 2, 2, "world");
+    push(n + 3, 3, "!");
+    const text = el.textContent ?? "";
+    expect(text).toContain("Snapshot. Hello world!");
+    expect(text.split("Hello world").length - 1).toBe(1);
+    expect(text.split("Snapshot.").length - 1).toBe(1);
+  });
+});
