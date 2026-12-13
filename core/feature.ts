@@ -16,6 +16,11 @@
  *                        decoration. A link's endpoints are read from the arrow's own
  *                        start/end bindings (R17), never stored.
  *   - `approvalProblems` Approve refuses a broken picture, naming each problem (R17).
+ *   - `pictureGaps`      the co-pilot's Picture checks (HOW-124, feature-copilot.md CP-3): gaps a
+ *                        drawing has that CODE can find — an arrow ending nowhere, drawn but not
+ *                        linked, saying nothing, or looping back; a bound box with nothing
+ *                        connected; text in no box; a shape with no name. Information, never a
+ *                        refusal: Approve's confirm lists them and approves anyway.
  *   - `unapprovedChanges` only bound boxes and links can be "unapproved"; decoration, decisions
  *                        and flows change freely (FC-4).
  *   - `whereFold`        FC-6's drift rules as pure functions over named data, with R7 ("box
@@ -260,6 +265,20 @@ export interface Picture {
   slugOf: Record<string, string>;
 }
 
+/**
+ * The element ids an arrow's two ends are attached to, read from its own start/end bindings
+ * (R17) — THE one place an arrow end is resolved; `resolvePicture` and `pictureGaps` both read it.
+ */
+export function arrowEnds(el: Pick<SceneElement, "startBinding" | "endBinding">): { start: string | null; end: string | null } {
+  return { start: el.startBinding?.elementId ?? null, end: el.endBinding?.elementId ?? null };
+}
+
+/** the text Excalidraw bound inside a container (a shape's name, an arrow's label), whitespace folded */
+export function boundText(scene: Scene | null, id: string): string {
+  const t = scene?.elements.find((e) => e.type === "text" && e.containerId === id && e.isDeleted !== true);
+  return typeof t?.text === "string" ? t.text.replace(/\s+/g, " ").trim() : "";
+}
+
 /** Bindings against a scene (R4, R17). Pure over the scene's elements; a null scene has nothing. */
 export function resolvePicture(state: Pick<FeatureState, "boxes" | "links">, scene: Scene | null): Picture {
   const slugOf: Record<string, string> = {};
@@ -271,8 +290,7 @@ export function resolvePicture(state: Pick<FeatureState, "boxes" | "links">, sce
   const links = state.links.map((id): PictureLink => {
     const el = live(scene, id);
     if (!el || el.type !== "arrow") return { element_id: id, state: "missing-arrow", from: null, to: null };
-    const start = el.startBinding?.elementId ?? null;
-    const end = el.endBinding?.elementId ?? null;
+    const { start, end } = arrowEnds(el);
     const from = start !== null ? slugOf[start] ?? null : null;
     const to = end !== null ? slugOf[end] ?? null : null;
     if (start === null || end === null) return { element_id: id, state: "loose-end", from, to };
@@ -324,6 +342,126 @@ export function snapshotOf(picture: Picture): { boxes: BoxRef[]; links: LinkRef[
     boxes: picture.boxes.filter((b) => b.state === "in-drawing").map(({ slug, name, element_id }) => ({ slug, name, element_id })),
     links: picture.links.filter((l) => l.state === "ok").map((l) => ({ element_id: l.element_id, from: l.from!, to: l.to! })),
   };
+}
+
+// ---------------------------------------------------------------------------------------
+// the Picture checks (HOW-124; docs/designs/feature-copilot.md CP-3)
+//
+// Structural gaps are found by code, on every scene change, in the browser. Each gap is about
+// one element (`element_ids[0]`) and names the elements it relates to after it, so the panel can
+// ring them through the overlay (FCD-7) — never by touching the scene. Arrow ends are read with
+// `arrowEnds`, the resolver `resolvePicture` uses; a bound box is "in the drawing" exactly when
+// `resolvePicture` says so. Containment is the element's axis-aligned box: `angle` is ignored,
+// so text inside a rotated shape is judged against the shape's unrotated rectangle.
+
+export type PictureKind =
+  | "arrow-loose-end" | "arrow-not-linked" | "arrow-no-label" | "box-unconnected"
+  | "arrow-self-loop" | "text-floating" | "box-unlabelled";
+
+export interface PictureGap {
+  kind: PictureKind;
+  /** the element the gap is about first, then the elements it relates to (an arrow's ends) */
+  element_ids: string[];
+  message: string;
+}
+
+/** the structural kinds, in the panel's order, worded for the operator */
+export const PICTURE_KINDS: readonly { kind: PictureKind; label: string }[] = [
+  { kind: "arrow-loose-end", label: "Arrows that end nowhere" },
+  { kind: "arrow-not-linked", label: "Arrows drawn but not linked" },
+  { kind: "arrow-no-label", label: "Arrows that don't say what travels" },
+  { kind: "box-unconnected", label: "Boxes with nothing connected" },
+  { kind: "arrow-self-loop", label: "Arrows back to their own box" },
+  { kind: "text-floating", label: "Text outside any box" },
+  { kind: "box-unlabelled", label: "Shapes with no name" },
+];
+
+/**
+ * CP-3's semantic kinds. The AI asks these as questions (B1b); code never judges them, so the
+ * panel shows each as asked or not asked, never as a failure.
+ */
+export const QUESTION_KINDS: readonly { kind: string; label: string }[] = [
+  { kind: "part-not-action", label: "Does each box name a part, not an action?" },
+  { kind: "goal-matches", label: "Does the goal match the picture?" },
+  { kind: "failure-owner", label: "Does each failure have someone who finds out?" },
+  { kind: "how-we-know", label: "How will we know it works?" },
+];
+
+export function gapCounts(gaps: readonly PictureGap[]): Record<PictureKind, number> {
+  const out = Object.fromEntries(PICTURE_KINDS.map((k) => [k.kind, 0])) as Record<PictureKind, number>;
+  for (const g of gaps) out[g.kind] += 1;
+  return out;
+}
+
+const centreOf = (el: SceneElement) => ({ x: (el.x ?? 0) + (el.width ?? 0) / 2, y: (el.y ?? 0) + (el.height ?? 0) / 2 });
+const contains = (el: SceneElement, p: { x: number; y: number }) => {
+  const x0 = Math.min(el.x ?? 0, (el.x ?? 0) + (el.width ?? 0)), x1 = Math.max(el.x ?? 0, (el.x ?? 0) + (el.width ?? 0));
+  const y0 = Math.min(el.y ?? 0, (el.y ?? 0) + (el.height ?? 0)), y1 = Math.max(el.y ?? 0, (el.y ?? 0) + (el.height ?? 0));
+  return p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1;
+};
+const quoted = (text: string) => `"${text.length > 40 ? `${text.slice(0, 39)}…` : text}"`;
+
+/** Every structural gap in the drawing (CP-3). Pure; a null scene has none. */
+export function pictureGaps(state: Pick<FeatureState, "boxes" | "links">, scene: Scene | null, picture: Picture = resolvePicture(state, scene)): PictureGap[] {
+  if (!scene) return [];
+  const els = scene.elements.filter((e) => e.isDeleted !== true);
+  const byId = new Map(els.map((e) => [e.id, e]));
+  const boundName = new Map(state.boxes.map((b) => [b.element_id, b.name]));
+  const inDrawing = new Set(picture.boxes.filter((b) => b.state === "in-drawing").map((b) => b.element_id));
+  const nameOf = (id: string) => {
+    const n = boundName.get(id) ?? boundText(scene, id);
+    return n ? quoted(n) : "an unnamed shape";
+  };
+  const arrows = els.filter((e) => e.type === "arrow");
+  const shapes = els.filter((e) => BOXABLE.has(e.type));
+  const texts = els.filter((e) => e.type === "text" && typeof e.text === "string" && e.text.trim() !== "");
+  const free = texts.filter((t) => typeof t.containerId !== "string" || !byId.has(t.containerId));
+  const out: Record<PictureKind, PictureGap[]> = Object.fromEntries(PICTURE_KINDS.map((k) => [k.kind, []])) as unknown as Record<PictureKind, PictureGap[]>;
+
+  const connected = new Set<string>();
+  for (const a of arrows) {
+    const { start, end } = arrowEnds(a);
+    const s = start !== null && byId.has(start) ? start : null;
+    const e = end !== null && byId.has(end) ? end : null;
+    if (s) connected.add(s);
+    if (e) connected.add(e);
+    const ends = [s, e].filter((x): x is string => x !== null);
+    const label = boundText(scene, a.id);
+    const what = s && e ? `${nameOf(s)} → ${nameOf(e)}` : s ? `from ${nameOf(s)}` : e ? `to ${nameOf(e)}` : "attached to nothing";
+    if (s === null || e === null) {
+      const message = s === null && e === null ? "An arrow is attached to nothing at either end. Attach it to boxes, or remove it."
+        : s === null ? `An arrow to ${nameOf(e!)} starts nowhere. Attach its other end to a box.`
+        : `An arrow from ${nameOf(s)} ends nowhere. Attach its other end to a box.`;
+      out["arrow-loose-end"].push({ kind: "arrow-loose-end", element_ids: [a.id, ...ends], message });
+    } else if (!state.links.includes(a.id)) {
+      out["arrow-not-linked"].push({ kind: "arrow-not-linked", element_ids: [a.id, s, e], message: `The arrow ${what} is drawn but not linked. Bind it as a link if it should count.` });
+    }
+    if (!label) out["arrow-no-label"].push({ kind: "arrow-no-label", element_ids: [a.id, ...ends], message: `The arrow ${what} doesn't say what travels along it. Give it a label.` });
+    if (s !== null && s === e) out["arrow-self-loop"].push({ kind: "arrow-self-loop", element_ids: [a.id, s], message: `An arrow starts and ends on ${nameOf(s)}. What did you mean by it?` });
+  }
+
+  for (const b of state.boxes) {
+    if (inDrawing.has(b.element_id) && !connected.has(b.element_id)) {
+      out["box-unconnected"].push({ kind: "box-unconnected", element_ids: [b.element_id], message: `${quoted(b.name)} has nothing connected to it. Draw what it talks to.` });
+    }
+  }
+
+  // free text names the TOPMOST shape it sits in; text bound to a container names only that one
+  const named = new Set<string>();
+  for (const t of free) {
+    const c = centreOf(t);
+    let top: SceneElement | undefined;
+    for (const sh of shapes) if (contains(sh, c)) top = sh; // later in the scene is drawn on top
+    if (top) named.add(top.id);
+    else out["text-floating"].push({ kind: "text-floating", element_ids: [t.id], message: `${quoted(String(t.text).replace(/\s+/g, " ").trim())} sits outside any box. Is it an arrow's label, or a note?` });
+  }
+  for (const sh of shapes) {
+    if ((sh.width ?? 0) <= 0 || (sh.height ?? 0) <= 0) continue;
+    if (inDrawing.has(sh.id) || boundText(scene, sh.id) || named.has(sh.id)) continue;
+    out["box-unlabelled"].push({ kind: "box-unlabelled", element_ids: [sh.id], message: `This ${sh.type} has no name. Write what it is inside it, or remove it.` });
+  }
+
+  return PICTURE_KINDS.flatMap((k) => out[k.kind]);
 }
 
 export interface UnapprovedChange {

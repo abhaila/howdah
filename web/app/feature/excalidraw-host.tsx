@@ -106,6 +106,11 @@ export interface OutlineItem {
   strong?: boolean;
   /** what the ring means, for a screen reader: "Proposed by: Add the billing endpoint" */
   label: string;
+  /**
+   * HOW-124: a gap the co-pilot's Picture list selected. Drawn like a strong ring (primary, never
+   * amber: the list is information) but tagged `gap-outline`, so a proposal ring is told apart.
+   */
+  kind?: "gap";
 }
 
 export interface FeatureCanvasProps {
@@ -402,7 +407,7 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
         {outlines.map((o) => (
           <div key={`ring-${o.elementId}`} hidden data-outline-for={o.elementId} data-strong={o.strong || undefined} role="img" aria-label={o.label}
             className={`absolute left-0 top-0 rounded-md will-change-transform ${o.strong ? "border-2 border-solid border-primary bg-primary/10" : "border-2 border-dashed border-primary"}`}
-            data-slot="proposal-outline" />
+            data-slot={o.kind === "gap" ? "gap-outline" : "proposal-outline"} />
         ))}
         {ordered.map((o) => (
           <div key={o.elementId} hidden data-overlay-for={o.elementId} className="pointer-events-auto absolute left-0 top-0 will-change-transform" data-slot="overlay-glyph">

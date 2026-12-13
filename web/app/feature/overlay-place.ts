@@ -22,6 +22,8 @@ export interface Box {
   width?: number;
   height?: number;
   isDeleted?: boolean;
+  /** an arrow's or line's points, relative to (x, y); Excalidraw keeps width/height as their extent */
+  points?: unknown;
 }
 
 /**
@@ -57,10 +59,27 @@ export function readingOrder<T extends { elementId: string }>(items: readonly T[
 export function outlineRect(el: Box | undefined, view: ViewState, pad = 6): { x: number; y: number; width: number; height: number } | null {
   if (!el || el.isDeleted === true) return null;
   const z = view.zoom.value;
+  const b = elementBounds(el);
   return {
-    x: ((el.x ?? 0) + view.scrollX) * z - pad,
-    y: ((el.y ?? 0) + view.scrollY) * z - pad,
-    width: Math.max(0, el.width ?? 0) * z + 2 * pad,
-    height: Math.max(0, el.height ?? 0) * z + 2 * pad,
+    x: (b.x + view.scrollX) * z - pad,
+    y: (b.y + view.scrollY) * z - pad,
+    width: b.width * z + 2 * pad,
+    height: b.height * z + 2 * pad,
   };
+}
+
+/**
+ * HOW-124: an element's scene rectangle. A shape is (x, y, width, height); an arrow's (x, y) is
+ * its FIRST point, so one drawn leftward or upward extends to the left of or above it — its
+ * rectangle is the extent of its `points`, or a ring around a gap arrow would sit beside it.
+ */
+export function elementBounds(el: Box): { x: number; y: number; width: number; height: number } {
+  const x = el.x ?? 0, y = el.y ?? 0;
+  const pts = Array.isArray(el.points)
+    ? el.points.filter((p): p is [number, number] => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+    : [];
+  if (pts.length === 0) return { x, y, width: Math.max(0, el.width ?? 0), height: Math.max(0, el.height ?? 0) };
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const minX = Math.min(...xs), minY = Math.min(...ys);
+  return { x: x + minX, y: y + minY, width: Math.max(...xs) - minX, height: Math.max(...ys) - minY };
 }

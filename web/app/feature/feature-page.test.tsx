@@ -19,7 +19,7 @@ import { planRunId } from "../../../core/feature";
 import { EventLog } from "../../../log/write";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "./excalidraw-host";
 import { keptKey, type KeptCopy } from "./autosave";
-import { ConflictNotice, FeaturePage, openingTab, tabKey } from "../screens/feature";
+import { ConflictNotice, FeaturePage, mergeOutlines, openingTab, tabKey } from "../screens/feature";
 import { FeaturesList } from "../screens/features";
 import type { FeatureRunStatus } from "../../../core/feature";
 
@@ -460,5 +460,149 @@ describe("after Approve: the plan's ask is one key away, never copied (FCD-4, DT
     } finally {
       Date.now = realNow;
     }
+  });
+});
+
+/**
+ * HOW-124 (feature-copilot.md CP-3): the co-pilot's Picture section beside the Plan panel — the
+ * structural gaps in the live drawing, counted per kind, ringed through the overlay when a kind
+ * is selected, and listed (never blocking) in Approve's confirm.
+ */
+describe("the co-pilot's Picture checks (HOW-124)", () => {
+  const label = (id: string, text: string, containerId: string) => ({ id, type: "text", text, containerId, x: 0, y: 0, width: 20, height: 10, version: 1, versionNonce: 1 });
+  /** API → DB, bound and linked: with a label on the arrow it has no gaps; without, one */
+  async function linked(name: string, labelled: boolean): Promise<string> {
+    const id = feature(name);
+    await drawn(id, [rect("e-api"), label("t-api", "API", "e-api"), rect("e-db", 300), label("t-db", "DB", "e-db"), arrow("e-ar", "e-api", "e-db"), ...(labelled ? [label("t-ar", "rows", "e-ar")] : [])]);
+    bindBox(ctx.featuresDir, id, { element_id: "e-api", name: "API" });
+    bindBox(ctx.featuresDir, id, { element_id: "e-db", name: "DB" });
+    bindLink(ctx.featuresDir, id, { element_id: "e-ar" });
+    return id;
+  }
+  const count = (el: HTMLElement, kind: string) => {
+    const b = el.querySelector(`[data-slot="copilot-list"] [data-kind="${kind}"]`);
+    return b ? Number(b.lastElementChild!.textContent) : 0;
+  };
+  function recordPosts(): string[] {
+    const posts: string[] = [];
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(new URL(String(input), "http://127.0.0.1:4711"), init);
+      if (req.method === "POST") posts.push(new URL(req.url).pathname);
+      return inner(req);
+    }) as unknown as typeof fetch;
+    return posts;
+  }
+
+  test("a 300px Co-pilot column stands right of the Plan panel, and only on Plan", async () => {
+    const id = await linked("Column", false);
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const panel = el.querySelector('[data-slot="feature-panel"]')!;
+    const column = el.querySelector('[data-slot="copilot-column"]')!;
+    expect(column.className).toContain("w-[300px]");
+    expect(panel.nextElementSibling).toBe(column);
+    expect(column.querySelector('[data-slot="copilot-panel"]')!.textContent).toContain("Picture");
+    expect(count(el, "arrow-no-label")).toBe(1);
+    const build = [...el.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent!.includes("Build"))!;
+    await act(async () => { build.click(); });
+    expect(el.querySelector('[data-slot="copilot-column"]')).toBeNull();
+  });
+
+  test("between 1100 and 1350px of pane it sits at the foot of the Plan panel, so the canvas keeps its room", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+    const id = await linked("Middle", false);
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    expect(el.querySelector('[data-slot="copilot-column"]')).toBeNull();
+    const inPanel = el.querySelector('[data-slot="feature-panel"] [data-slot="copilot-panel"]')!;
+    expect(inPanel).not.toBeNull();
+    expect(inPanel.parentElement!.lastElementChild).toBe(inPanel);
+  });
+
+  test("under 1100px the Picture section is in the drawer, after the Plan panel", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    const id = await linked("Drawer", false);
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    expect(el.querySelector('[data-slot="copilot-column"]')).toBeNull();
+    const p = allShortcuts().find((s) => s.id === "feature.copilot")!;
+    await act(async () => { p.run!(); await Bun.sleep(30); });
+    const panel = document.querySelector('[data-slot="copilot-panel"]');
+    expect(panel).not.toBeNull();
+    expect(document.activeElement?.getAttribute("data-kind")).toBe("arrow-no-label");
+  });
+
+  test("the counts follow the drawing: a scene change re-runs the checks", async () => {
+    const id = await linked("Live", true);
+    const { Canvas, seen } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(el.querySelector('[data-slot="copilot-clean"]')!.textContent).toBe("No gaps in the picture.");
+    const next = { elements: [...seen.at(-1)!.initialScene.elements, { id: "free", type: "text", text: "Query", x: 900, y: 900, width: 40, height: 10, containerId: null }], files: {} } as unknown as CanvasScene;
+    await act(async () => { seen.at(-1)!.onSceneChange!(next); await Bun.sleep(300); });
+    expect(count(el, "text-floating")).toBe(1);
+    expect(el.querySelector('[data-slot="copilot-clean"]')).toBeNull();
+  });
+
+  test("selecting a kind rings exactly its shapes through the overlay and scrolls to the first", async () => {
+    const id = await linked("Rings", false);
+    const { Canvas, seen, calls } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect((seen.at(-1)!.outlines ?? []).filter((o) => o.kind === "gap")).toEqual([]);
+    const row = el.querySelector<HTMLElement>('[data-kind="arrow-no-label"]')!;
+    await act(async () => { row.click(); });
+    expect(row.getAttribute("aria-pressed")).toBe("true");
+    const gaps = seen.at(-1)!.outlines!.filter((o) => o.kind === "gap");
+    expect(gaps.map((o) => [o.elementId, !!o.strong])).toEqual([["e-ar", true]]);
+    expect(gaps[0]!.label).toContain('"API" → "DB"');
+    expect(calls).toContain("scrollTo e-ar");
+    await act(async () => { row.click(); });
+    expect((seen.at(-1)!.outlines ?? []).filter((o) => o.kind === "gap")).toEqual([]);
+  });
+
+  test("mergeOutlines keeps one ring per element, the gap's winning", () => {
+    const plan = [{ elementId: "a", label: "plan a" }, { elementId: "b", label: "plan b" }];
+    const gaps = [{ elementId: "b", label: "gap b", strong: true, kind: "gap" as const }];
+    expect(mergeOutlines(plan, gaps).map((o) => o.label)).toEqual(["gap b", "plan a"]);
+    expect(mergeOutlines(plan, [])).toBe(plan);
+  });
+
+  test("Approve with gaps asks first, listing them, and approves anyway when told to", async () => {
+    const id = await linked("Gappy", false);
+    const posts = recordPosts();
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const approveButton = el.querySelector<HTMLButtonElement>('[data-slot="approve"]')!;
+    expect(approveButton.disabled).toBe(false); // gaps never block (R17 is approvalProblems' alone)
+    await act(async () => { approveButton.click(); });
+    const dialog = el.querySelector("dialog")!;
+    expect(dialog.textContent).toContain("Approve revision 1?");
+    expect(dialog.textContent).toContain("The picture still has gaps.");
+    expect([...dialog.querySelectorAll('[data-slot="approve-gaps"] li')].map((li) => li.textContent)).toEqual(["Arrows that don't say what travels1"]);
+    expect(posts.filter((p) => p.endsWith("/approve"))).toEqual([]);
+    const back = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Back to the drawing")!;
+    await act(async () => { back.click(); });
+    expect(posts.filter((p) => p.endsWith("/approve"))).toEqual([]);
+    await act(async () => { approveButton.click(); });
+    await act(async () => { el.querySelector<HTMLElement>('[data-slot="approve-anyway"]')!.click(); });
+    for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
+    expect(posts.filter((p) => p.endsWith("/approve"))).toHaveLength(1);
+  });
+
+  test("Approve with no gaps approves at once, with no dialog", async () => {
+    const id = await linked("Clean", true);
+    const posts = recordPosts();
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    await act(async () => { el.querySelector<HTMLButtonElement>('[data-slot="approve"]')!.click(); });
+    for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
+    expect(posts.filter((p) => p.endsWith("/approve"))).toHaveLength(1);
+    expect(el.querySelector("dialog[open]")).toBeNull();
+  });
+
+  test("P goes to the Picture list, and is listed with the page's shortcuts", async () => {
+    const id = await linked("Keys", false);
+    await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const p = allShortcuts().find((s) => s.id === "feature.copilot")!;
+    expect(p.keys).toBe("p");
+    expect(p.scope).toBe("A feature");
+    expect(p.disabled).toBeFalsy();
+    await act(async () => { p.run!(); await Bun.sleep(30); });
+    expect(document.activeElement?.getAttribute("data-kind")).toBe("arrow-no-label");
   });
 });

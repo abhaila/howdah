@@ -35,6 +35,14 @@
  * on the canvas (`outlines`, an overlay like the glyphs), solid for the selected slice. The
  * plan run lists every box but builds none, so it lends no box its glyph.
  *
+ * THE CO-PILOT (HOW-124, docs/designs/feature-copilot.md CP-3) is a 300px column right of the Plan
+ * panel from 1350px of pane (`COPILOT_SIDE_FROM`; below that, at the panel's foot, and in the
+ * drawer under 1100px), showing only its Picture section for now: the
+ * structural gaps `pictureGaps` finds in the live drawing, a count per kind. Selecting a kind
+ * rings its shapes through the same overlay as the proposal rings (`mergeOutlines`, FCD-7), and
+ * `p` goes to the list. The gaps are information: Approve is never blocked by one, only
+ * confirmed with them listed.
+ *
  * BUILD shows the latest APPROVED scene read-only with one status glyph per box that has runs
  * (feature/overlay.tsx, an HTML overlay that never touches the scene — FCD-7, FCD-10).
  *
@@ -46,6 +54,7 @@ import { useDocumentTitle } from "@/lib/page";
 import { navigate } from "@/lib/nav";
 import { useEscapeLayer, useShortcuts } from "@/lib/shortcuts";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { Drawer, useDrawer } from "@/components/ui/drawer";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Kbd } from "@/components/ui/kbd";
@@ -57,7 +66,7 @@ import { Toolbar } from "@/components/ui/toolbar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
-import { approvalProblems, latestRevision, resolvePicture, type BoxRef, type PhaseKind, type Scene } from "../../../core/feature";
+import { approvalProblems, gapCounts, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
 import type { FeatureView } from "../../feature";
 
 const NO_OUTLINES: readonly OutlineItem[] = [];
@@ -77,11 +86,31 @@ export function proposalOutlines(proposal: FeatureView["proposal"], boxes: reado
   }
   return out.length ? out : NO_OUTLINES;
 }
+
+/** HOW-124: one strong gap ring per gap of the selected kind, on the element the gap is about */
+export function gapOutlines(gaps: readonly PictureGap[], kind: PictureKind | null): readonly OutlineItem[] {
+  if (kind === null) return NO_OUTLINES;
+  const out = gaps.filter((g) => g.kind === kind && g.element_ids[0] !== undefined).map((g): OutlineItem => ({ elementId: g.element_ids[0]!, strong: true, label: g.message, kind: "gap" }));
+  return out.length ? out : NO_OUTLINES;
+}
+
+/**
+ * HOW-124: the Plan canvas's rings — the proposal's and the selected gaps' — with one ring per
+ * element (the host keys a ring by its element id); where both name an element, the gap's wins.
+ */
+export function mergeOutlines(plan: readonly OutlineItem[], gaps: readonly OutlineItem[]): readonly OutlineItem[] {
+  if (gaps.length === 0) return plan;
+  const seen = new Set<string>();
+  const out: OutlineItem[] = [];
+  for (const o of [...gaps, ...plan]) if (!seen.has(o.elementId)) { seen.add(o.elementId); out.push(o); }
+  return out;
+}
 import { STATUS_LABEL, StatusGlyph } from "../status";
 import { createAutosave, excalidrawFile, forgetKeptCopy, keptCopyToOffer, type Autosave, type Drawing, type KeptCopy, type SaveState } from "../feature/autosave";
 import { BuildPanel } from "../feature/build-panel";
 import { CanvasLoader, CanvasSkeleton } from "../feature/canvas-loader";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps, OutlineItem } from "../feature/excalidraw-host";
+import { COPILOT_LIST, CopilotPanel } from "../feature/copilot-panel";
 import { buildOverlay, runHref } from "../feature/overlay";
 import { PlanPanel } from "../feature/plan-panel";
 import { PlanStatus, planRunOf } from "../feature/plan-status";
@@ -109,6 +138,12 @@ const TABS: Array<{ value: FeatureTab; label: string; hint: string }> = [
 
 /** FCD-11: the side panel stands beside the canvas from this much PANE, and is a drawer below it */
 export const PANEL_SIDE_FROM = 1100;
+/**
+ * HOW-124: the co-pilot's 300px column stands beside the Plan panel only from this much pane.
+ * Below it the canvas would be under 730px, where Excalidraw drops into its compact (phone)
+ * layout, so the co-pilot sits at the foot of the Plan panel instead (in the drawer under 1100).
+ */
+export const COPILOT_SIDE_FROM = 1350;
 const FOCUS_KEY = "howdah.feature.focus";
 export const tabKey = (id: string) => `howdah.feature.${id}.tab`;
 
@@ -124,8 +159,12 @@ export function openingTab(id: string, phase: PhaseKind, store: Pick<Storage, "g
   return phase === "drawing" || phase === "approved" ? "plan" : "build";
 }
 
-/** the width of the element `ref` holds, kept live (window width where there is no ResizeObserver) */
-function usePaneWidth(ref: React.RefObject<HTMLElement | null>): number {
+/**
+ * the width of the element `ref` holds, kept live (window width where there is no ResizeObserver).
+ * `ready` re-runs the measurement once the element exists: the page renders a skeleton (no ref)
+ * until the feature loads, and measured only then the width stayed the WINDOW's (HOW-124).
+ */
+function usePaneWidth(ref: React.RefObject<HTMLElement | null>, ready = true): number {
   const [w, setW] = useState(() => (typeof window === "undefined" ? 1440 : window.innerWidth));
   useEffect(() => {
     const el = ref.current;
@@ -136,7 +175,7 @@ function usePaneWidth(ref: React.RefObject<HTMLElement | null>): number {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [ref]);
+  }, [ref, ready]);
   return w;
 }
 
@@ -224,7 +263,9 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
 
   // ---- layout: the panel beside the canvas, or a drawer (FCD-11)
   const page = useRef<HTMLDivElement | null>(null);
-  const narrow = usePaneWidth(page) < PANEL_SIDE_FROM;
+  const paneWidth = usePaneWidth(page, !!view && tab !== null);
+  const narrow = paneWidth < PANEL_SIDE_FROM;
+  const copilotBeside = paneWidth >= COPILOT_SIDE_FROM;
   const drawer = useDrawer("howdah.feature.panel");
   const panelButton = useRef<HTMLButtonElement | null>(null);
   const [focus, setFocusState] = useState(() => { try { return sessionStorage.getItem(FOCUS_KEY) === "1"; } catch { return false; } });
@@ -339,6 +380,18 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   // ---- Approve (FC-4, R5, R17): save first, then send the hash that was saved
   const livePicture = view && liveScene ? resolvePicture(view.state, liveScene) : view?.picture;
   const liveProblems = view ? (liveScene ? approvalProblems(view.state, liveScene, livePicture) : view.problems) : [];
+  // HOW-124 (CP-3): the Picture checks, over the same throttled drawing the verdict reads
+  const liveGaps = useMemo(() => (view && liveScene ? pictureGaps(view.state, liveScene, livePicture) : []), [view, liveScene]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [gapKind, setGapKind] = useState<PictureKind | null>(null);
+  useEffect(() => { if (gapKind !== null && !liveGaps.some((g) => g.kind === gapKind)) setGapKind(null); }, [gapKind, liveGaps]);
+  const selectedGapOutlines = useMemo(() => gapOutlines(liveGaps, gapKind), [liveGaps, gapKind]);
+  const canvasOutlines = useMemo(() => mergeOutlines(planOutlines, selectedGapOutlines), [planOutlines, selectedGapOutlines]);
+  const selectGapKind = useCallback((kind: PictureKind | null) => {
+    setGapKind(kind);
+    const first = kind === null ? undefined : liveGaps.find((g) => g.kind === kind)?.element_ids[0];
+    if (first) api?.scrollTo(first);
+  }, [liveGaps, api]);
+  const [confirming, setConfirming] = useState(false);
   const [approving, setApproving] = useState(false);
   const [approveError, setApproveError] = useState<string | null>(null);
   const nextRevision = (rev?.revision ?? 0) + 1;
@@ -376,6 +429,17 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
 
   const planRun = view ? planRunOf(view) : null;
   const askTarget = view ? (planRun?.status === "needs-input" ? planRun : view.runs.find((r) => r.status === "needs-input") ?? null) : null;
+  // HOW-124: `p` asks for the Picture list; the focus moves once the drawer (if any) has rendered it
+  const [copilotFocus, setCopilotFocus] = useState(0);
+  const goToCopilot = useCallback(() => {
+    if (narrow) openDrawer(true);
+    setCopilotFocus((n) => n + 1);
+  }, [narrow, openDrawer]);
+  useEffect(() => {
+    if (copilotFocus === 0) return;
+    const target = document.querySelector<HTMLElement>(`[data-slot="${COPILOT_LIST}"] [tabindex="0"]`) ?? document.querySelector<HTMLElement>('[data-slot="copilot-panel"]');
+    target?.focus();
+  }, [copilotFocus]);
   useShortcuts([
     { id: "feature.plan", scope: "A feature", label: "Plan: draw, bind and approve", keys: "1", run: () => setTab("plan") },
     { id: "feature.build", scope: "A feature", label: "Build: the approved picture and its runs", keys: "2", run: () => setTab("build") },
@@ -386,6 +450,8 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     // HOW-115 (FCD-4): the ask is one key away — the plan's first, else any run waiting on you
     { id: "feature.ask", scope: "A feature", label: "Go to what this feature's runs are asking", keys: "a", disabled: !askTarget, run: () => askTarget && navigate(runHref(askTarget)) },
     { id: "feature.bind", scope: "A feature", label: "Bind the selection as a box or link", keys: "b", disabled: tab !== "plan" || closed, run: requestBind },
+    // HOW-124: the co-pilot's Picture list, one key away
+    { id: "feature.copilot", scope: "A feature", label: "Go to the co-pilot's Picture list", keys: "p", keywords: "gaps checks", disabled: tab !== "plan" || focus, run: goToCopilot },
     // FC-2 / FCD-12: listed, handled by the canvas — the ? sheet has to say what Esc and single keys do there
     { id: "canvas.keys", scope: "Feature drawing", label: "Commands, even while the drawing has focus (its single keys are its own)", keys: "mod+k", passive: true },
     { id: "canvas.escape", scope: "Feature drawing", label: "Step out: text editing, then selection, then tool, then the drawing", keys: "escape", passive: true },
@@ -436,7 +502,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   );
   const primary = tab === "plan" && !closed ? (
     <Tooltip content={liveProblems.length > 0 ? "Fix the problems listed in the panel first" : conflict ? "Reload first: this drawing changed in another tab" : `Freeze the bound boxes and links as revision ${nextRevision}`}>
-      <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => void approve()}>Approve revision {nextRevision}</Button>
+      <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => { if (liveGaps.length > 0) setConfirming(true); else void approve(); }}>Approve revision {nextRevision}</Button>
     </Tooltip>
   ) : null;
   // HOW-122: Approve keeps the one primary on Plan, so Start a run is outline there and primary on Build
@@ -490,12 +556,29 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     ? <PlanPanel view={view} scene={planLoad.kind === "ready" ? liveScene : null} selection={selection} api={api} flush={flush} onChanged={reload} bindRequest={bindRequest} readOnly={closed} notice={<>{planStatus}{planNotice}</>} />
     : <BuildPanel view={view} notice={planStatus} />;
 
+  // HOW-124: the co-pilot beside the Plan panel; the scene is null until the drawing has loaded
+  const copilot = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} /> : null;
+  const openGaps = gapCounts(liveGaps);
+  const approveConfirm = (
+    <Dialog open={confirming} onClose={() => setConfirming(false)} title={`Approve revision ${nextRevision}?`} description="The picture still has gaps. They are listed for your information; you can approve anyway.">
+      <ul role="list" data-slot="approve-gaps" className="m-0 flex list-none flex-col gap-1 p-0 text-sm text-foreground">
+        {PICTURE_KINDS.filter((k) => openGaps[k.kind] > 0).map((k) => (
+          <li key={k.kind} className="flex justify-between gap-4"><span>{k.label}</span><span className="tabular-nums text-muted-foreground">{openGaps[k.kind]}</span></li>
+        ))}
+      </ul>
+      <div className="flex justify-end gap-2">
+        <Button variant="outline" size="sm" data-autofocus onClick={() => setConfirming(false)}>Back to the drawing</Button>
+        <Button size="sm" data-slot="approve-anyway" onClick={() => { setConfirming(false); void approve(); }}>Approve revision {nextRevision}</Button>
+      </div>
+    </Dialog>
+  );
+
   let canvas: React.ReactNode;
   if (tab === "plan") {
     canvas = planLoad.kind === "loading" ? <CanvasSkeleton />
       : planLoad.kind === "unreadable" ? <Unreadable load={planLoad} onOpenPrevious={() => { setBase(planLoad.unreadable); void loadPlan(planLoad.previous); }} />
       : planLoad.kind === "error" ? <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="Could not load the drawing" actions={<Button variant="outline" onClick={() => void loadPlan()}>Retry</Button>}><span role="alert">{planLoad.message}</span></EmptyState></div>
-      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={planOutlines} />;
+      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={canvasOutlines} />;
   } else {
     canvas = approved === null
       ? <div className="flex flex-1 items-center justify-center p-6" data-slot="build-empty"><EmptyState title="Nothing approved yet">Bind boxes and links on Plan, then Approve, and each box's runs show here.</EmptyState></div>
@@ -546,7 +629,12 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
             <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="canvas-region">{canvas}</div>
             {!narrow && !focus && (
               <ScrollPane label={tab === "plan" ? "Plan panel" : "Build panel"} data-slot="feature-panel" className="w-[320px] flex-none border-l border-border">
-                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{panel}</div>
+                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{panel}{!copilotBeside && copilot}</div>
+              </ScrollPane>
+            )}
+            {!narrow && !focus && copilotBeside && copilot && (
+              <ScrollPane label="Co-pilot" data-slot="copilot-column" className="w-[300px] flex-none border-l border-border">
+                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{copilot}</div>
               </ScrollPane>
             )}
           </div>
@@ -555,8 +643,10 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       {narrow && (
         <Drawer open={drawer.open && !focus} onClose={drawer.close} label={tab === "plan" ? "Plan panel" : "Build panel"} title={tab === "plan" ? "Plan" : "Build"} returnFocus={panelButton} resizeKey="howdah.feature.panel">
           {panel}
+          {copilot}
         </Drawer>
       )}
+      {approveConfirm}
     </div>
   );
 }
