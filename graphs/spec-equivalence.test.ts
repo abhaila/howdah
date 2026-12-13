@@ -77,6 +77,10 @@
  *           `implementation.reproduce` (writes `repro`, sticky; not read-only) sits between
  *           implementation.criteria and implementation.implement, and `verify.run` reads `repro`
  *           so it runs the reproduction test at base and at HEAD. No other entry moved.
+ *   HOW-86  implement-ticket and implement-stacked (through stackedFrom): implementation.criteria
+ *           runs straight after create_worktree and BEFORE implementation.plan, on the new
+ *           `ticket.criteria` prompt, and no longer reads `implementation_plan` — the contract is
+ *           written from the ticket, not from the author's plan. improve-codebase is unchanged.
  *
  * ONE ENTRY WAS ADDED BY HAND, 2026-10-13 (HOW-57, decision G9): `implement-stacked` is a NEW
  * graph, not a conversion, so it has no pre-conversion shape to be faithful to. Its entry was

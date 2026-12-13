@@ -12,7 +12,7 @@
  */
 export { buildOutputInstruction } from "../../core/template";
 import { locateOutputs } from "../../core/outputs";
-import { ACCEPTANCE_KEY, acceptanceProblem } from "../../core/acceptance";
+import { ACCEPTANCE_KEY, acceptanceProblem, type RanCommand } from "../../core/acceptance";
 import { asEvidenceResult, EVIDENCE_KEY } from "../../core/evidence";
 import { VERIFY_RESULT_KEY } from "../../core/verify";
 import { REPRO_KEY, reproProblem } from "../../core/repro";
@@ -55,6 +55,8 @@ export interface ParsedOutputs {
 export interface CheckDeps {
   /** HOW-56 T5: copies → the text Save would write (graphs/builder.ts materialiseBodies) */
   materialise?: MaterialiseBodies;
+  /** HOW-86: the shell commands this attempt ran, in full — a command row must match one */
+  ranCommands?: readonly RanCommand[];
 }
 
 /**
@@ -76,6 +78,7 @@ export function checkWrites(writes: Record<string, unknown>, reads: Record<strin
       ...(ACCEPTANCE_KEY in reads ? { previous: reads[ACCEPTANCE_KEY] } : {}),
       verify: reads[VERIFY_RESULT_KEY],
       evidenceFiles: evidence?.items.map((i) => i.file) ?? [],
+      ...(deps.ranCommands ? { commands: deps.ranCommands } : {}),
     });
   }
   return null;

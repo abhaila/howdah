@@ -51,6 +51,7 @@ import type { Executor } from "../run";
 import { JsonlChunkParser } from "../../adapter/parse";
 import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, claudeArgs } from "../../adapter/claude";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
+import { RanCommands } from "./ran-commands";
 import type { MaterialiseBodies } from "../../core/graph-spec";
 import type { AgentConfig } from "../../core/graph";
 import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
@@ -139,7 +140,9 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
   return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
     if (def.kind !== "agent") throw new Error("claudeExecutor on non-agent node");
     const writeKeys = Object.keys(def.writes ?? {});
-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
+    // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
+    const ran = new RanCommands((agentConfig?.harness ?? "claude"));
+    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list() }); // HOW-51, HOW-56 T5, HOW-86
     // HOW-53: resolveAgentConfig makes a readOnly node "plan", whatever any override says
     const permissionMode = agentConfig?.permissionMode ?? opts.permissionMode ?? "auto";
     const readOnly = permissionMode === "plan";
@@ -449,6 +452,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
               // one (web/derive.ts derivePlan), and a plan cut mid-JSON cannot be parsed at all.
               const summary = ev.name === "TodoWrite" ? JSON.stringify(ev.input) : JSON.stringify(ev.input).slice(0, 400);
               chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
+              ran.call(ev.id, ev.name, ev.input);
               toolsInFlight.add(ev.id);
               flushSteers(); // a steer waiting for a boundary has one now
               // HOW-48: an agent that read the stop and keeps working is stopped hard
@@ -457,6 +461,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
             }
             case "tool_result": {
               chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
+              ran.result(ev.id, ev.content);
               toolsInFlight.delete(ev.id);
               lastToolResultId = ev.id;
               watch.result(ev.id, ev.is_error === true, ev.content);

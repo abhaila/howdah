@@ -80,3 +80,42 @@ describe("ticket.acceptance v3 (HOW-72)", () => {
     expect(body).toContain('`"passes": false` and `"evidence": null`, always');
   });
 });
+
+/**
+ * HOW-86: implement-ticket opens the contract BEFORE the plan, on `ticket.criteria`, so the
+ * criteria are the ticket's and never the author's plan grading itself. It keeps every v3 rule
+ * (the same sentences), drops the plan entirely, and proposes from the ticket text instead.
+ */
+describe("ticket.criteria (HOW-86)", () => {
+  const crit = splitFrontMatter(readFileSync(join(import.meta.dir, "ticket.criteria.md"), "utf8"));
+
+  test("it never reads or mentions the implementation plan", () => {
+    expect(templateReads(crit.body)).not.toContain("implementation_plan");
+    expect(templateReads(crit.body).sort()).toEqual(["goal", "work", "worktree.preview_paths", "worktree.verify_command"]);
+    expect(crit.body).not.toContain("Implementation plan");
+    expect(crit.body).not.toContain("from the ticket and the plan");
+  });
+
+  test("with no checkboxes it proposes from the ticket's own text", () => {
+    expect(crit.body).toContain("propose up to five criteria from the ticket's own text");
+    expect(crit.body).toContain("There is no plan yet; do not invent one.");
+  });
+
+  test("it keeps every v3 rule word for word", () => {
+    for (const line of [
+      "Write at most five criteria.",
+      "Each criterion is one sentence about behaviour the ticket asks for, in the ticket's own terms",
+      "Never write a criterion that the test suite, typecheck, build or lint is green.",
+      "Never write a process step: committing, pushing, opening or updating a pull request, running a command, or updating a ticket.",
+      "combine closely related ones into one sentence; never drop one the ticket asks for",
+      '`"passes": false` and `"evidence": null`, always',
+    ]) expect(crit.body).toContain(line);
+    for (const c of ACCEPTANCE_CHECKS) expect(crit.body).toContain(`\`"${c}"\``);
+  });
+
+  test("it is version 1 with the HOW-86 provenance", () => {
+    expect(crit.frontmatter).toMatch(/^id: ticket\.criteria$/m);
+    expect(crit.frontmatter).toMatch(/^version: 1$/m);
+    expect(crit.frontmatter).toContain("HOW-86");
+  });
+});

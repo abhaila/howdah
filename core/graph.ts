@@ -27,7 +27,7 @@
 import { ACCEPTANCE_KEY } from "./acceptance";
 import { cycleNodes } from "./validate";
 import { validateGraph, formatViolations, type GraphShape, type HiddenScope, type Violation } from "./validate";
-import { defaultHarness, effortFor, harnessNames, harnessSpec, isHarness, type HarnessName } from "./harnesses";
+import { defaultHarness, effortFor, harnessNames, harnessSpec, isHarness, resolveFallbackChain, type HarnessName } from "./harnesses";
 import type { Scope } from "./context";
 import type { GraphSpec } from "./graph-spec";
 import type { PromptId } from "./prompt-ids";
@@ -204,6 +204,34 @@ export function resolveAgentConfigLayers(
     tools: pick("tools"),
     diagnostics: pick("diagnostics"),
   };
+}
+
+/**
+ * HOW-86: is this step a REVIEWER of the author's work? A read-only agent step that writes a
+ * `review_verdict` — implementation.local_review (implement-ticket, improve-codebase,
+ * implement-slice) and delivery.review_repairs. Not the criteria step or the report (they write
+ * no verdict), and not review-teammate-pr's reviewer (its author is not ours: it writes a
+ * different key). A rule over the declaration, so a graph opts in by what it already says.
+ */
+export function isReviewerNode(def: NodeDef<any>): boolean {
+  return def.kind === "agent" && def.readOnly === true && "review_verdict" in nodeWrites(def);
+}
+
+/**
+ * HOW-86: the harness a reviewer should run on so it does not share the author's blind spots —
+ * the first harness in the fallback-chain ORDER (config.json `fallbackChain`, HOW-77) that is not
+ * the author's, is set up (`ready`: logged in), has not run out in this run (`spent`), and is not
+ * an `internal` harness (opencode runs claude, so it is the author's family again). Undefined
+ * when there is none — one harness set up keeps today's behaviour; nothing ever falls back to a
+ * harness that is not set up.
+ */
+export function independentHarness(
+  author: Harness,
+  opts: { ready: readonly HarnessName[]; spent?: ReadonlySet<HarnessName>; chain?: readonly string[] },
+): HarnessName | undefined {
+  return resolveFallbackChain(opts.chain).find(
+    (h) => h !== author && opts.ready.includes(h) && !opts.spent?.has(h) && harnessSpec(h).status !== "internal",
+  );
 }
 
 export interface OutputSpec {

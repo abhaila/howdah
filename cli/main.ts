@@ -39,7 +39,7 @@ import { AttentionCenter, notifierStatus, osNotifier, writeHeartbeat, type Notif
 import { replayState } from "../engine/replay";
 import { Reconciler, readsForgeFacts } from "../engine/reconcile";
 import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
-import { probeAuth } from "../engine/executors/harness-failure";
+import { probeAuth, readyHarnesses } from "../engine/executors/harness-failure";
 import { harnessNames, harnessSpec, isHarness } from "../core/harnesses";
 import { graphCatalog } from "../graphs/index";
 import { loadRegistry, catalogOf } from "../graphs/registry";
@@ -123,9 +123,23 @@ function reconcilerHook(runDir: string, engineRef: () => import("../engine/run")
  * engine. core/harnesses.ts stays pure (no fs), and a run's default harness and fallback
  * chain come from the same place whether it was launched, resumed or supervised.
  */
-function harnessSettings(): { default?: string; fallbackChain?: string[] } {
+/**
+ * HOW-86: which harnesses are logged in, asked once per process and only when a reviewer step
+ * is resolved (each probe is a local `auth status`). Under HOWDAH_STUB nothing is probed — a
+ * dry run or a test never spawns a real CLI — so no second harness is known and reviewers stay
+ * on the author's, exactly as before.
+ */
+let readyMemo: readonly import("../core/harnesses").HarnessName[] | undefined;
+const readyOnThisMachine = () => (readyMemo ??= readyHarnesses());
+
+function harnessSettings(): NonNullable<import("../engine/run").EngineOpts["harnesses"]> {
   const config = loadConfig(base);
-  return { default: config.defaultHarness, fallbackChain: config.fallbackChain };
+  return {
+    default: config.defaultHarness,
+    fallbackChain: config.fallbackChain,
+    independentReviewers: config.independentReviewers !== false,
+    ...(process.env.HOWDAH_STUB === "1" ? {} : { ready: readyOnThisMachine }),
+  };
 }
 
 /**

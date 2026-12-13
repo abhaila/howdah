@@ -20,14 +20,19 @@ afterEach(() => { for (const k of ENV) delete process.env[k]; });
 type C = { goal: string; acceptance: unknown };
 const row = (over: object = {}) => ({ id: "ac-1", text: "the login form rejects a blank password", source: "ticket", passes: false, evidence: null, ...over });
 
-function run(reviewFlip: object, repair?: object) {
+// HOW-86: what the evaluator's turn really ran — the output is longer than the log's 400-char
+// clip and arrives as claude's array of text blocks, so a match proves the FULL output was kept
+const NOISE = "x".repeat(600);
+const RAN = [{ command: "bun test login", output: [{ type: "text", text: `${NOISE}\n1 pass, 0 fail\nRan 1 test` }] }];
+
+function run(reviewFlip: object, repair?: object, bash: unknown[] = RAN) {
   const dir = mkdtempSync(join(tmpdir(), "howdah-acc-out-"));
   const prompts = mkdtempSync(join(tmpdir(), "howdah-acc-out-p-"));
   for (const id of ["doc.draft", "doc.review"]) writeFileSync(join(prompts, `${id}.md`), `---\nid: ${id}\nversion: 1\n---\nDo {{ context.goal }}.\n`);
   const script = join(dir, "script.json");
   writeFileSync(script, JSON.stringify({ turns: [
     { match: "acceptance", outputs: { acceptance: [row()] } },          // the criteria step: default-FAIL
-    { match: "acceptance", outputs: { acceptance: [row(reviewFlip)] } }, // the evaluator's first answer
+    { match: "acceptance", outputs: { acceptance: [row(reviewFlip)] }, bash }, // the evaluator's first answer
   ] }));
   const capture = join(dir, "capture.jsonl");
   Object.assign(process.env, { FAKE_CLAUDE_SCRIPT: script, FAKE_CAPTURE: capture, FAKE_CLAUDE_ASK: "0", FAKE_CLAUDE_RATELIMIT: "0" });
@@ -59,6 +64,14 @@ describe("the outputs check on acceptance", () => {
     expect(done).toMatchObject({ status: "succeeded", writes: { acceptance: [row({ passes: true, evidence: COMMAND })] } });
   }, 20_000);
 
+  test("checkWrites forwards the attempt's commands to the evidence check (HOW-86)", () => {
+    const writes = { acceptance: [row({ passes: true, evidence: COMMAND })] };
+    const reads = { acceptance: [row()] };
+    expect(checkWrites(writes, reads, { ranCommands: [{ command: "bun test login", output: "ok\n1 pass, 0 fail" }] })).toBeNull();
+    expect(checkWrites(writes, reads, { ranCommands: [] })).toContain("which you did not run");
+    expect(checkWrites(writes, reads)).toContain("cannot be checked");
+  });
+
   test("a flip with evidence is accepted first time — no repair turn", async () => {
     const { engine, capture } = run({ passes: true, evidence: COMMAND });
     expect(await engine.start({ goal: "fix login" })).toEqual({ state: "finished", outcome: "success" });
@@ -71,6 +84,23 @@ describe("the outputs check on acceptance", () => {
     expect(res).toMatchObject({ state: "parked", node: "review" });
     expect((res as { reason: string }).reason).toContain("output contract violation: criterion \"ac-1\" cites verify.result, but the tests did not pass in this run");
     expect(readLog(path).find((e) => e.type === "node-finished" && e.node === "review")).toMatchObject({ status: "failed", writes: {} });
+  }, 20_000);
+
+  test("HOW-86: a command row whose output is not in the transcript is refused, and the repair turn says so", async () => {
+    const invented = { ...COMMAND, output: "3 pass, 0 fail" };
+    const { engine, capture, path } = run({ passes: true, evidence: invented }, { passes: true, evidence: invented });
+    const res = await engine.start({ goal: "fix login" });
+    expect(res).toMatchObject({ state: "parked", node: "review" });
+    const turns = readFileSync(capture, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string);
+    expect(turns.at(-1)!).toContain('criterion "ac-1" cites output that is not in what "bun test login" printed');
+    expect((res as { reason: string }).reason).toContain("not in what");
+    expect(readLog(path).find((e) => e.type === "node-finished" && e.node === "review")).toMatchObject({ status: "failed", writes: {} });
+  }, 20_000);
+
+  test("HOW-86: a command the evaluator never ran is refused, even with a plausible output", async () => {
+    const { engine } = run({ passes: true, evidence: COMMAND }, { passes: true, evidence: COMMAND }, []);
+    const res = await engine.start({ goal: "fix login" });
+    expect((res as { reason: string }).reason).toContain('cites command "bun test login", which you did not run in this step');
   }, 20_000);
 
   test("rewriting a criterion's text is refused like a missing flip", async () => {

@@ -68,12 +68,12 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentConfigOf, hasTools, nodeReads, resolveAgentConfigLayers, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
+import { agentConfigOf, hasTools, independentHarness, isReviewerNode, nodeReads, resolveAgentConfigLayers, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
 import { basename } from "node:path";
 import { ContextStore } from "../core/context";
 import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
-import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness } from "../core/harnesses";
+import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
 import { EventLog } from "../log/write";
 import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
 import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
@@ -188,8 +188,13 @@ export interface EngineOpts {
    * harness a node with no declared one runs on; `fallbackChain` is the order an exhausted
    * harness hands off along. Both are names, validated in core/harnesses.ts — a typo in
    * config.json is ignored rather than fatal.
+   *
+   * HOW-86: `independentReviewers` (config.json, default on) moves a reviewer step onto another
+   * family's harness, and `ready` says which harnesses are set up (logged in) — asked lazily,
+   * only when a reviewer step is resolved, and at most once per Engine. No `ready` means no
+   * second harness is known to be set up, which is today's behaviour.
    */
-  harnesses?: { default?: string; fallbackChain?: string[] };
+  harnesses?: { default?: string; fallbackChain?: string[]; independentReviewers?: boolean; ready?: () => readonly HarnessName[] };
   /** operator control, read at every node boundary — pause/abort land between attempts */
   control?: () => "pause" | "abort" | null;
   /** HOW-69: how the forge-read retry waits out its backoff — injectable so tests do not sleep */
@@ -252,7 +257,11 @@ interface ProposalRound {
  *     cursor drops its auto-approve flag, so a readOnly node stays read-only wherever the
  *     chain lands it);
  *   - `defaultHarness` is config.json's `defaultHarness`, read from disk by the caller — the
- *     bottom of the stack, under the graph's own default.
+ *     bottom of the stack, under the graph's own default;
+ *   - `reviewers` (HOW-86) moves a REVIEWER step (core/graph.ts isReviewerNode) off the author's
+ *     harness onto the first set-up, unspent harness of another family (independentHarness),
+ *     unless the step declared a harness of its own. With one harness set up it changes nothing.
+ *     It is applied after the layers and before the readOnly clamp, so the clamp still holds.
  */
 /**
  * Where an operator pin takes over. Allowance hops and exhausted-allowance events before
@@ -275,21 +284,46 @@ export function pinnedHarness(events: readonly LoggedEvent[]): Harness | undefin
   return undefined;
 }
 
+/**
+ * HOW-86: reviewer independence as resolveAgentConfig takes it. `ready` is the harnesses set up
+ * on this machine (logged in) — a function, so the probe runs only when a reviewer is resolved;
+ * `spent` the ones this run has run out on; `chain` config.json's fallback order.
+ */
+export interface ReviewerIndependence {
+  enabled: boolean;
+  ready: () => readonly HarnessName[];
+  spent?: ReadonlySet<HarnessName>;
+  chain?: readonly string[];
+}
+
 export function resolveAgentConfig(
   graph: Graph<any>,
   def: Extract<NodeDef<any>, { kind: "agent" }>,
   nodeId: string,
-  layers: { overrides?: AgentConfig; tuning?: EngineOpts["tuning"]; fallbackHarness?: Harness; defaultHarness?: string } = {},
+  layers: { overrides?: AgentConfig; tuning?: EngineOpts["tuning"]; fallbackHarness?: Harness; defaultHarness?: string; reviewers?: ReviewerIndependence } = {},
 ): AgentConfig {
   const node: AgentConfig = agentConfigOf(def);
-  const resolved = resolveAgentConfigLayers([
+  const stack = [
     layers.fallbackHarness ? { harness: layers.fallbackHarness } : undefined,
     layers.overrides,
     layers.tuning?.nodes?.[nodeId],
     node,
     layers.tuning?.defaults,
     graph.def.defaults,
-  ], { configuredDefaultHarness: layers.defaultHarness });
+  ];
+  const opts = { configuredDefaultHarness: layers.defaultHarness };
+  let resolved = resolveAgentConfigLayers(stack, opts);
+  // HOW-86: a reviewer runs on a different family from the author, unless the STEP itself chose
+  // a harness (in the graph or in node tuning — an explicit per-step choice wins). Everything
+  // else that picked `resolved.harness` — the allowance fallback, a run override, graph tuning,
+  // the graph default, config's default — is the author's harness too, so it is what the
+  // reviewer moves off. The layers are resolved again with the new harness on top, so model,
+  // effort and permission mode are re-derived for it (a claude model never leaks onto codex).
+  const reviewers = layers.reviewers;
+  if (reviewers?.enabled && isReviewerNode(def) && node.harness === undefined && layers.tuning?.nodes?.[nodeId]?.harness === undefined && resolved.harness) {
+    const to = independentHarness(resolved.harness, { ready: reviewers.ready(), ...(reviewers.spent ? { spent: reviewers.spent } : {}), ...(reviewers.chain ? { chain: reviewers.chain } : {}) });
+    if (to) resolved = resolveAgentConfigLayers([{ harness: to }, ...stack], opts);
+  }
   // system-map 1a (D6/5A): a hard constraint — no layer above the node can raise it. HOW-41: nor
   // can a tool ALLOWANCE (an allow list pre-approves tools, which would raise a plan-mode node);
   // a deny list only narrows, so it stays
@@ -1352,7 +1386,9 @@ export class Engine {
   }
 
   private resolveAgentConfig(def: Extract<NodeDef<any>, { kind: "agent" }>, nodeId: string): AgentConfig {
+    const reviewers = isReviewerNode(def) ? this.reviewerIndependence() : undefined;
     const resolved = resolveAgentConfig(this.graph, def, nodeId, {
+      ...(reviewers ? { reviewers } : {}),
       overrides: this.opts.overrides,
       tuning: this.opts.tuning,
       fallbackHarness: this.forcedFallbackHarness(),
@@ -1364,6 +1400,21 @@ export class Engine {
     if (!harnessSpec(resolved.harness).editHooks || !this.opts.cwd) return resolved;
     const command = this.opts.diagnosticsCommandFor?.(this.opts.cwd);
     return command ? { ...resolved, diagnosticsCommand: command } : resolved;
+  }
+
+  private readyHarnesses?: readonly HarnessName[];
+
+  /** HOW-86: the reviewer-independence layer, or undefined when it is off or nothing is set up */
+  private reviewerIndependence(): ReviewerIndependence | undefined {
+    const h = this.opts.harnesses;
+    if (!h?.ready || h.independentReviewers === false) return undefined;
+    const ready = h.ready;
+    return {
+      enabled: true,
+      ready: () => (this.readyHarnesses ??= ready()),
+      spent: this.spentHarnesses(this.log.read()),
+      ...(h.fallbackChain ? { chain: h.fallbackChain } : {}),
+    };
   }
 
   /**

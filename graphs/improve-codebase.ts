@@ -46,6 +46,12 @@
  * re-verified before it is reviewed — repair_check → `delivery.verify` → review_repairs
  * (graphs/delivery.ts explains it).
  *
+ * HOW-86 DELIBERATELY LEAVES THE ORDER HERE: implement-ticket now opens its contract from the
+ * ticket BEFORE the plan (`ticket.criteria`), so the author's plan cannot grade itself. This graph
+ * has no ticket — its plan is what CHOOSES the work — so its criteria still come after the plan,
+ * on `ticket.acceptance`. Its local review is a reviewer step all the same, and resolves to
+ * another family's harness when one is set up (core/graph.ts isReviewerNode).
+ *
  * NO `maxVisits`, DELIBERATELY (operator decision 2026-12-13). The engine counts a node's visits
  * over the whole run (engine/run.ts), and only a reset_budgets jump moves that floor. This graph
  * loops forever, so implement-ticket's caps would park a healthy run after a few cycles. Per-cycle

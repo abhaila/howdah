@@ -246,7 +246,7 @@ describe("implement-ticket runs verify:run before its review (HOW-40)", () => {
       expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
       const events = engine.log.read();
       const order = events.flatMap((e) => (e.type === "node-started" ? [e.node] : []));
-      expect(order.slice(0, 8)).toEqual(["create_worktree", "implementation.plan", "implementation.criteria", "implementation.reproduce", "implementation.implement", "verify.run", "implementation.evidence", "implementation.local_review"]);
+      expect(order.slice(0, 8)).toEqual(["create_worktree", "implementation.criteria", "implementation.plan", "implementation.reproduce", "implementation.implement", "verify.run", "implementation.evidence", "implementation.local_review"]);
       const review = events.find((e) => e.type === "prompt-rendered" && e.node === "implementation.local_review");
       expect(review?.type === "prompt-rendered" && review.context_read["verify.result"]).toEqual(verify);
       expect(prompts.get("implementation.local_review@1")).toContain(`"outcome":"${label}"`);
@@ -351,23 +351,28 @@ describe("implement-ticket's acceptance contract is disclosed, not a gate (HOW-7
     expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true });
   });
 
-  test("the criteria step runs once, after the plan and before any code", async () => {
+  // HOW-86: the contract is the ticket's — written before the author's plan exists, and blind to it
+  test("the criteria step runs once, after create_worktree and BEFORE the plan, and never reads it", async () => {
     const engine = engineFor(tmp(), { localReview: () => "pass" }, new Map());
     await engine.start(INPUTS);
     const order = engine.log.read().flatMap((e) => (e.type === "node-started" ? [e.node] : []));
     expect(order.slice(0, 8)).toEqual([
-      "create_worktree", "implementation.plan", "implementation.criteria", "implementation.reproduce", "implementation.implement",
+      "create_worktree", "implementation.criteria", "implementation.plan", "implementation.reproduce", "implementation.implement",
       "verify.run", "implementation.evidence", "implementation.local_review",
     ]);
     expect(order.filter((n) => n === "implementation.criteria")).toHaveLength(1);
+    const def = implementTicket.def.nodes["implementation.criteria"];
+    expect(def?.kind === "agent" && def.prompt).toBe("ticket.criteria");
+    expect(def?.kind === "agent" && def.reads).not.toContain("implementation_plan");
   });
 });
 
 describe("HOW-85: a bug ticket's reproduction test is written before the build and checked by verify.run", () => {
-  test("the graph: criteria → reproduce → implement; reproduce writes repro and may edit; verify.run reads it", () => {
+  test("the graph: criteria → plan → reproduce → implement; reproduce writes repro and may edit; verify.run reads it", () => {
     const node = (id: string) => spec.nodes.find((n) => n.id === id)!;
     const edgesFrom = (id: string) => spec.edges.filter((e) => e.from === id).map((e) => e.to);
-    expect(edgesFrom("implementation.criteria")).toEqual(["implementation.reproduce"]);
+    expect(edgesFrom("implementation.criteria")).toEqual(["implementation.plan"]);
+    expect(edgesFrom("implementation.plan")).toEqual(["implementation.reproduce"]);
     expect(edgesFrom("implementation.reproduce")).toEqual(["implementation.implement"]);
     const reproduce = node("implementation.reproduce");
     expect(reproduce).toMatchObject({ kind: "agent", prompt: "implementation.reproduce", writes: ["repro"] });

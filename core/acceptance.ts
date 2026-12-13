@@ -65,6 +65,14 @@
  * the same reason as under HOW-83. The row stays failing and is disclosed with the pair's
  * outcome as its reason. A run with no reproduction required behaves exactly as before.
  *
+ * HOW-86: a command row is checked against what the evaluator DID, not what it says. The row's
+ * command must equal (whitespace collapsed, a `bash -lc` wrapper dropped) a shell call this
+ * attempt made, and its output must appear in what that call printed — the executor records both
+ * in full from the harness's own events (engine/executors/ran-commands.ts). An evaluator could
+ * otherwise cite a command it never ran and an output it invented; with no record the row fails
+ * closed. And the criteria are opened from the TICKET, before the author's plan exists
+ * (implement-ticket `implementation.criteria`), so the contract is not the plan grading itself.
+ *
  * Node-free: the viewer's Acceptance card reads rows through `asAcceptance`.
  */
 
@@ -131,7 +139,47 @@ export interface AcceptanceContext {
   verify?: unknown;
   /** the screenshot files the evidence step published, when the node reads them */
   evidenceFiles?: readonly string[];
+  /**
+   * HOW-86: the shell commands this attempt ran and their FULL output (engine/executors/
+   * ran-commands.ts). Absent means the executor could not say — and a command row then fails
+   * closed, because "could not check" is not "checked".
+   */
+  commands?: readonly RanCommand[];
 }
+
+/** HOW-86: one shell command an agent ran in this attempt, and everything it printed */
+export interface RanCommand {
+  command: string;
+  output: string;
+}
+
+/** whitespace collapsed and trimmed — a quoted excerpt may re-flow a line, never change a word */
+const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
+
+/**
+ * A command as compared: squashed, and without the `bash -lc '…'` wrapper codex sends as one
+ * string, so the evaluator may cite what it ran rather than how its harness spawned it.
+ */
+export function normaliseCommand(command: string): string {
+  const c = command.trim();
+  const wrapped = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(c);
+  const inner = wrapped?.[2];
+  return squash(inner !== undefined ? inner : c);
+}
+
+/** HOW-86: why a cited command and output are not what this attempt actually ran, or null */
+function commandEvidenceProblem(where: string, command: string, output: string, ran: readonly RanCommand[] | undefined): string | null {
+  if (!ran) return `${where} cites a command, which cannot be checked: this step's tool calls were not available — leave it false`;
+  const cmd = normaliseCommand(command);
+  const same = ran.filter((r) => normaliseCommand(r.command) === cmd);
+  if (same.length === 0) return `${where} cites command "${clip(command)}", which you did not run in this step — run it, then cite it exactly as you ran it`;
+  const out = squash(output);
+  if (!same.some((r) => squash(r.output).includes(out)))
+    return `${where} cites output that is not in what "${clip(command)}" printed — quote it verbatim from the tool result`;
+  return null;
+}
+
+const clip = (s: string): string => (s.length > 120 ? `${s.slice(0, 117)}...` : s);
 
 function evidenceProblem(row: AcceptanceRow, ctx: AcceptanceContext): string | null {
   const ev = row.evidence;
@@ -155,7 +203,7 @@ function evidenceProblem(row: AcceptanceRow, ctx: AcceptanceContext): string | n
     case "command": {
       if (typeof ev.command !== "string" || !ev.command.trim() || typeof ev.output !== "string" || !ev.output.trim())
         return `${where} cites a command without both the command and the output it gave`;
-      return null;
+      return commandEvidenceProblem(where, ev.command, ev.output, ctx.commands);
     }
     default:
       return `${where} cites evidence of an unknown kind "${String((ev as { kind?: unknown }).kind)}" — use verify.result, screenshot or command`;

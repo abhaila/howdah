@@ -111,8 +111,8 @@ export const ticketScripts: Record<string, (visit: number) => NodeScript> = {
     writes: { implementation_plan: PLAN_MD },
   }),
   "implementation.criteria": () => ({
-    steps: [think("Three checkboxes on the ticket; the plan adds a page and a metric, so two more rows. The metric can only be seen after release — after-publish."), text("Turning the ticket's checkboxes and the plan's additions into criteria, each with how it will be checked.")],
-    say: "Five criteria: three from the ticket, two from the plan. Two of them cannot be proven inside this run and say so.",
+    steps: [think("Three checkboxes on the ticket; its description also asks for a failure page and a metric, so two more rows. The metric can only be seen after release — after-publish."), text("Turning the ticket's checkboxes and what its description asks for into criteria, each with how it will be checked.")],
+    say: "Five criteria, all from the ticket: three checkboxes and two proposed from its description. Two of them cannot be proven inside this run and say so.",
     writes: { acceptance: ACCEPTANCE_OPEN },
   }),
   "implementation.implement": () => ({

@@ -93,7 +93,8 @@ import {
   clearAsks, runnerHolder, resolveEffect, EFFECT_VERDICTS, type DecisionResult, type EffectVerdict,
 } from "../engine/control";
 import { resolveAgentConfig } from "../engine/run";
-import { defaultHarness, harnessNames, harnessSpec, isHarness } from "../core/harnesses";
+import { defaultHarness, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
+import { readyHarnesses } from "../engine/executors/harness-failure";
 import { agentConfigOf, type Graph } from "../core/graph";
 import { EventLog as ControlLog } from "../log/write";
 import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
@@ -159,6 +160,11 @@ export interface ServerOpts {
   which?: (bin: string) => string | null;
   /** HOW-49: how often a watched live step's worktree is probed; small in tests */
   liveGitIntervalMs?: number;
+  /**
+   * HOW-86: which harnesses are logged in, so the graph API resolves a reviewer step the way a
+   * run will (default readyHarnesses(), cached for a minute; nothing under HOWDAH_STUB)
+   */
+  readyHarnesses?: () => readonly HarnessName[];
 }
 
 /** A prompt id as the library names files (`prompts/<id>.md`) — no separators, no traversal. */
@@ -265,6 +271,14 @@ function withRunnerLiveness<T extends { status: RunSummary["status"] }>(summary:
 
 export function createHowdahServer(opts: ServerOpts) {
   const pollMs = opts.pollMs ?? 500;
+  // HOW-86: the harnesses set up here, cached a minute — each probe is a local `auth status`
+  let readyCache: { at: number; value: readonly HarnessName[] } | undefined;
+  const readyHarnessesNow = (): readonly HarnessName[] => {
+    if (opts.readyHarnesses) return opts.readyHarnesses();
+    if (process.env.HOWDAH_STUB === "1") return [];
+    if (!readyCache || Date.now() - readyCache.at > 60_000) readyCache = { at: Date.now(), value: readyHarnesses() };
+    return readyCache.value;
+  };
   const root = opts.repoRoot ?? repoRoot();
   const home = dirname(opts.runsDir);
   ensureHowdahHome(home);
@@ -559,9 +573,12 @@ export function createHowdahServer(opts: ServerOpts) {
         // the engine's own resolution (no run override): what a run would get, readOnly included
         // HOW-17: the configured default harness is part of the resolution, so the effective
         // config the UI shows is still the one a run gets
-        const configuredDefaultHarness = loadConfig().defaultHarness;
+        const config = loadConfig();
+        const configuredDefaultHarness = config.defaultHarness;
+        // HOW-86: and so is reviewer independence — no run has spent a harness here
+        const reviewers = config.independentReviewers !== false ? { enabled: true, ready: readyHarnessesNow, ...(config.fallbackChain ? { chain: config.fallbackChain } : {}) } : undefined;
         const effectiveOf = (id: string, n: (typeof g.def.nodes)[string]) =>
-          n.kind === "agent" ? resolveAgentConfig(g, n, id, { tuning: tuning as EngineTuning, defaultHarness: configuredDefaultHarness }) : undefined;
+          n.kind === "agent" ? resolveAgentConfig(g, n, id, { tuning: tuning as EngineTuning, defaultHarness: configuredDefaultHarness, ...(reviewers ? { reviewers } : {}) }) : undefined;
         // HOW-22/HOW-26: read the spec ONCE — specOf() re-parses every call — and index the
         // step TITLES out of it. A built graph carries an editable title beside its frozen id,
         // and without this the builder's own preview read "Implement the changes required"

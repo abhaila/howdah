@@ -82,6 +82,13 @@ export interface HowdahConfig {
    */
   defaultHarness?: string;
   fallbackChain?: string[];
+  /**
+   * HOW-86: a reviewer step (core/graph.ts isReviewerNode) runs on a harness from a different
+   * model family than the author's — the first other set-up harness in `fallbackChain` order.
+   * Default on (absent = true); `false` keeps reviewers on the author's harness. With only one
+   * harness logged in it changes nothing: nothing falls back to a harness that is not set up.
+   */
+  independentReviewers?: boolean;
   slackWebhook?: string;
   /**
    * TypeSafe (Jev) API key for the System One decision calls — see

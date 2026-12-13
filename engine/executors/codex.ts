@@ -55,6 +55,7 @@ import type { TurnUsage } from "../../adapter/events";
 import { answersToReplyText, askReason, normalizeAskPayload, parseFreeTextAnswer, validateAnswers, type UserQuestion } from "../../core/ask";
 import { isDenyReply } from "./reply";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
+import { RanCommands } from "./ran-commands";
 import type { MaterialiseBodies } from "../../core/graph-spec";
 import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
@@ -144,7 +145,9 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
   return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
     if (def.kind !== "agent") throw new Error("codexExecutor on non-agent node");
     const writeKeys = Object.keys(def.writes ?? {});
-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
+    // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
+    const ran = new RanCommands("codex");
+    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list() }); // HOW-51, HOW-56 T5, HOW-86
     // HOW-55: codex has no switch for the operator's own config, so what it reads regardless is
     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
     // HOW-80: an allowlist, never the runner's whole environment; the names (not values) and the
@@ -405,10 +408,12 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
               case "tool_call": {
                 const summary = JSON.stringify(ev.input).slice(0, 400);
                 chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
+                ran.call(ev.id, ev.name, ev.input);
                 break;
               }
               case "tool_result":
                 chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
+                ran.result(ev.id, ev.content);
                 if (watch.result(ev.id, ev.is_error === true, ev.content)?.kind === "stop") killGroup(proc.pid);
                 break;
               case "permission_request":

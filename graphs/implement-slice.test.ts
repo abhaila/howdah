@@ -132,8 +132,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //           delivery.review_repairs reads `verify.result`
     //   HOW-85  `implementation.reproduce` (writes `repro`) runs between implementation.criteria
     //           and implementation.implement, and `verify.run` reads `repro`
+    //   HOW-86  implementation.criteria runs before implementation.plan, on `ticket.criteria`,
+    //           and no longer reads `implementation_plan`
     const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
-    expect(createHash("sha256").update(s).digest("hex")).toBe("2a8790fe3fc3cc9bb2ac07964f10d4a7977f245d25252ee72efe69fa35a8c8b8");
+    expect(createHash("sha256").update(s).digest("hex")).toBe("e57a72933f39e34b50961beac452e14402b84752f09a117de8ffa6aa670611e7");
   });
 ;
 

@@ -24,7 +24,7 @@
  * fallback reads failed attempts' text with RATE_LIMIT_TEXT, so a reason that said
  * "exhausted" or "limit" would hop harnesses — which does nothing for a full context.
  */
-import { harnessSpec, harnessSpecForCommand, isHarness } from "../../core/harnesses";
+import { harnessNames, harnessSpec, harnessSpecForCommand, isHarness, type HarnessName } from "../../core/harnesses";
 import type { ParkCode } from "../../log/events";
 
 /** how much of stderr is worth putting in front of a human (and into the run log) */
@@ -175,6 +175,19 @@ export function probeAuth(harness: string, run = defaultRun): "in" | "out" | "un
   if (r.code === 0 && /\blogged in\b/i.test(text)) return "in";
   if (r.code === 0) return "unknown"; // exit 0 with wording we do not recognise
   return "out";
+}
+
+/**
+ * HOW-86: the harnesses set up on this machine — every non-internal harness whose own auth
+ * probe says it is logged in. `unknown` (not installed, or wording we do not recognise) is not
+ * set up: reviewer independence must never move a step onto a harness it cannot vouch for.
+ */
+export function readyHarnesses(probe: (h: string) => "in" | "out" | "unknown" = probeAuth, env: Record<string, string | undefined> = process.env): HarnessName[] {
+  // HOWDAH_READY_HARNESSES (comma-separated, may be empty) declares the answer instead of
+  // probing — how the test suite stays off the machine's real CLIs
+  const declared = env.HOWDAH_READY_HARNESSES;
+  if (declared !== undefined) return declared.split(",").map((h) => h.trim()).filter(isHarness).filter((h) => harnessSpec(h).status !== "internal");
+  return harnessNames().filter((h) => harnessSpec(h).status !== "internal" && probe(h) === "in");
 }
 
 export interface ProbeRun {

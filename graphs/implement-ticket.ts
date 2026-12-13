@@ -5,7 +5,7 @@
  * one prompt. Here the graph references `delivery.publish` by id and gets whatever version
  * the prompt store holds — currently v2, the first accepted reviser proposal.
  *
- *   create_worktree → plan → criteria → reproduce → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
+ *   create_worktree → criteria → plan → reproduce → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
  *            ▲                                          ▲                                 └─pass───▶ report → publish → auto_merge → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
  *            │                                          └────────────────────────────────────────────────────────────────┘(loop)                 ├─ CLOSED ─▶ cleanup_closed ─▶ closed
  *                                                                                                   ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ delivery.verify → review_repairs ─┬─pass─▶ publish
@@ -57,6 +57,14 @@
  * verdict to cite. The repair-side reviewer (delivery.review_repairs) does not write the contract:
  * its prompt is shared with improve-codebase, and the list it would re-judge was already settled
  * before the first publish, which is where it is disclosed.
+ *
+ * HOW-86: the criteria step runs FIRST, straight after create_worktree and before the plan, and
+ * no longer reads `implementation_plan` (prompt `ticket.criteria`). When the ticket has no
+ * checkboxes the criteria used to be proposed from the author's own plan, so the contract the
+ * reviewer held the work to was the plan grading itself; now they come from the ticket text.
+ * The local review on this graph is also a REVIEWER step (core/graph.ts isReviewerNode), which
+ * resolves to another family's harness when one is set up. A behaviour change, so
+ * `fixtures/pre-spec-shapes.json`'s entry moved on purpose.
  *
  * HOW-54: on the two cycles, a step expected to change files (implement_review and
  * revise_repairs) that finishes with the worktree exactly as its previous visit left it parks
@@ -185,10 +193,12 @@ export const spec: GraphSpec = {
     // HOW-44: publishes the verify command so the build prompt can say the harness verifies after it
     { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths"] },
 
-    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
-    // HOW-51: the criteria, from the ticket's checkboxes or proposed from the plan — all failing.
+    // HOW-51: the criteria, from the ticket's checkboxes or proposed from the ticket — all failing.
     // Read-only, because only a read-only node may write `acceptance` (core/graph.ts validate).
-    { id: "implementation.criteria", kind: "agent", prompt: "ticket.acceptance", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
+    // HOW-86: written BEFORE the plan and without reading it, so the contract is the ticket's,
+    // not the author's plan grading itself
+    { id: "implementation.criteria", kind: "agent", prompt: "ticket.criteria", reads: ["goal", "work", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
+    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
     // HOW-85: on a bug or behaviour ticket, a test that fails now for the reported reason,
     // committed alone before the build; verify.run runs it at base and at HEAD
     { id: "implementation.reproduce", kind: "agent", prompt: "implementation.reproduce", reads: ["goal", "work", "implementation_plan", "worktree.verify_command"], writes: ["repro"], class: impl },
@@ -238,9 +248,9 @@ export const spec: GraphSpec = {
     { id: "cleanup_pending", kind: "terminal", outcome: "failed", label: "Worktree retained to preserve local work" },
   ],
   edges: [
-    { from: "create_worktree", to: "implementation.plan" },
-    { from: "implementation.plan", to: "implementation.criteria" },
-    { from: "implementation.criteria", to: "implementation.reproduce" },
+    { from: "create_worktree", to: "implementation.criteria" },
+    { from: "implementation.criteria", to: "implementation.plan" },
+    { from: "implementation.plan", to: "implementation.reproduce" },
     { from: "implementation.reproduce", to: "implementation.implement" },
     { from: "implementation.implement", to: "verify.run" },
     { from: "verify.run", to: "implementation.evidence" },

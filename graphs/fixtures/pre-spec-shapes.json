@@ -1117,11 +1117,10 @@
       },
       "implementation.criteria": {
         "kind": "agent",
-        "prompt": "ticket.acceptance",
+        "prompt": "ticket.criteria",
         "reads": [
           "goal",
           "work",
-          "implementation_plan",
           "worktree.verify_command",
           "worktree.preview_paths"
         ],
@@ -1306,14 +1305,14 @@
       },
       {
         "from": "create_worktree",
-        "to": "implementation.plan"
-      },
-      {
-        "from": "implementation.plan",
         "to": "implementation.criteria"
       },
       {
         "from": "implementation.criteria",
+        "to": "implementation.plan"
+      },
+      {
+        "from": "implementation.plan",
         "to": "implementation.reproduce"
       },
       {
@@ -1795,11 +1794,10 @@
       },
       "implementation.criteria": {
         "kind": "agent",
-        "prompt": "ticket.acceptance",
+        "prompt": "ticket.criteria",
         "reads": [
           "goal",
           "work",
-          "implementation_plan",
           "worktree.verify_command",
           "worktree.preview_paths"
         ],
@@ -1966,14 +1964,14 @@
     "edges": [
       {
         "from": "create_worktree",
-        "to": "implementation.plan"
-      },
-      {
-        "from": "implementation.plan",
         "to": "implementation.criteria"
       },
       {
         "from": "implementation.criteria",
+        "to": "implementation.plan"
+      },
+      {
+        "from": "implementation.plan",
         "to": "implementation.reproduce"
       },
       {
