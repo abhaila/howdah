@@ -182,7 +182,9 @@ export class ContextStore<C extends object> {
 
   /**
    * Read a value for a node. Throws on unreadable keys — the validator proves this cannot
-   * happen on any legal path, so a throw here means an engine bug, not a graph bug.
+   * happen on any legal path (HOW-101: that proof includes the reader's own `cleared` /
+   * `per-visit` writes, which beginAttempt hides before it reads), so a throw here means an
+   * engine bug, not a graph bug.
    * Every read is recorded for PromptRendered.context_read.
    */
   get<K extends keyof C & string>(key: K, reader: { node: string; visit: number }): C[K] {

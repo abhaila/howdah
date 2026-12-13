@@ -1019,6 +1019,20 @@ export function specProblems(
   for (const s of structural) problems.push(rewriteStructural(spec, s));
   for (const v of paths) {
     const owner = violationNode(v);
+    if (v.ownScope) {
+      // HOW-101: the step reads a field it also writes as non-sticky — its own run hides it
+      const label = SCOPE_LABELS[v.ownScope];
+      const effect = v.ownScope === "cleared" ? "hides the old value" : "throws the old value away";
+      problems.push({
+        node: owner,
+        where: "steps",
+        message:
+          `**${titleOf(spec, owner)}** reads \`${v.key}\` and also writes it, and \`${v.key}\` is set to "${label}", ` +
+          `so the step's own run ${effect} before it can read it. Set \`${v.key}\` to "${SCOPE_LABELS.sticky}", ` +
+          `or have this step read a different field.`,
+      });
+      continue;
+    }
     const trail = v.witness.length ? ` (${v.witness.map((id) => titleOf(spec, id)).join(" → ")})` : "";
     const where = v.node.endsWith("(condition)") ? `The branch leaving **${titleOf(spec, owner)}**` : `**${titleOf(spec, owner)}**`;
     problems.push({
@@ -1301,6 +1315,17 @@ function parseDrafted(v: unknown): DraftedProvenance | undefined {
 }
 
 const SCOPES = ["sticky", "cleared", "per-visit"] as const;
+
+/**
+ * HOW-101: the freshness labels the operator picks a scope by. They are the `label`s of
+ * web/app/lib/spec-draft.ts SCOPE_CHOICES (core cannot import the web app), so a problem names
+ * the choice in the words on screen; core/graph-spec.test.ts pins the two together.
+ */
+export const SCOPE_LABELS: Record<(typeof SCOPES)[number], string> = {
+  sticky: "Keep the last good value",
+  cleared: "Redo it when the step runs again",
+  "per-visit": "Always fresh",
+};
 /** The field kinds a FieldSpec may carry — exported so `graphs:catalog` and anywhere else
  *  that lists them (the step form, a drafter's catalog) reads the SAME source as the parser. */
 export const FIELD_KINDS = ["text", "choice", "number", "boolean", "json"] as const;

@@ -321,3 +321,36 @@ describe("requiresAcceptance and the spec's derived reads agree (HOW-74)", () =>
     expect(buildGraph(spec).validate().structural.filter((p) => p.includes("acceptance"))).toEqual([]);
   });
 });
+
+describe("HOW-101: Graph.validate() sees a node's own scopes", () => {
+  interface PlanCtx { goal: string; plan: string }
+  const revise = (scope: "sticky" | "cleared" | "per-visit") =>
+    defineGraph<PlanCtx>({
+      name: "revise-plan",
+      entry: "draft",
+      inputs: ["goal"],
+      nodes: {
+        draft: { kind: "agent", prompt: "discover", reads: ["goal"], writes: { plan: { scope } } },
+        revise: { kind: "agent", prompt: "discover", reads: ["plan"], writes: { plan: { scope } } },
+        done: { kind: "terminal", outcome: "success" },
+      },
+      edges: [
+        { from: "draft", to: "revise" },
+        { from: "revise", to: "done" },
+      ],
+    });
+
+  test("the ticket's example — revise reads and writes a cleared plan — fails validation", () => {
+    const { structural, paths } = revise("cleared").validate();
+    expect(structural).toEqual([]);
+    expect(paths).toEqual([{ node: "revise", key: "plan", witness: [], ownScope: "cleared" }]);
+  });
+
+  test("per-visit fails the same way", () => {
+    expect(revise("per-visit").validate().paths).toMatchObject([{ node: "revise", key: "plan", ownScope: "per-visit" }]);
+  });
+
+  test("sticky is clean: the old value stays visible during the attempt", () => {
+    expect(revise("sticky").validate()).toEqual({ structural: [], paths: [] });
+  });
+});
