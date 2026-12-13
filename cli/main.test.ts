@@ -360,3 +360,34 @@ describe("a crashing runner is seen, backed off and parked (HOW-91)", () => {
     expect(existsSync(join(bad, "resume.stderr.log"))).toBe(false);
   }, 60_000);
 });
+
+describe("CLI abort ends a parked run, and resume honours it (HOW-121)", () => {
+  // A run parked by the real engine: HOWDAH_STUB=1 executors park instead of spawning an agent,
+  // and the runner exits — so nothing is left to read control.json at a node boundary.
+  async function parkedRun(base: string, runsDir: string, id: string) {
+    const log = new EventLog(join(runsDir, id, "run.jsonl"));
+    log.append({ type: "run-started", graph: "write-doc", inputs: { goal: "g", work: "w" }, pinned_prompts: {} });
+    expect((await cli(base, "resume", id)).code).toBe(0);
+    expect(log.read().at(-1)).toMatchObject({ type: "attention-raised" });
+    expect(log.read().some((e) => e.type === "run-finished")).toBe(false);
+    return log;
+  }
+
+  test("`abort` of a parked run finishes it as aborted", async () => {
+    const { base, runsDir } = home();
+    const log = await parkedRun(base, runsDir, "parked");
+    const out = await cli(base, "abort", "parked");
+    expect(out.code).toBe(0);
+    expect(log.read().filter((e) => e.type === "run-finished")).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+  }, 30_000);
+
+  test("`resume` after `abort` does not clear the abort and re-run the parked step", async () => {
+    const { base, runsDir } = home();
+    const log = await parkedRun(base, runsDir, "parked2");
+    const startsBefore = log.read().filter((e) => e.type === "node-started").length;
+    expect((await cli(base, "abort", "parked2")).code).toBe(0);
+    await cli(base, "resume", "parked2");
+    expect(log.read().filter((e) => e.type === "node-started")).toHaveLength(startsBefore);
+    expect(log.read().filter((e) => e.type === "run-finished")).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+  }, 30_000);
+});
