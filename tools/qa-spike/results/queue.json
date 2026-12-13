@@ -1,0 +1,58 @@
+{
+  "at": "2026-12-13T11:24:16.097Z",
+  "childExitCodes": [
+    0,
+    0
+  ],
+  "children": {
+    "child-a": {
+      "pid": 33651,
+      "bootMs": 408,
+      "lockWaitMs": 2,
+      "previewStartedAt": 1797161047117,
+      "previewStoppedAt": 1797161050183,
+      "portRefusedAfterStop": true
+    },
+    "child-b": {
+      "pid": 33661,
+      "bootMs": 410,
+      "lockWaitMs": 3771,
+      "previewStartedAt": 1797161050958,
+      "previewStoppedAt": 1797161053973,
+      "portRefusedAfterStop": true
+    }
+  },
+  "previewsOverlap": false,
+  "secondChildWaitedMs": 3771,
+  "secondChildLogLines": [
+    "waiting on the QA lock for workspace howdah (held by pid 33651) — 0s",
+    "waiting on the QA lock for workspace howdah (held by pid 33651) — 1s",
+    "acquired the QA lock for workspace howdah after 3.8s"
+  ],
+  "portsRefusedAfterStop": [
+    true,
+    true
+  ],
+  "screenshots": [
+    [
+      "01-runs-list.png"
+    ],
+    [
+      "01-runs-list.png"
+    ]
+  ],
+  "bootMs": {
+    "all": [
+      408,
+      410,
+      417,
+      409,
+      410,
+      409,
+      414
+    ],
+    "min": 408,
+    "median": 410,
+    "max": 417
+  }
+}

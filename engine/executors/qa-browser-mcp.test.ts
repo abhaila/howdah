@@ -1,0 +1,106 @@
+/**
+ * HOW-111: the hand-written QA browser tool, driven over its real stdio transport (newline-
+ * delimited JSON-RPC, as claude's --mcp-config launches it) against a tiny page. Skips when this
+ * machine has no headless browser, like evidence.test.ts.
+ */
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { findHeadlessBrowser } from "./cdp";
+
+const BROWSER = findHeadlessBrowser();
+
+const page = Bun.serve({
+  hostname: "127.0.0.1", port: 0,
+  fetch(req) {
+    const u = new URL(req.url);
+    if (u.pathname === "/api/ping") return Response.json({ ok: true });
+    return new Response(`<!doctype html><title>QA fixture</title>
+      <h1 id="h">Runs</h1>
+      <input aria-label="Search" id="q">
+      <button onclick="document.getElementById('h').textContent = 'Opened: ' + document.getElementById('q').value; fetch('/api/ping')">Open run</button>`,
+      { headers: { "content-type": "text/html" } });
+  },
+});
+afterAll(() => page.stop(true));
+
+class Client {
+  private proc: Bun.Subprocess<"pipe", "pipe", "inherit">;
+  private buf = "";
+  private waiters = new Map<number, (m: any) => void>();
+  private id = 0;
+  constructor(out: string) {
+    this.proc = Bun.spawn(["bun", join(import.meta.dir, "qa-browser-mcp.ts"), "--out", out, "--browser", BROWSER!], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    const proc = this.proc;
+    void (async () => {
+      const dec = new TextDecoder();
+      for await (const c of proc.stdout) {
+        this.buf += dec.decode(c, { stream: true });
+        let nl: number;
+        while ((nl = this.buf.indexOf("\n")) >= 0) {
+          const msg = JSON.parse(this.buf.slice(0, nl));
+          this.buf = this.buf.slice(nl + 1);
+          this.waiters.get(msg.id)?.(msg);
+        }
+      }
+    })();
+  }
+  request(method: string, params: unknown = {}): Promise<any> {
+    const id = ++this.id;
+    const p = new Promise((r) => this.waiters.set(id, r));
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    this.proc.stdin.flush();
+    return p;
+  }
+  notify(method: string) {
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method }) + "\n");
+  }
+  async call(name: string, args: Record<string, unknown> = {}) {
+    const r = await this.request("tools/call", { name, arguments: args });
+    return { text: r.result.content[0].text as string, isError: Boolean(r.result.isError) };
+  }
+  async end() {
+    this.proc.stdin.end();
+    return this.proc.exited;
+  }
+}
+
+describe("qa-browser-mcp", () => {
+  test.skipIf(!BROWSER)("speaks MCP over stdio and drives a page: navigate, type, click, read, screenshot, network", async () => {
+    const out = mkdtempSync(join(tmpdir(), "howdah-qa-mcp-"));
+    const c = new Client(out);
+    const init = await c.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+    expect(init.result.serverInfo.name).toBe("howdah-qa-browser");
+    c.notify("notifications/initialized");
+    const tools = (await c.request("tools/list")).result.tools.map((t: { name: string }) => t.name);
+    expect(tools).toEqual(["navigate", "click", "type", "read_page", "screenshot", "read_network"]);
+
+    expect((await c.call("navigate", { url: `http://127.0.0.1:${page.port}/` })).text).toContain('title "QA fixture"');
+    expect((await c.call("type", { label: "search", text: "abc" })).isError).toBe(false);
+    expect((await c.call("click", { text: "Open run" })).text).toContain("clicked <button>");
+    const read = await c.call("read_page");
+    expect(read.text).toContain("Opened: abc");
+    expect(read.text).toContain("button: Open run");
+    const shot = await c.call("screenshot", { name: "after click" });
+    expect(shot.text).toContain(join(out, "01-after-click.png"));
+    expect((await c.call("read_network")).text).toContain("/api/ping → 200");
+
+    // a miss is a tool error the agent can read, not a crashed server
+    const miss = await c.call("click", { text: "No such button" });
+    expect(miss.isError).toBe(true);
+    expect(miss.text).toContain("no visible element");
+    expect((await c.call("navigate", { url: "file:///etc/passwd" })).isError).toBe(true);
+
+    expect(await c.end()).toBe(0);
+    expect(existsSync(join(out, "01-after-click.png"))).toBe(true);
+    expect(readFileSync(join(out, "network.jsonl"), "utf8")).toContain("/api/ping");
+    expect(readdirSync(out).sort()).toEqual(["01-after-click.png", "mcp.log", "network.jsonl"]);
+  }, 60_000);
+
+  test("refuses to start without --out", async () => {
+    const p = Bun.spawn(["bun", join(import.meta.dir, "qa-browser-mcp.ts")], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    expect(await p.exited).toBe(2);
+    expect(await new Response(p.stderr).text()).toContain("--out <dir> is required");
+  });
+});

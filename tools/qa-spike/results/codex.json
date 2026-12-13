@@ -1,0 +1,5 @@
+{
+  "harness": "codex",
+  "outcome": "not-checked",
+  "reason": "codex is not installed on this machine (not on PATH), so a codex QA node could not be run"
+}
