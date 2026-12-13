@@ -610,7 +610,12 @@ Break one of these and the design stops working, so check them before changing t
   and runs a mechanical test-integrity check over base..working tree (`core/test-integrity.ts`: tests deleted,
   newly skipped, assertions removed, test config narrowed). While that check has findings, no
   `tests` acceptance row may flip, whatever evidence it cites. The row is disclosed with the findings
-  and the operator can waive it.
+  and the operator can waive it. HOW-85: on a bug or behaviour ticket implement-ticket's
+  `implementation.reproduce` (after the criteria, before the build) commits one reproduction test
+  and publishes `repro` (core/repro.ts); `verify:run` runs it at HEAD and at the merge-base with
+  HEAD's copy of the test placed in, and while one is required a `tests` row may flip only on
+  `verify.result` with `repro.fail_to_pass` — anything else is refused and the row is disclosed
+  with the pair's outcome.
 - **A review of repairs judges the repairs, not the branch again.** `reviewsWorkOf` on an agent
   node (core/graph.ts) names the steps whose work it reviews; the engine derives from the log the
   commit the EARLIEST of those steps started from since the review last judged

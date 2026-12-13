@@ -245,3 +245,65 @@ describe("HOW-83: a weakened suite flips no tests row", () => {
     expect(unprovable(rows[0]!, sources)).toBeNull();
   });
 });
+
+describe("HOW-85: on a bug ticket a tests row cites only the reproduction pair", () => {
+  const row = (id: string, check: string | undefined, extra: Record<string, unknown> = {}) =>
+    ({ id, text: `text of ${id}`, source: "plan", passes: false, evidence: null, ...(check ? { check } : {}), ...extra });
+  const repro = (fail_to_pass: boolean) => ({
+    required: true, files: ["t/repro.test.ts"], command: "bun test t/repro.test.ts",
+    head: { outcome: "pass", exit_code: 0 }, base: fail_to_pass ? { outcome: "fail", exit_code: 1 } : { outcome: "pass", exit_code: 0 }, fail_to_pass,
+  });
+  const held = { outcome: "pass", output_tail: "", repro: repro(true) };
+  const notHeld = { outcome: "pass", output_tail: "", repro: repro(false) };
+  const previous = [row("t", "tests"), row("c", "command"), row("s", "screenshot")];
+  const flip = (id: string, check: string, evidence: unknown) => [...previous.filter((r) => r.id !== id), row(id, check, { passes: true, evidence })];
+
+  test("verify.result with a passing suite but no fail-to-pass is refused, quoting the pair", () => {
+    const p = acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: notHeld });
+    expect(p).toContain('criterion "t" is a tests criterion on a bug ticket, but the reproduction test did not fail at base and pass at HEAD');
+    expect(p).toContain("`bun test t/repro.test.ts` at base: pass, at HEAD: pass");
+  });
+
+  test("a command citation on a tests row is refused even when the pair held", () => {
+    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "ok" }), { previous, verify: held });
+    expect(p).toContain("may cite only verify.result");
+  });
+
+  test("verify.result with fail-to-pass is accepted", () => {
+    expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: held })).toBeNull();
+  });
+
+  test("command and screenshot rows are unaffected", () => {
+    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: notHeld })).toBeNull();
+    expect(acceptanceProblem(flip("s", "screenshot", { kind: "screenshot", file: "e/1.png" }), { previous, verify: notHeld, evidenceFiles: ["e/1.png"] })).toBeNull();
+  });
+
+  test("no reproduction required (absent, or required:false never published): behaviour unchanged", () => {
+    expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: { outcome: "pass" } })).toBeNull();
+    expect(acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "ok" }), { previous, verify: { outcome: "pass" } })).toBeNull();
+    expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: { outcome: "pass", repro: { required: false } } })).toBeNull();
+  });
+
+  test("the outputs check refuses the flip, so the row stays false and gets the repair turn", async () => {
+    const { checkWrites } = await import("../engine/executors/outputs");
+    const p = checkWrites({ acceptance: flip("t", "tests", { kind: "verify.result" }) }, { acceptance: previous, "verify.result": notHeld });
+    expect(p).toContain("did not fail at base and pass at HEAD");
+  });
+
+  test("the unproven row reaches publish with the reproduction as its reason", () => {
+    const log = new FakeLog();
+    log.add({ type: "node-finished", node: "verify.run", visit: 1, status: "succeeded", writes: { "verify.result": notHeld } } as never);
+    const sources = evidenceSources(log.events);
+    expect(sources.verify?.repro).toBe("`bun test t/repro.test.ts` at base: pass, at HEAD: pass");
+    const rows = asAcceptance([row("t", "tests"), row("old", undefined), row("c", "command")])!;
+    expect(notProven(rows, new Set(), sources).map((r) => r.reason)).toEqual([
+      "no reproduction test failed at base and passed at HEAD: `bun test t/repro.test.ts` at base: pass, at HEAD: pass",
+      "no reproduction test failed at base and passed at HEAD: `bun test t/repro.test.ts` at base: pass, at HEAD: pass",
+      "the reviewer found no evidence for it",
+    ]);
+    // a held pair is not a reason
+    const ok = new FakeLog();
+    ok.add({ type: "node-finished", node: "verify.run", visit: 1, status: "succeeded", writes: { "verify.result": held } } as never);
+    expect(evidenceSources(ok.events).verify).toEqual({ outcome: "pass" });
+  });
+});

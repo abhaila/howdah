@@ -20,6 +20,7 @@ export type PromptId =
   | "implementation.plan"
   | "implementation.plan_review"
   | "implementation.report"
+  | "implementation.reproduce"
   | "plan.propose"
   | "plan.tickets"
   | "quick-task.work"
@@ -65,6 +66,7 @@ export const PROMPT_IDS = [
   "implementation.plan",
   "implementation.plan_review",
   "implementation.report",
+  "implementation.reproduce",
   "plan.propose",
   "plan.tickets",
   "quick-task.work",

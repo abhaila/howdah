@@ -130,8 +130,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //           delivery.probe_pr: the harness, not the publish agent, enables auto-merge
     //   HOW-84  `delivery.verify` (verify:run) runs between repair_check and review_repairs, and
     //           delivery.review_repairs reads `verify.result`
+    //   HOW-85  `implementation.reproduce` (writes `repro`) runs between implementation.criteria
+    //           and implementation.implement, and `verify.run` reads `repro`
     const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
-    expect(createHash("sha256").update(s).digest("hex")).toBe("c55b2998aaf20bce40638d9b833f74b94d9f064be7eb0b67d3c76bd841541c42");
+    expect(createHash("sha256").update(s).digest("hex")).toBe("2a8790fe3fc3cc9bb2ac07964f10d4a7977f245d25252ee72efe69fa35a8c8b8");
   });
 ;
 

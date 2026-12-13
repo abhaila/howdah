@@ -16,7 +16,13 @@
  * This is Option A of HOW-12. Option B — a runtime-evidence tier joined to each ghost, so a
  * ghost reaches `verified` only with structural AND behavioural proof — is the follow-up
  * target (shaping.md, "Behavioural evidence").
+ *
+ * HOW-85: on a bug ticket the run also carries `repro` — the reproduction test's command, run
+ * at HEAD and at the merge-base (core/repro.ts). Optional, like `base` and `integrity`, so a
+ * graph that never reads `repro` publishes exactly what it did before.
  */
+
+import type { ReproNotRequired, ReproResult } from "./repro";
 
 export const VERIFY_BUILTIN = "verify:run";
 
@@ -51,6 +57,9 @@ export interface VerifyResult {
   base?: VerifyBaseResult;
   /** HOW-83: did the change weaken the suite? findings block a tests criterion from flipping */
   integrity?: TestIntegrity;
+  /** HOW-85: the reproduction test at HEAD and at base, or the reproduce step's decision that
+   * none was needed — present only when the node read a `repro` */
+  repro?: ReproResult | ReproNotRequired;
 }
 
 /** The last `max` characters of `text`, marked as cut when it was. */

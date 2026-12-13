@@ -4,7 +4,7 @@
  * `not-checked` — never a pass.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
@@ -15,6 +15,7 @@ import { worktreeRecordPath } from "./worktree-record";
 import { EventLog, readLog } from "../../log/write";
 import { VERIFY_OUTPUT_TAIL_CHARS, tail, type VerifyResult } from "../../core/verify";
 import type { ExecArgs } from "../run";
+import type { ReproResult } from "../../core/repro";
 
 function repo(): { dir: string; head: string } {
   const dir = mkdtempSync(join(tmpdir(), "howdah-verify-repo-"));
@@ -316,5 +317,136 @@ describe("HOW-83: verify at base and HEAD, and the integrity check", () => {
     expect(result(r).base).toMatchObject({ outcome: "not-checked", commit: null });
     expect(result(r).base?.reason).toContain("no base commit could be resolved");
     expect(result(r).integrity).toMatchObject({ checked: false, findings: [] });
+  });
+});
+
+describe("HOW-85: the reproduction test runs at base and at HEAD", () => {
+  /** the "code under test": prints its value; the reproduction asserts it is "right" */
+  const REPRO_FILE = "tests/repro.sh";
+  const REPRO = `grep -q right src.txt`;
+  const SPEC = { required: true, reason: "the ticket reports a wrong value", files: [REPRO_FILE], command: `sh ${REPRO_FILE}` };
+  /** fails while an UNTRACKED file sits under tests/ — committed at HEAD, so it passes there; at
+   * base it passes only if the reproduction file was copied in AFTER the suite ran (g) */
+  const SUITE = `test -z "$(git ls-files --others tests)"`;
+
+  /** base on main with src.txt = `baseValue`; the feature branch's commit runs `change` */
+  function branched(baseValue: string, change: (dir: string) => void) {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-verify-repro-"));
+    const git = (c: string) => execSync(`git ${c}`, { cwd: dir, stdio: "pipe" }).toString().trim();
+    git("init -q -b main");
+    git("config user.email t@t && git config user.name t");
+    writeFileSync(join(dir, "src.txt"), `${baseValue}\n`);
+    git("add . && git commit -q -m base");
+    const base = git("rev-parse HEAD");
+    git("checkout -q -b feature");
+    change(dir);
+    git("add -A && git commit -q --allow-empty -m change");
+    return { dir, base, head: git("rev-parse HEAD"), git };
+  }
+  const addRepro = (d: string) => {
+    mkdirSync(join(d, "tests"), { recursive: true });
+    writeFileSync(join(d, REPRO_FILE), `${REPRO}\n`);
+  };
+  function logFor(worktree: string, base: string): EventLog {
+    const runDir = mkdtempSync(join(tmpdir(), "howdah-verify-run-"));
+    writeFileSync(worktreeRecordPath(runDir), JSON.stringify({ path: worktree, branch: "feature", repo: "/repos/api", base_sha: base }));
+    return new EventLog(join(runDir, "run.jsonl"));
+  }
+  const withRepro = (log: EventLog, repro: unknown = SPEC): ExecArgs => ({ ...args(log, { reads: ["repro"] }), reads: { repro } }) as ExecArgs;
+  const worktrees = (git: (c: string) => string) => git("worktree list --porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length;
+  const rp = (v: VerifyResult) => v.repro as ReproResult | undefined;
+
+  test("(a) the bug at base, the test plus the fix at HEAD: fail-to-pass", async () => {
+    const { dir, base, git } = branched("wrong", (d) => {
+      addRepro(d);
+      writeFileSync(join(d, "src.txt"), "right\n");
+    });
+    const log = logFor(dir, base);
+    const r = await verifyBuiltinExecutor({ commandFor: commandFor(SUITE) })(withRepro(log));
+    const v = result(r);
+    expect(v.repro).toMatchObject({ required: true, files: [REPRO_FILE], command: `sh ${REPRO_FILE}`, fail_to_pass: true });
+    expect(rp(v)?.head).toMatchObject({ outcome: "pass", exit_code: 0 });
+    expect(rp(v)?.base).toMatchObject({ outcome: "fail", exit_code: 1, reason: "exited 1" });
+    // (g) the suite's own base result is the suite's, run before the reproduction file was copied
+    expect(v.base).toMatchObject({ outcome: "pass", commit: base });
+    expect(worktrees(git)).toBe(1);
+    const last = readLog(log.path).flatMap((e) => (e.type === "chunk" ? [e.content] : [])).at(-1)!;
+    expect(last).toContain("repro: fails at base, passes at HEAD");
+
+    // and a tests row may flip on verify.result — but not on a command
+    const { checkWrites } = await import("./outputs");
+    const prev = [{ id: "t", text: "fixed", source: "plan", passes: false, evidence: null, check: "tests" }];
+    expect(checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence: { kind: "verify.result" } }] }, { acceptance: prev, "verify.result": v })).toBeNull();
+    expect(
+      checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence: { kind: "command", command: "sh tests/repro.sh", output: "ok" } }] }, { acceptance: prev, "verify.result": v }),
+    ).toContain("may cite only verify.result");
+  });
+
+  test("(b) the reproduction test but no fix: HEAD fails, not fail-to-pass, and a tests row stays false", async () => {
+    const { dir, base } = branched("wrong", addRepro);
+    const v = result(await verifyBuiltinExecutor({ commandFor: commandFor(SUITE) })(withRepro(logFor(dir, base))));
+    expect(v.repro).toMatchObject({ fail_to_pass: false, head: { outcome: "fail" }, base: { outcome: "fail" } });
+    const { checkWrites } = await import("./outputs");
+    const prev = [{ id: "t", text: "fixed", source: "plan", passes: false, evidence: null, check: "tests" }];
+    expect(checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence: { kind: "verify.result" } }] }, { acceptance: prev, "verify.result": v })).toContain(
+      "did not fail at base and pass at HEAD",
+    );
+  });
+
+  test("(c) already correct at base: base passes, not fail-to-pass", async () => {
+    const { dir, base } = branched("right", addRepro);
+    const v = result(await verifyBuiltinExecutor({ commandFor: commandFor(SUITE) })(withRepro(logFor(dir, base))));
+    expect(v.repro).toMatchObject({ fail_to_pass: false, head: { outcome: "pass" }, base: { outcome: "pass" } });
+  });
+
+  test("(d) the reproduction file deleted at HEAD: HEAD fails with a reason, nothing is run for it", async () => {
+    const { dir, base } = branched("wrong", (d) => writeFileSync(join(d, "src.txt"), "right\n"));
+    const v = result(await verifyBuiltinExecutor({ commandFor: commandFor(SUITE) })(withRepro(logFor(dir, base))));
+    expect(rp(v)?.head).toEqual({ outcome: "fail", reason: `reproduction test ${REPRO_FILE} is not in the worktree` });
+    expect(rp(v)?.fail_to_pass).toBe(false);
+  });
+
+  test("(e) no resolvable base: base not-checked, not fail-to-pass", async () => {
+    const { dir } = repo();
+    addRepro(dir);
+    writeFileSync(join(dir, "src.txt"), "right\n");
+    const v = result(await verifyBuiltinExecutor({ commandFor: commandFor("true") })(withRepro(runWith(dir))));
+    expect(rp(v)?.head.outcome).toBe("pass");
+    expect(rp(v)?.base.outcome).toBe("not-checked");
+    expect(rp(v)?.base.reason).toContain("no base commit could be resolved");
+    expect(rp(v)?.fail_to_pass).toBe(false);
+  });
+
+  test("base is HEAD: the base result is HEAD's, so the pair cannot hold", async () => {
+    const { dir, head } = branched("right", () => {});
+    addRepro(dir);
+    execSync("git add -A && git commit -q -m repro", { cwd: dir });
+    const headNow = execSync("git rev-parse HEAD", { cwd: dir }).toString().trim();
+    expect(headNow).not.toBe(head);
+    const v = result(await verifyBuiltinExecutor({ commandFor: commandFor("true") })(withRepro(logFor(dir, headNow))));
+    expect(rp(v)?.base).toMatchObject({ outcome: "pass", reason: "base is HEAD" });
+    expect(rp(v)?.fail_to_pass).toBe(false);
+  });
+
+  test("(f) required:false is recorded as the decision and runs nothing; a malformed repro or none read: no field", async () => {
+    const { dir, base } = branched("wrong", addRepro);
+    let runs = 0;
+    const counting: typeof runShell = (c, o) => (runs++, runShell(c, o));
+    const nr = result(await verifyBuiltinExecutor({ commandFor: commandFor(SUITE), run: counting })(withRepro(logFor(dir, base), { required: false, reason: "a feature" })));
+    expect(nr.repro).toEqual({ required: false, reason: "a feature" });
+    expect(runs).toBe(2); // the suite at HEAD and at base, nothing else
+    for (const reads of [{ repro: { required: true } }, {}]) {
+      const v = result(await verifyBuiltinExecutor({ commandFor: commandFor(SUITE) })({ ...args(logFor(dir, base)), reads } as ExecArgs));
+      expect(v.outcome).toBe("pass");
+      expect("repro" in v).toBe(false);
+    }
+  });
+
+  test("no verify command: the repro is still disclosed as not-checked, with the reason", async () => {
+    const { dir, base } = branched("wrong", addRepro);
+    const v = result(await verifyBuiltinExecutor({ commandFor: commandFor(undefined) })(withRepro(logFor(dir, base))));
+    expect(v.outcome).toBe("not-checked");
+    expect(v.repro).toMatchObject({ required: true, fail_to_pass: false, head: { outcome: "not-checked" }, base: { outcome: "not-checked" } });
+    expect(rp(v)?.reason).toContain("no verify command");
   });
 });

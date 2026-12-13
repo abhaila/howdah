@@ -73,6 +73,10 @@
  *           delivery.publish reading `acceptance`.
  *           implement-stacked's delivery.resolve_restack also goes to delivery.verify rather
  *           than straight to review_repairs.
+ *   HOW-85  implement-ticket, implement-stacked (through stackedFrom): a new agent step
+ *           `implementation.reproduce` (writes `repro`, sticky; not read-only) sits between
+ *           implementation.criteria and implementation.implement, and `verify.run` reads `repro`
+ *           so it runs the reproduction test at base and at HEAD. No other entry moved.
  *
  * ONE ENTRY WAS ADDED BY HAND, 2026-10-13 (HOW-57, decision G9): `implement-stacked` is a NEW
  * graph, not a conversion, so it has no pre-conversion shape to be faithful to. Its entry was

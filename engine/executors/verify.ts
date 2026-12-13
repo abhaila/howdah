@@ -33,9 +33,20 @@
  * `integrity` carries its findings; while there are any, core/acceptance.ts lets no tests row
  * flip. No base resolvable (no record, no remote) or a git call that fails degrades to
  * `not-checked` with a reason — never a throw, never a silent clean bill.
+ *
+ * HOW-85: when the node reads a required `repro` (core/repro.ts — the reproduction test the
+ * reproduce step committed before the build), its command runs twice more: at HEAD in the
+ * worktree, and at the base in the SAME throwaway worktree, after the suite, with HEAD's copy of
+ * every reproduction file written over the checkout first (SWE-bench's "apply the test patch to
+ * base"). The same command string runs at both, so only the code under test can make the two
+ * outcomes differ. `repro.fail_to_pass` is a real non-zero exit at base and a pass at HEAD; a
+ * timeout, a signal or not-checked is not a reproduction. Base is HEAD → the base result IS the
+ * HEAD one, so the pair cannot hold. The suite's `base` stays the suite's: the copied files are
+ * written only after it ran. `required: false` is recorded as the step's decision and reason
+ * and runs nothing; a node that reads no `repro` (or a malformed one) publishes no `repro` field.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AttemptResult, Executor } from "../run";
@@ -48,6 +59,9 @@ import {
   type TestIntegrity, type VerifyBaseResult, type VerifyResult,
 } from "../../core/verify";
 import { checkTestIntegrity, type DiffFile } from "../../core/test-integrity";
+import { REPRO_KEY, asReproSpec, failToPass, type ReproNotRequired, type ReproResult, type ReproRun } from "../../core/repro";
+
+type RequiredRepro = { files: string[]; command: string };
 
 export { VERIFY_BUILTIN, VERIFY_PRODUCES } from "../../core/verify";
 
@@ -90,9 +104,21 @@ export function verifyBuiltinExecutor(opts: VerifyBuiltinOpts = {}): Executor {
     let index = 0;
     const chunk = (kind: "tool_call" | "tool_result" | "text", content: string) =>
       log.append({ type: "chunk", node: nodeId, visit, turn: 1, index: index++, kind, content });
+    // HOW-85: the reproduction this run must show failing at base and passing at HEAD, if any
+    const spec = asReproSpec(args.reads?.[REPRO_KEY]);
+    const repro: RequiredRepro | null = spec?.required ? { files: spec.files, command: spec.command } : null;
+    // …and when the step decided none was needed, its decision rides along for the reviewer
+    const notRequired: { repro: ReproNotRequired } | {} = spec && !spec.required ? { repro: { required: false, reason: spec.reason } } : {};
     const notChecked = (reason: string) => {
       chunk("tool_result", `not-checked: ${reason}`);
-      return publish({ outcome: "not-checked", output_tail: "", reason });
+      const run: ReproRun = { outcome: "not-checked", reason };
+      return publish({
+        outcome: "not-checked",
+        output_tail: "",
+        reason,
+        ...notRequired,
+        ...(repro ? { repro: { required: true, ...repro, head: run, base: run, fail_to_pass: false, reason } } : {}),
+      });
     };
 
     const record = readWorktreeRecord(dirname(log.path));
@@ -111,23 +137,43 @@ export function verifyBuiltinExecutor(opts: VerifyBuiltinOpts = {}): Executor {
     const passed = r.exitCode === 0 && !r.timedOut;
     const facts = finalJsonLine(r.stdout);
 
+    // HOW-85: the reproduction command at HEAD, in the worktree
+    let reproHead: ReproRun | undefined;
+    if (repro) {
+      chunk("tool_call", `repro @ HEAD: ${repro.command}`);
+      reproHead = await runRepro(workDir, repro, timeoutMs, opts.run ?? runShell, (t) => chunk("text", t));
+      chunk("tool_result", `repro @ HEAD: ${reproHead.outcome}${reproHead.reason ? ` (${reproHead.reason})` : ""}`);
+    }
+
     // HOW-83: the same command at the merge-base, then the integrity check over base..tree
     const resolved = resolveBase(workDir, record);
     let base: VerifyBaseResult;
+    let reproBase: ReproRun | undefined;
     let integrity: TestIntegrity;
     if ("reason" in resolved) {
       base = { outcome: "not-checked", commit: null, reason: resolved.reason };
+      reproBase = { outcome: "not-checked", reason: resolved.reason };
       integrity = { checked: false, reason: resolved.reason, findings: [] };
     } else {
       if (resolved.sha === git.head && git.uncommitted === 0) {
         base = { outcome: passed ? "pass" : "fail", commit: resolved.sha, ref: resolved.ref, reason: "base is HEAD" };
+        if (reproHead) reproBase = { ...reproHead, reason: "base is HEAD" };
       } else {
-        chunk("tool_call", `base @ ${resolved.sha.slice(0, 12)}: ${command}`);
-        base = await runAtBase(workDir, resolved, command, timeoutMs, opts.run ?? runShell, (t) => chunk("text", t));
-        chunk("tool_result", `base: ${base.outcome}${base.reason ? ` (${base.reason})` : ""}`);
+        chunk("tool_call", `base @ ${resolved.sha.slice(0, 12)}: ${command}${repro ? ` · then repro: ${repro.command}` : ""}`);
+        const atBase = await runAtBase(workDir, resolved, command, timeoutMs, opts.run ?? runShell, (t) => chunk("text", t), repro);
+        base = atBase.suite;
+        reproBase = atBase.repro;
+        chunk("tool_result", `base: ${base.outcome}${base.reason ? ` (${base.reason})` : ""}${reproBase ? ` · repro @ base: ${reproBase.outcome}${reproBase.reason ? ` (${reproBase.reason})` : ""}` : ""}`);
       }
       integrity = integrityOver(workDir, resolved.sha);
     }
+    const reproResult: ReproResult | undefined =
+      repro && reproHead
+        ? (() => {
+            const b = reproBase ?? { outcome: "not-checked" as const, reason: "the base run did not happen" };
+            return { required: true, ...repro, head: reproHead, base: b, fail_to_pass: failToPass(b, reproHead) };
+          })()
+        : undefined;
     const result: VerifyResult = {
       outcome: passed ? "pass" : "fail",
       command,
@@ -141,13 +187,18 @@ export function verifyBuiltinExecutor(opts: VerifyBuiltinOpts = {}): Executor {
       ...(passed ? {} : { reason: failReason(r, timeoutMs) }),
       base,
       integrity,
+      ...notRequired,
+      ...(reproResult ? { repro: reproResult } : {}),
     };
     const integrityLine = !integrity.checked
       ? `integrity: not-checked (${integrity.reason})`
       : integrity.findings.length
         ? `integrity: ${integrity.findings.length} finding${integrity.findings.length === 1 ? "" : "s"} — ${integritySummary(integrity.findings)}`
         : "integrity: 0 findings";
-    chunk("tool_result", `${passed ? `pass (exit 0, ${r.durationMs}ms)` : `fail: ${result.reason}`} · base: ${base.outcome} · ${integrityLine}`);
+    const reproLine = reproResult
+      ? ` · repro: ${reproResult.fail_to_pass ? "fails at base, passes at HEAD" : `NOT fail-to-pass (base ${reproResult.base.outcome}, HEAD ${reproResult.head.outcome})`}`
+      : "";
+    chunk("tool_result", `${passed ? `pass (exit 0, ${r.durationMs}ms)` : `fail: ${result.reason}`} · base: ${base.outcome} · ${integrityLine}${reproLine}`);
     return publish(result);
   };
 }
@@ -205,6 +256,29 @@ export function resolveBase(workDir: string, record: WorktreeRecord | null): Res
   return { reason: `no base commit could be resolved (tried merge-base with ${refs.join(", ")}), so the suite was run at HEAD only and its integrity was not checked` };
 }
 
+/**
+ * HOW-85: the reproduction command in `dir`. A reproduction file missing there is a FAIL with a
+ * reason, never a run — a command naming a file that is not present proves nothing.
+ */
+async function runRepro(dir: string, repro: RequiredRepro, timeoutMs: number, run: typeof runShell, onText: (t: string) => void): Promise<ReproRun> {
+  const missing = repro.files.filter((f) => !existsSync(join(dir, f)));
+  if (missing.length) return { outcome: "fail", reason: `reproduction test ${missing.join(", ")} is not in the worktree` };
+  try {
+    const r = await run(repro.command, { cwd: dir, timeoutMs, onStdout: onText });
+    if (r.stderr) onText(r.stderr);
+    const passed = r.exitCode === 0 && !r.timedOut;
+    return {
+      outcome: passed ? "pass" : "fail",
+      exit_code: r.exitCode,
+      timed_out: r.timedOut,
+      output_tail: tail(combined(r)),
+      ...(passed ? {} : { reason: failReason(r, timeoutMs) }),
+    };
+  } catch (e) {
+    return { outcome: "not-checked", reason: `the reproduction run could not start: ${(e as Error).message}` };
+  }
+}
+
 async function runAtBase(
   workDir: string,
   base: { sha: string; ref: string },
@@ -212,16 +286,20 @@ async function runAtBase(
   timeoutMs: number,
   run: typeof runShell,
   onText: (t: string) => void,
-): Promise<VerifyBaseResult> {
+  repro?: RequiredRepro | null,
+): Promise<{ suite: VerifyBaseResult; repro?: ReproRun }> {
   const parent = mkdtempSync(join(tmpdir(), "howdah-verify-base-"));
   const dir = join(parent, "base");
+  const reproNotChecked = (reason: string) => (repro ? { repro: { outcome: "not-checked" as const, reason } } : {});
   try {
-    if (gitOut(workDir, ["worktree", "add", "--detach", dir, base.sha]) === null)
-      return { outcome: "not-checked", commit: base.sha, ref: base.ref, reason: `could not check out the base ${base.sha} in a temporary worktree` };
+    if (gitOut(workDir, ["worktree", "add", "--detach", dir, base.sha]) === null) {
+      const reason = `could not check out the base ${base.sha} in a temporary worktree`;
+      return { suite: { outcome: "not-checked", commit: base.sha, ref: base.ref, reason }, ...reproNotChecked(reason) };
+    }
     const r = await run(command, { cwd: dir, timeoutMs, onStdout: onText });
     if (r.stderr) onText(r.stderr);
     const passed = r.exitCode === 0 && !r.timedOut;
-    return {
+    const suite: VerifyBaseResult = {
       outcome: passed ? "pass" : "fail",
       commit: base.sha,
       ref: base.ref,
@@ -231,8 +309,23 @@ async function runAtBase(
       output_tail: tail(combined(r)),
       ...(passed ? {} : { reason: failReason(r, timeoutMs) }),
     };
+    if (!repro) return { suite };
+    // HOW-85: apply the test patch to base — HEAD's copy of each reproduction file, AFTER the
+    // suite ran, so the suite's base outcome is the base's own
+    const missing = repro.files.filter((f) => !existsSync(join(workDir, f)));
+    if (missing.length) return { suite, repro: { outcome: "not-checked", reason: `reproduction test ${missing.join(", ")} is not in the worktree to copy to base` } };
+    try {
+      for (const f of repro.files) {
+        mkdirSync(dirname(join(dir, f)), { recursive: true });
+        copyFileSync(join(workDir, f), join(dir, f));
+      }
+    } catch (e) {
+      return { suite, repro: { outcome: "not-checked", reason: `could not copy the reproduction test to base: ${(e as Error).message}` } };
+    }
+    return { suite, repro: await runRepro(dir, repro, timeoutMs, run, onText) };
   } catch (e) {
-    return { outcome: "not-checked", commit: base.sha, ref: base.ref, reason: `the base run could not start: ${(e as Error).message}` };
+    const reason = `the base run could not start: ${(e as Error).message}`;
+    return { suite: { outcome: "not-checked", commit: base.sha, ref: base.ref, reason }, ...reproNotChecked(reason) };
   } finally {
     gitOut(workDir, ["worktree", "remove", "--force", dir]);
     rmSync(parent, { recursive: true, force: true });
