@@ -11,7 +11,13 @@
  *      has not proven it alive either, and must leave the record standing.
  *   2. Pending attention never delivered, or delivered longer than reNotifyAfterMs ago
  *      → (re-)notify. This is what makes `kill -9` with attention pending still ring:
- *      the record was written before the death; this process delivers it.
+ *      the record was written before the death; this process delivers it. A first ring left
+ *      to the viewer and not acknowledged by it within VIEWER_ACK_MS is due here too (HOW-94).
+ *   3. A record nobody has acknowledged after SLACK_ESCALATE_AFTER_MS, with a Slack webhook
+ *      set in config.json → ONE Slack post for the lot, once (HOW-94). Slack lives HERE and in
+ *      no first-ring notifier list (the CLI's, the executors') because escalation is about
+ *      time passing, and only this process ticks every minute and survives the engine's
+ *      kill -9. No webhook, nothing posted.
  *
  * What HOW-20 changed is step 2's arithmetic. It used to be "every pending record, every
  * thirty minutes, one banner each", which for six parked runs — two of them long finished —
@@ -29,8 +35,11 @@ import {
   osNotifier,
   pidAlive,
   readHeartbeat,
+  SLACK_ESCALATE_AFTER_MS,
+  slackNotifier,
   type Notifier,
 } from "../engine/attention";
+import { loadConfig } from "../config/config";
 import { stillNeedsHuman } from "../engine/attention-inbox";
 
 /** the id of the one record that is about the harness itself, not about a run */
@@ -49,6 +58,14 @@ export interface CheckOpts {
   reNotifyAfterMs?: number;
   clock?: () => Date;
   viewerBase?: string;
+  /** HOW-94: the Slack incoming webhook to escalate to; absent or blank = no escalation */
+  slackWebhook?: string | null;
+  /** escalate a record nobody acknowledged after this long (default SLACK_ESCALATE_AFTER_MS) */
+  escalateAfterMs?: number;
+  /** injected for tests; default the global fetch */
+  fetch?: typeof fetch;
+  /** read for HOWDAH_STUB / HOWDAH_NOTIFY=off (HOW-106); default process.env */
+  env?: Record<string, string | undefined>;
 }
 
 export interface CheckResult {
@@ -56,6 +73,10 @@ export interface CheckResult {
   notified: string[]; // attention ids (re-)delivered this tick
   /** records dropped because their run no longer waits for a human (HOW-20) */
   resolved: string[];
+  /** records escalated to Slack this tick (HOW-94) */
+  escalated: string[];
+  /** why the Slack post failed this tick, if it did; the next tick retries */
+  escalateError?: string;
 }
 
 export async function check(opts: CheckOpts): Promise<CheckResult> {
@@ -92,17 +113,34 @@ export async function check(opts: CheckOpts): Promise<CheckResult> {
   // the harness record is exempt from the log probe (engine/attention.ts RUNLESS_NODES) and so
   // survives this step by construction. Deliberate: it may only be resolved on PROOF that the
   // harness came BACK — the fresh-heartbeat branch above — never on a tick that merely failed
-  // to prove it dead. A recycled pid or a torn heartbeat (writeHeartbeat is not atomic) would
+  // to prove it dead. A recycled pid or a torn heartbeat (from before writes were atomic) would
   // otherwise delete the only durable "the supervisor is down" record while it still is.
   const due = await center.reRaise(reNotifyAfter, (r) => stillNeedsHuman(runsDir, r));
   const after = new Set(center.pending().map((r) => r.id));
   for (const id of before) if (!after.has(id)) resolved.push(id);
   if (due.length > 0) await center.notify(due);
-  return { harnessDead, notified: due.map((r) => r.id), resolved };
+
+  // 3. escalate what nobody has acknowledged (HOW-94). After step 2, so a record whose run
+  // stopped waiting has already been resolved and is never posted.
+  // A failed post is reported, never thrown: the records stay unescalated, the next tick
+  // retries, and Slack being down must not cost the rest of this tick's result.
+  const webhook = opts.slackWebhook?.trim();
+  let escalated: string[] = [];
+  let escalateError: string | undefined;
+  if (webhook) {
+    try {
+      escalated = await center.escalate(opts.escalateAfterMs ?? SLACK_ESCALATE_AFTER_MS, slackNotifier(webhook, { fetch: opts.fetch, env: opts.env }));
+    } catch (e) {
+      escalateError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { harnessDead, notified: due.map((r) => r.id), resolved, escalated, ...(escalateError ? { escalateError } : {}) };
 }
 
 if (import.meta.main) {
   const base = process.env.HOWDAH_HOME ?? join(homedir(), ".howdah");
+  let slackWebhook: string | undefined;
+  try { slackWebhook = loadConfig(base).slackWebhook ?? undefined; } catch { /* unreadable config: no escalation, the OS still rings */ }
   const result = await check({
     attentionDir: join(base, "attention"),
     runsDir: join(base, "runs"),
@@ -110,6 +148,7 @@ if (import.meta.main) {
     notifiers: [osNotifier], // HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106)
     // no viewerBase: AttentionCenter resolves it (HOWDAH_PORT, else where a viewer last said
     // it was) — launchd starts this with no HOWDAH_PORT, and :4711 was assumed regardless
+    slackWebhook,
   });
   console.log(JSON.stringify(result));
 }

@@ -23,7 +23,7 @@
  * run, with its name and what it is asking, under its own gate (permission, and the page not
  * already being looked at). Two rules for "new" would be two chances to announce navigation.
  */
-import { notifyRuns } from "./notify";
+import { postRuns } from "./notify";
 
 export interface Observation {
   /** run ids this screen sees waiting on a human right now */
@@ -84,14 +84,16 @@ if (typeof window !== "undefined") window.addEventListener(SETTINGS_CHANGED, () 
 /**
  * Record what a screen sees; play the sound if it is news and wanted, and post a browser
  * notification for each run that is news (lib/notify.ts decides whether one may be shown).
+ * Resolves to the run ids a notification was posted for (HOW-94, lib/attention-ack.ts).
  * The memory is read and written in ONE synchronous step, after the setting has loaded, so two
  * screens observing at once cannot both call the same run new.
  */
-export async function observeAsks(o: Observation): Promise<void> {
+export async function observeAsks(o: Observation): Promise<string[]> {
   const on = await chimeEnabled();
   const seen = readSeen();
   const news = decideNews(seen, o);
   try { sessionStorage.setItem(SEEN_KEY, JSON.stringify(news.seen)); } catch { /* private window: nothing to remember */ }
   if (decideRing(seen, o, on).ring) void new Audio("/chime.wav").play().catch(() => {});
-  notifyRuns(news.fresh, o.info ?? {});
+  // HOW-94: the runs a notification was really posted for, so the shell can acknowledge them
+  return postRuns(news.fresh, o.info ?? {});
 }

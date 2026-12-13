@@ -501,8 +501,17 @@ Break one of these and the design stops working, so check them before changing t
   the native one. A browser can report `granted` while the OS shows nothing, so permission alone
   is not the claim: until the operator answers yes to a test in Settings (`lib/notify.ts`
   `notifyDelivers`) the beat says `notify: false` and BOTH paths ring, which is the safe failure.
-  A skipped banner records `notified_via: "viewer"`; the watchdog rings through the OS once
-  the viewer is gone, so `kill -9` on the browser cannot swallow an ask.
+  A skipped banner records `notified_via: "viewer"`. HOW-94: ONLY THE FIRST RING may be left to
+  the viewer — a reminder (`Notification.reminder`, any ring of a record that rang before)
+  always goes through the OS, because an open tab is no proof anyone is in front of it. The
+  viewer acknowledges each ask it showed (`POST /api/attention/ack`, a guarded write;
+  `web/app/lib/attention-ack.ts`), and a viewer-left ring not acknowledged within
+  `VIEWER_ACK_MS` (60s) is due at once, so the watchdog rings it through the OS and `kill -9` on
+  the browser cannot swallow an ask. A record nobody acknowledged after
+  `SLACK_ESCALATE_AFTER_MS` (15 min) is posted ONCE to config.json `slackWebhook` by the
+  watchdog (`escalated_at`; a failed post retries next tick; no webhook, nothing posted) —
+  Slack is in no first-ring notifier list. Records, the heartbeat and viewer.json are written
+  temp-then-rename (`engine/atomic-write.ts`) and `pending()` skips a torn record.
 - **Human gates read decision events, never `attention-resolved`.** `resume()` auto-resolves
   every standing park, so an approval that trusted `attention-resolved` would let any resume
   through. `engine/slice-decision.ts` is the only place that answers "what is the current

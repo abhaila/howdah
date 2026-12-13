@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { EventLog } from "../log/write";
 import { AttentionCenter } from "../engine/attention";
 import { createHowdahServer } from "./server";
+import { API_TOKEN_HEADER } from "./api-token";
+import { shellToken, withApiToken } from "./test-token";
 
 const base = mkdtempSync(join(tmpdir(), "howdah-attn-api-"));
 const runsDir = join(base, "runs");
@@ -56,5 +58,62 @@ describe("GET /api/attention", () => {
   test("the guard runs first, like every other route", async () => {
     const res = await fetch(url("/api/attention"), { headers: { host: "evil.test" } });
     expect(res.status).toBe(403);
+  });
+});
+
+/**
+ * HOW-94: the viewer acknowledges each ask it showed, so a first ring left to it can be
+ * proven delivered (or re-rung through the OS when it is not). An acknowledgement silences a
+ * ring, so it is a WRITE behind the normal guard: the token, a same-origin Origin, JSON.
+ */
+describe("POST /api/attention/ack (HOW-94)", () => {
+  const home = mkdtempSync(join(tmpdir(), "howdah-attn-ack-"));
+  const attn = join(home, "attention");
+  const server = createHowdahServer({ runsDir: join(home, "runs"), attentionDir: attn, port: 0, pollMs: 20 });
+  const url = `http://localhost:${server.port}/api/attention/ack`;
+  const tokenFetch = withApiToken(globalThis.fetch);
+  const ID = "run-a:implement:1";
+  const acked = () => new AttentionCenter(attn, []).pending().find((r) => r.id === ID)?.acknowledged_at;
+  afterAll(() => server.stop(true));
+
+  test("refused without the token, from a foreign origin, or as a form — the record stays unacknowledged", async () => {
+    await new AttentionCenter(attn, []).raise({ run: "run-a", node: "implement", visit: 1, reason: "needs your reply" });
+    const body = JSON.stringify({ ids: [ID] });
+
+    const noToken = await globalThis.fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
+    expect(noToken.status).toBe(401);
+
+    const token = await shellToken(`http://localhost:${server.port}`);
+    expect(token).not.toBeNull();
+    const foreign = await globalThis.fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://evil.test", [API_TOKEN_HEADER]: token! },
+      body,
+    });
+    expect(foreign.status).toBe(403);
+
+    const form = await tokenFetch(url, { method: "POST", headers: { "content-type": "text/plain" }, body });
+    expect(form.status).toBe(415);
+
+    expect(acked()).toBeUndefined();
+  });
+
+  test("a malformed body is a 400", async () => {
+    for (const bad of [{}, { ids: "x" }, { ids: [1] }, { ids: [""] }, { ids: Array.from({ length: 101 }, (_, i) => `r:n:${i}`) }]) {
+      const res = await tokenFetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(bad) });
+      expect(res.status).toBe(400);
+    }
+    expect(acked()).toBeUndefined();
+  });
+
+  test("with the token it stamps acknowledged_at, and an unknown id is skipped", async () => {
+    const res = await tokenFetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: [ID, "gone:node:1"] }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, acknowledged: [ID] });
+    expect(acked()).toBeDefined();
   });
 });

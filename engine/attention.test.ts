@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,11 +13,14 @@ import {
   pidAlive,
   resolveViewerBase,
   readHeartbeat,
+  SLACK_ESCALATE_AFTER_MS,
+  slackNotifier,
+  VIEWER_ACK_MS,
   writeHeartbeat,
   type Notification,
 } from "./attention";
 import { check } from "../watchdog/check";
-import { presencePath, readPresence, VIEWER_FRESH_MS, viewerDelivers, viewerMissedIt, writePresence } from "./viewer-presence";
+import { presencePath, readPresence, VIEWER_FRESH_MS, viewerDelivers, writePresence } from "./viewer-presence";
 import { EventLog } from "../log/write";
 
 const dir = () => mkdtempSync(join(tmpdir(), "howdah-attn-"));
@@ -168,6 +171,21 @@ describe("AttentionCenter", () => {
   });
 });
 
+describe("records are written whole and read tolerantly (HOW-94)", () => {
+  test("a torn record is skipped by pending(), not thrown, and no temp file is left behind", async () => {
+    const attn = join(dir(), "attention");
+    const center = new AttentionCenter(attn, [async () => {}], { clock: clockAt("2026-09-13T12:00:00Z") });
+    await center.raise({ run: "r", node: "n", visit: 1, reason: "x" });
+    center.acknowledge("r:n:1");
+    writeFileSync(join(attn, "torn_n_1.json"), '{"id":"torn:n:1","run":');
+    writeFileSync(join(attn, "null.json"), "null");
+    expect(center.pending().map((r) => r.id)).toEqual(["r:n:1"]);
+    expect(readdirSync(attn).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    // the watchdog tick survives it too
+    expect(await center.reRaise(30 * 60_000)).toEqual([]);
+  });
+});
+
 describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () => {
   const t0 = new Date("2026-11-12T10:00:00Z");
   const at = (ms: number) => new Date(t0.getTime() + ms);
@@ -181,16 +199,6 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
     expect(viewerDelivers(beat, at(VIEWER_FRESH_MS + 1))).toBe(false); // two missed beats: gone
     expect(viewerDelivers({ ...beat, notify: false }, at(1000))).toBe(false); // open, but may not notify
     expect(viewerDelivers(beat, at(-5000))).toBe(false); // a beat from the future proves nothing
-  });
-
-  test("viewerMissedIt: a viewer that never beat again after the ask was not there", () => {
-    const deferred = t0.toISOString();
-    const before = { at: at(-10_000).toISOString(), notify: true };
-    const after = { at: at(15_000).toISOString(), notify: true };
-    expect(viewerMissedIt(before, deferred, at(20_000))).toBe(false); // too early to tell
-    expect(viewerMissedIt(before, deferred, at(VIEWER_FRESH_MS))).toBe(true);
-    expect(viewerMissedIt(after, deferred, at(10 * 60_000))).toBe(false); // it beat afterwards: it got the ask
-    expect(viewerMissedIt(null, deferred, at(VIEWER_FRESH_MS))).toBe(true);
   });
 
   test("presence round-trips through viewer.json, and a torn file is no viewer", () => {
@@ -228,7 +236,7 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
   test("a ring left to the viewer is durable, counts as notified, and says who was trusted", async () => {
     const attn = join(dir(), "attention");
     let now = t0;
-    const center = new AttentionCenter(attn, [async () => "viewer" as const], { clock: () => now, presence: () => ({ at: t0.toISOString(), notify: true }) });
+    const center = new AttentionCenter(attn, [async () => "viewer" as const], { clock: () => now });
     const r = await center.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
     expect(r.notified_at).toBe(t0.toISOString());
     expect(center.pending()[0]).toMatchObject({ id: "r:n:1", notified_via: "viewer" });
@@ -238,40 +246,72 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
     expect(center.pending()[0]).toMatchObject({ notified_at: t0.toISOString(), notified_via: "viewer" });
   });
 
-  test("the watchdog rings through the OS once the viewer is shown to have been gone", async () => {
+  test("HOW-94: a ring left to the viewer and never acknowledged is re-rung through the OS", async () => {
     const attn = join(dir(), "attention");
     let now = t0;
-    let presence: { at: string; notify: boolean } | null = { at: at(-10_000).toISOString(), notify: true };
     let viewerOpen = true;
-    const rung: string[] = [];
-    const notifier = async (x: Notification) => { if (viewerOpen) return "viewer" as const; rung.push(x.title); };
-    const center = new AttentionCenter(attn, [notifier], { clock: () => now, presence: () => presence });
+    const rung: Notification[] = [];
+    // stands in for makeOsNotifier: defers a first ring while the viewer is open, never a reminder
+    const notifier = async (x: Notification) => { if (viewerOpen && !x.reminder) return "viewer" as const; rung.push(x); };
+    const center = new AttentionCenter(attn, [notifier], { clock: () => now });
     await center.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
     expect(rung).toEqual([]);
 
-    // 20s later: still inside the window — nothing is known yet, so nothing is due
+    // 20s later: inside the acknowledgement window — nothing is known yet, so nothing is due
     now = at(20_000);
     expect(await center.reRaise(30 * 60_000)).toEqual([]);
 
-    // a minute later the viewer has not beaten since the ask: it was never there. Due NOW,
-    // not at the 30-minute mark, and by now the notifier rings for real.
-    now = at(60_000);
-    viewerOpen = false;
+    // a minute later nobody acknowledged it: due NOW, not at the 30-minute mark — and the tab
+    // is STILL open and beating, which HOW-68's rule took as proof of delivery
+    now = at(VIEWER_ACK_MS);
     const due = await center.reRaise(30 * 60_000);
     expect(due.map((r) => r.id)).toEqual(["r:n:1"]);
     await center.notify(due);
-    expect(rung).toEqual(["Howdah needs you — r · n"]);
+    expect(rung.map((x) => x.title)).toEqual(["Howdah needs you — r · n"]);
+    expect(rung[0]!.reminder).toBe(true);
     expect(center.pending()[0]!.notified_via).toBeUndefined(); // delivered by the OS now
 
-    // whereas a viewer that DID beat after the ask delivered it: no early re-ring
-    const center2 = new AttentionCenter(join(dir(), "attention"), [async () => "viewer" as const], { clock: () => now, presence: () => presence });
+    // whereas one the viewer ACKNOWLEDGED was shown: no early re-ring
+    const center2 = new AttentionCenter(join(dir(), "attention"), [async () => "viewer" as const], { clock: () => now });
     now = t0;
     await center2.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
-    presence = { at: at(15_000).toISOString(), notify: true };
+    now = at(5_000);
+    expect(center2.acknowledge("r:n:1")).toBe(true);
+    expect(center2.pending()[0]!.acknowledged_at).toBe(at(5_000).toISOString());
     now = at(5 * 60_000);
     expect(await center2.reRaise(30 * 60_000)).toEqual([]);
-    now = at(31 * 60_000); // the ordinary re-notify still comes round
+    now = at(31 * 60_000); // the ordinary reminder still comes round
     expect((await center2.reRaise(30 * 60_000)).map((r) => r.id)).toEqual(["r:n:1"]);
+  });
+
+  test("HOW-94: makeOsNotifier leaves only a FIRST ring to a fresh viewer", async () => {
+    const home = dir();
+    const spawned: string[][] = [];
+    const os = makeOsNotifier({ home, clock: () => at(1000), spawn: (a) => void spawned.push(a), which: () => null, env: {} });
+    writePresence(home, { notify: true }, () => t0);
+    expect(await os(n)).toBe("viewer");
+    expect(spawned).toHaveLength(0);
+    expect(await os({ ...n, reminder: true })).toBeUndefined();
+    expect(spawned).toHaveLength(1);
+  });
+
+  test("HOW-94: acknowledge is idempotent, ignores an unknown id, and a later ring keeps it", async () => {
+    let now = t0;
+    const attn = join(dir(), "attention");
+    const center = new AttentionCenter(attn, [async () => "viewer" as const], { clock: () => now });
+    expect(center.acknowledge("nope:n:1")).toBe(false);
+    const stale = await center.raise({ run: "r", node: "n", visit: 1, reason: "x" });
+    now = at(1000);
+    // the server process acknowledges while this process holds an older copy of the record
+    expect(new AttentionCenter(attn, [], { clock: () => now }).acknowledge("r:n:1")).toBe(true);
+    now = at(2000);
+    expect(center.acknowledge("r:n:1")).toBe(true);
+    expect(center.pending()[0]!.acknowledged_at).toBe(at(1000).toISOString()); // the first stands
+    now = at(31 * 60_000);
+    await center.notify(stale); // a reminder written from the old copy must not erase the ack
+    expect(center.pending()[0]!.acknowledged_at).toBe(at(1000).toISOString());
+    await center.raise({ run: "r", node: "n", visit: 1, reason: "y" }); // nor a re-raise
+    expect(center.pending()[0]!.acknowledged_at).toBe(at(1000).toISOString());
   });
 
   test("HOW-94: a reminder still rings through the OS while a viewer tab stays open", async () => {
@@ -530,6 +570,107 @@ describe("watchdog check()", () => {
     writeFileSync(corpsePath, "not json");
     expect(readHeartbeat(corpsePath)).toBeNull();
   });
+
+  describe("Slack escalation (HOW-94)", () => {
+    const t0 = new Date("2026-12-01T09:00:00Z");
+    const at = (ms: number) => new Date(t0.getTime() + ms);
+    const HOOK = "https://hooks.slack.test/services/T/B/x";
+
+    /** a home with one run parked on an ask, its record raised (and rung) at t0 */
+    async function seeded(ringer: Notification[] = []) {
+      const base = dir();
+      const attentionDir = join(base, "attention");
+      seedParked(join(base, "runs"), "run-s", "implement");
+      const center = new AttentionCenter(attentionDir, [async (x) => void ringer.push(x)], { clock: () => t0, viewerBase: "http://localhost:4711" });
+      await center.raise({ run: "run-s", node: "implement", visit: 1, reason: "needs your reply" });
+      const posts: { url: string; init: RequestInit }[] = [];
+      let status = 200;
+      const fetch = (async (url: string, init: RequestInit) => {
+        posts.push({ url, init });
+        return new Response("ok", { status });
+      }) as unknown as typeof globalThis.fetch;
+      const tick = (now: Date, extra: Partial<Parameters<typeof check>[0]> = {}) =>
+        check({
+          attentionDir,
+          heartbeatPath: join(base, "heartbeat.json"),
+          notifiers: [async () => {}],
+          clock: () => now,
+          viewerBase: "http://localhost:4711",
+          slackWebhook: HOOK,
+          fetch,
+          env: {},
+          ...extra,
+        });
+      return { base, attentionDir, center, posts, tick, setStatus: (s: number) => { status = s; } };
+    }
+
+    test("an unacknowledged record is posted to Slack once, after 15 minutes", async () => {
+      const { attentionDir, posts, tick } = await seeded();
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS - 60_000))).escalated).toEqual([]); // 14 min: not yet
+      expect(posts).toHaveLength(0);
+
+      const r = await tick(at(SLACK_ESCALATE_AFTER_MS));
+      expect(r.escalated).toEqual(["run-s:implement:1"]);
+      expect(posts).toHaveLength(1);
+      expect(posts[0]!.url).toBe(HOOK);
+      expect(posts[0]!.init.method).toBe("POST");
+      const text = (JSON.parse(String(posts[0]!.init.body)) as { text: string }).text;
+      expect(text).toContain("Howdah needs you — run-s · implement");
+      expect(text).toContain("needs your reply");
+      expect(text).toContain("waiting 15m");
+      expect(text).toContain("http://localhost:4711/run/run-s#needs-input");
+      const center = new AttentionCenter(attentionDir, []);
+      expect(center.pending()[0]!.escalated_at).toBe(at(SLACK_ESCALATE_AFTER_MS).toISOString());
+
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS + 60_000))).escalated).toEqual([]); // once
+      expect(posts).toHaveLength(1);
+    });
+
+    test("no webhook set: nothing is posted", async () => {
+      const { posts, tick } = await seeded();
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { slackWebhook: undefined })).escalated).toEqual([]);
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { slackWebhook: "   " })).escalated).toEqual([]);
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { slackWebhook: null })).escalated).toEqual([]);
+      expect(posts).toHaveLength(0);
+    });
+
+    test("an acknowledged record is not escalated", async () => {
+      const { center, posts, tick } = await seeded();
+      center.acknowledge("run-s:implement:1");
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS * 2))).escalated).toEqual([]);
+      expect(posts).toHaveLength(0);
+    });
+
+    test("a refused post leaves it unescalated, and the next tick retries", async () => {
+      const { posts, tick, setStatus } = await seeded();
+      setStatus(500);
+      const failed = await tick(at(SLACK_ESCALATE_AFTER_MS));
+      expect(failed.escalated).toEqual([]);
+      expect(failed.escalateError).toContain("500");
+      setStatus(200);
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS + 60_000))).escalated).toEqual(["run-s:implement:1"]);
+      expect(posts).toHaveLength(2);
+    });
+
+    test("a stub run or HOWDAH_NOTIFY=off posts nothing to Slack (HOW-106)", async () => {
+      const { posts, tick } = await seeded();
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { env: { HOWDAH_STUB: "1" } })).escalated).toEqual([]);
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { env: { HOWDAH_NOTIFY: "off" } })).escalated).toEqual([]);
+      expect(posts).toHaveLength(0);
+    });
+
+    test("a record whose run stopped waiting is resolved, never posted", async () => {
+      const { base, posts, tick } = await seeded();
+      new EventLog(join(base, "runs", "run-s", "run.jsonl")).append({ type: "run-finished", outcome: "success" });
+      expect((await tick(at(SLACK_ESCALATE_AFTER_MS))).escalated).toEqual([]);
+      expect(posts).toHaveLength(0);
+    });
+
+    test("slackNotifier throws on a non-2xx answer", async () => {
+      const fetch = (async () => new Response("no", { status: 404 })) as unknown as typeof globalThis.fetch;
+      await expect(slackNotifier(HOOK, { fetch, env: {} })({ title: "t", body: "b", link: "l" })).rejects.toThrow("404");
+    });
+  });
 });
 
 describe("a stub run or HOWDAH_NOTIFY=off posts no OS notification (HOW-106)", () => {
@@ -585,7 +726,7 @@ describe("a stub run or HOWDAH_NOTIFY=off posts no OS notification (HOW-106)", (
   test("a suppressed ring is still recorded: durable, stamped, and not re-rung early", async () => {
     const t0 = new Date("2026-01-01T00:00:00Z");
     let now = t0;
-    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const], { clock: () => now, presence: () => null });
+    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const], { clock: () => now });
     const r = await center.raise({ run: "r", node: "n", visit: 1, reason: "agent executor not built yet" });
     expect(r.notified_at).toBe(t0.toISOString());
     expect(center.pending()[0]).toMatchObject({ id: "r:n:1", notified_at: t0.toISOString(), notified_via: "suppressed" });
@@ -599,7 +740,7 @@ describe("a stub run or HOWDAH_NOTIFY=off posts no OS notification (HOW-106)", (
   });
 
   test("a ring is suppressed only when EVERY notifier suppressed it", async () => {
-    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const, async () => {}], { presence: () => null });
+    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const, async () => {}]);
     await center.raise({ run: "r", node: "n", visit: 1, reason: "x" });
     expect(center.pending()[0]!.notified_via).toBeUndefined(); // Slack (say) still delivered it
   });
