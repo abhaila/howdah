@@ -273,26 +273,45 @@ export function jumpRefusal(
 }
 
 /**
- * Pause's interrupt (f8c8d96): stop a live runner and its direct harness child mid-turn;
+ * Pause's interrupt (f8c8d96): stop a live runner and every harness it is running mid-turn;
  * the event log remains resumable. Signals ONLY a holder PROVEN to be this run's runner
  * (runnerHolder: start time matched, or a legacy lock whose argv is cli/main.ts … <run>) —
  * a runner.pid can name any process once its PID is reused, and an unknown identity is
  * never a licence to kill. Returns true iff a proven runner was signalled; otherwise the
  * control file still stops a real runner at its next boundary. Shared by pause and abort.
+ *
+ * HOW-98: a harness is spawned `detached`, so it leads a process group of its own, and the
+ * dev server, watcher or MCP server it started lives in THAT group. `pkill -P` reached the
+ * harness alone and left all of those running. So the runner's direct children are listed
+ * FIRST (once the runner dies they are reparented and cannot be found by parent any more),
+ * each one's GROUP is signalled — a child that leads none is signalled by itself — and after
+ * the grace every one of them, and the runner, is SIGKILLed if it is still there.
  */
 export async function interruptRunner(runDir: string, graceMs = 500): Promise<boolean> {
   const holder = runnerHolder(runDir);
   if (!holder?.proven || holder.pid === undefined) return false;
   const pid = holder.pid;
+  const children = childPids(pid);
+  const signalChild = (c: number, signal: NodeJS.Signals) => {
+    try { process.kill(-c, signal); return; } catch { /* leads no group (or it is gone) */ }
+    try { process.kill(c, signal); } catch { /* already gone */ }
+  };
   try {
-    Bun.spawnSync(["pkill", "-TERM", "-P", String(pid)]); // the claude/codex child too
+    for (const c of children) signalChild(c, "SIGTERM");
     process.kill(pid, "SIGTERM");
-    await Bun.sleep(graceMs);
-    if (lockPidAlive(pid)) process.kill(pid, "SIGKILL");
-    return true;
   } catch {
     return false; // already gone
   }
+  await Bun.sleep(graceMs);
+  try { if (lockPidAlive(pid)) process.kill(pid, "SIGKILL"); } catch { /* it left during the grace */ }
+  for (const c of children) signalChild(c, "SIGKILL");
+  return true;
+}
+
+/** the direct children of `pid`, read before it dies (after, they belong to init) */
+function childPids(pid: number): number[] {
+  const out = Bun.spawnSync(["pgrep", "-P", String(pid)]).stdout.toString();
+  return out.split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 1);
 }
 
 /**

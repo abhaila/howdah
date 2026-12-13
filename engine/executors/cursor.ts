@@ -39,7 +39,7 @@ import { classifyHarnessExit } from "./harness-failure";
 import { harnessSpec } from "../../core/harnesses";
 import { effectiveCwd } from "./worktree";
 import { readWorktreeRecord } from "./worktree-record";
-import { killGroup } from "./shell";
+import { endGroup, killGroup } from "./shell";
 import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
 
 export interface CursorExecutorOpts {
@@ -57,6 +57,8 @@ export interface CursorExecutorOpts {
   stuck?: StuckThresholds;
   /** HOW-80: extra environment variable names the workspace at this path passes to its agents (agent-env.ts) */
   agentEnvFor?: (repoPath: string) => string[];
+  /** HOW-98: grace between SIGTERM and SIGKILL to a turn's process group once the CLI exits (default 2000ms) */
+  killGraceMs?: number;
 }
 
 /**
@@ -124,6 +126,10 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
       });
       livePid = proc.pid;
       ceiling.start();
+      // HOW-98: the moment the CLI exits, end its whole group — a dev server or watcher it
+      // started would otherwise outlive the run, and (holding the inherited stdout/stderr open)
+      // keep the read loops below waiting on it for ever
+      const sweep = proc.exited.then(() => endGroup(proc.pid, proc.exited, opts.killGraceMs), () => {});
       const stderrDone = (async () => {
         for await (const c of proc.stderr) stderrChunks.push(new TextDecoder().decode(c));
       })();
@@ -176,6 +182,7 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
       }
       parser.flush();
       const exited = await proc.exited.catch(() => null);
+      await sweep;
       await stderrDone.catch(() => {});
       return { text: resultText ?? accumulated, turnError, turnEnded, exitCode: exited };
     };

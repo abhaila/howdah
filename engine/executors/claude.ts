@@ -57,7 +57,7 @@ import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
 import { readLog } from "../../log/write";
 import { effectiveCwd } from "./worktree";
-import { killGroup } from "./shell";
+import { endGroup, killGroup, writeFrame } from "./shell";
 import { diagnosticsSettings } from "../hooks/diagnostics";
 import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
 import { readWorktreeRecord } from "./worktree-record";
@@ -88,6 +88,10 @@ export interface ClaudeExecutorOpts {
   askTimeoutMs?: number;
   /** HOW-47: how often the log is read for operator steers (default: askPollMs, then 400ms) */
   steerPollMs?: number;
+  /** HOW-98: how long a CLI whose stdin was closed gets to leave on its own (default 3000ms) */
+  exitGraceMs?: number;
+  /** HOW-98: grace between SIGTERM and SIGKILL to the harness's process group (default 2000ms) */
+  killGraceMs?: number;
   /**
    * HOW-55: has this run's workspace opted in to the operator's USER-level settings (hooks,
    * plugins, CLAUDE.md)? Keyed by the repo path (or the plain folder) the run works in. Default
@@ -195,12 +199,9 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
     // lost on a slow CI runner. Both shapes are caught: the throw, and the rejected flush.
     // (a write larger than the pipe's buffer is finished asynchronously, so `write` can hand back
     // a promise that rejects later; an unhandled one fails the process, not just the attempt.)
-    try {
-      const wrote: unknown = proc.stdin.write(buildClaudeUserTurn(prompt));
-      if (wrote instanceof Promise) wrote.catch(() => {});
-      const flushed: unknown = proc.stdin.flush();
-      if (flushed instanceof Promise) flushed.catch(() => {});
-    } catch { /* the harness is already gone; the exit is classified after the read loop */ }
+    // HOW-98: that guard is `writeFrame` now, and EVERY stdin write below goes through `send`.
+    const send = (frame: string): boolean => writeFrame(proc.stdin, frame);
+    send(buildClaudeUserTurn(prompt)); // false = already gone; the exit is classified after the read loop
 
     const stderrChunks: string[] = [];
     const stderrDone = (async () => {
@@ -229,7 +230,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
       harness: "claude", log, node: nodeId, visit, thresholds: opts.stuck, note: (t) => chunk("text", t),
       enabled: agentConfig?.stuckDetection !== false,
       // the SPIKE (stuck.ts): delivered at the next tool boundary, attached to the tool result
-      remind: (text) => { try { proc.stdin.write(buildClaudeUserTurn(text)); proc.stdin.flush(); } catch {} },
+      remind: (text) => { send(buildClaudeUserTurn(text)); },
     });
     const ceiling = new TurnCeiling(agentConfig?.turnTimeoutMs, () => killGroup(proc.pid));
     ceiling.start();
@@ -302,10 +303,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
       if (!got.ok) { stopped = got.reason; return; }
       const allow = isAllowReply(got.reply);
       if (!allow) watch.markDenied(toolUseId); // HOW-38: a refused call is not the agent spinning
-      proc.stdin.write(
-        buildClaudePermissionResponse(requestId, allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: got.reply }),
-      );
-      proc.stdin.flush();
+      send(buildClaudePermissionResponse(requestId, allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: got.reply }));
       chunk("tool_result", allow ? `permission granted` : `permission denied: ${got.reply}`, { name: toolName });
     };
 
@@ -326,10 +324,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
       });
       if (!got.ok) { stopped = got.reason; return; }
       const answers = validateAnswers(questions, got.answers) ?? parseFreeTextAnswer(questions, got.reply);
-      proc.stdin.write(
-        buildClaudePermissionResponse(requestId, { behavior: "deny", message: askResultMessage(questions, answers) }),
-      );
-      proc.stdin.flush();
+      send(buildClaudePermissionResponse(requestId, { behavior: "deny", message: askResultMessage(questions, answers) }));
       // pinned to the tool_use id so the viewer pairs it with the AskUserQuestion call itself
       chunk("tool_result", answersToReplyText(questions, answers) || "(no answer)", { id: toolUseId, name: toolName });
     };
@@ -369,16 +364,16 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
     };
     const flushSteers = () => {
       if (toolsInFlight.size === 0 || awaitingOperator) return;
+      // HOW-98: this runs inside setInterval, where an EPIPE used to be able to crash the
+      // runner. A frame that did not reach the pipe stays unwritten — undelivered — and the
+      // engine carries it into the next render, as with any steer the turn never saw.
       for (const s of steersPending.values()) {
         if (s.written) continue;
-        proc.stdin.write(buildClaudeUserTurn(s.line));
-        s.written = true;
+        if (send(buildClaudeUserTurn(s.line))) s.written = true;
       }
       if (stop.requested && !stop.written) {
-        proc.stdin.write(buildClaudeUserTurn(stopLine));
-        stop.written = true;
+        if (send(buildClaudeUserTurn(stopLine))) stop.written = true;
       }
-      proc.stdin.flush();
     };
     const steerTimer = setInterval(() => { pollSteers(); flushSteers(); }, opts.steerPollMs ?? opts.askPollMs ?? 400);
 
@@ -481,16 +476,14 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
               // an operator's "allow" would let a reviewer change the code it judges. A question
               // FOR the operator is not a permission and still reaches them.
               if (readOnly && ev.requires_user_interaction !== true) {
-                proc.stdin.write(buildClaudePermissionResponse(ev.id, { behavior: "deny", message: READ_ONLY_REFUSAL }));
-                proc.stdin.flush();
+                send(buildClaudePermissionResponse(ev.id, { behavior: "deny", message: READ_ONLY_REFUSAL }));
                 chunk("tool_result", `refused: ${ev.tool_name} — this step is read-only`, { id: ev.tool_use_id, name: ev.tool_name });
                 break;
               }
               // HOW-48: once the operator has asked for a stop, nothing new is asked of them —
               // the request is refused with the stop itself, as cwc's kill switch does
               if (stop.requested) {
-                proc.stdin.write(buildClaudePermissionResponse(ev.id, { behavior: "deny", message: STOP_MESSAGE }));
-                proc.stdin.flush();
+                send(buildClaudePermissionResponse(ev.id, { behavior: "deny", message: STOP_MESSAGE }));
                 chunk("tool_result", `refused: the operator asked the agent to stop`, { id: ev.tool_use_id, name: ev.tool_name });
                 break;
               }
@@ -552,10 +545,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
           // a CLI that exited on its result has closed stdin: the write is EPIPE, and that must
           // not become the attempt's reason — the turn simply ends unanswered, and the first
           // answer's refusal (refusedFirst, below) is what gets reported
-          try {
-            proc.stdin.write(buildClaudeUserTurn(buildRepairInstruction(writeKeys, refused)));
-            proc.stdin.flush();
-          } catch {
+          if (!send(buildClaudeUserTurn(buildRepairInstruction(writeKeys, refused)))) {
             chunk("text", "\n[the harness exited before the repair could be asked]");
             break readLoop;
           }
@@ -567,19 +557,26 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
     }
     parser.flush();
     ceiling.clear();
-    // HOW-38: a stuck turn is still running — end it and everything it started
-    if (watch.stopped) killGroup(proc.pid);
     clearInterval(steerTimer);
     // HOW-47: a steer written but never echoed is queued inside the CLI, which would run it as a
     // fresh turn after this one — work nobody is reading. Stop the process instead of letting it
     // drain stdin; the steer is undelivered, so the engine carries it into the next render.
     const steerInLimbo = [...steersPending.values()].some((p) => p.written) || (stop.written && !stop.delivered);
-    if (steerInLimbo || stop.forced || envRefusal !== null) proc.kill();
+    // (stuck and timed-out turns are ended at once too: nothing they would still do is wanted)
+    const killNow = steerInLimbo || stop.forced || envRefusal !== null || watch.stopped !== null || ceiling.fired;
+    // a polite end first: with stdin closed the CLI leaves on its own. `exited` is null when it
+    // did not, or when we did not wait — then the exit says nothing about login (below).
+    let exited: number | null = null;
+    if (!killNow) {
+      try { proc.stdin.end(); } catch {}
+      exited = await Promise.race([proc.exited, Bun.sleep(opts.exitGraceMs ?? 3000).then(() => null)]);
+    }
+    // HOW-98: then ALWAYS end the whole group — the dev server, watcher or MCP server the agent
+    // started dies with the attempt, and a CLI that ignores SIGTERM is SIGKILLed, so this await
+    // is bounded. The stuck/limbo/forced cases skip straight here, before stdin is closed, so a
+    // queued steer is never drained into a fresh turn.
+    await endGroup(proc.pid, proc.exited, opts.killGraceMs);
     try { proc.stdin.end(); } catch {}
-    // grace, then make sure it is gone
-    const exited = await Promise.race([proc.exited, Bun.sleep(3000).then(() => null)]);
-    if (exited === null) proc.kill();
-    await proc.exited.catch(() => {});
     await stderrDone.catch(() => {});
     if (stderrChunks.length)
       writeFileSync(join(dirname(log.path), `claude-${nodeId.replace(/[^\w.-]/g, "_")}-v${visit}.stderr.log`), stderrChunks.join(""));

@@ -51,6 +51,70 @@ export function killGroup(pid: number, graceMs = 2000): void {
   setTimeout(() => signalGroup(pid, "SIGKILL"), graceMs).unref?.();
 }
 
+/** is any process of this group still alive? (a `detached` spawn's pid is its group id) */
+export function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (e) {
+    // EPERM means a member exists that we may not signal — still alive, as far as we can tell
+    return (e as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/**
+ * HOW-98: the ONE way an attempt's harness process is ended, on every path — not only the
+ * stuck and timed-out ones. An agent starts dev servers, watchers and MCP servers; SIGTERM to
+ * the CLI alone left all of them running after the run, and a CLI that ignored SIGTERM left
+ * the runner on an unbounded `await proc.exited`. So: SIGTERM to the whole group, wait for it
+ * to empty, SIGKILL whatever is left once the grace runs out, and only then await the leader —
+ * which is now bounded, because SIGKILL cannot be ignored.
+ */
+export async function endGroup(pid: number, exited: Promise<unknown>, graceMs = 2000, pollMs = 50): Promise<void> {
+  signalGroup(pid, "SIGTERM");
+  const deadline = Date.now() + graceMs;
+  let leaderGone = false;
+  void exited.then(() => { leaderGone = true; }, () => { leaderGone = true; });
+  while (Date.now() < deadline) {
+    if (leaderGone && !groupAlive(pid)) break;
+    await Bun.sleep(pollMs);
+  }
+  if (!leaderGone || groupAlive(pid)) {
+    signalGroup(pid, "SIGKILL");
+    // SIGKILL cannot be refused, but a killed member stays in the group until it is reaped;
+    // wait (bounded) for that, so a caller that returns has really left nothing behind
+    const reaped = Date.now() + Math.max(1000, graceMs);
+    while (groupAlive(pid) && Date.now() < reaped) await Bun.sleep(pollMs);
+  }
+  await exited.catch(() => {});
+}
+
+/** the slice of a Bun stdin sink that `writeFrame` needs (a FileSink) */
+export interface FrameSink {
+  write(chunk: string): unknown;
+  flush(): unknown;
+}
+
+/**
+ * HOW-98: every write into a harness's stdin goes through here. The CLI can exit at any moment
+ * — on its result, on a crash, killed — and a write after that is EPIPE: thrown synchronously,
+ * or (for a write bigger than the pipe buffer) as a promise that rejects later. Unguarded, the
+ * throw failed the attempt with "EPIPE: broken pipe" and, inside the steer timer's
+ * `setInterval`, the rejection could crash the runner. Returns whether the frame was handed to
+ * the pipe, so a caller can keep an undelivered steer undelivered.
+ */
+export function writeFrame(sink: FrameSink, frame: string): boolean {
+  try {
+    const wrote = sink.write(frame);
+    if (wrote instanceof Promise) wrote.catch(() => {});
+    const flushed = sink.flush();
+    if (flushed instanceof Promise) flushed.catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function runShell(script: string, opts: ShellOpts): Promise<ShellResult> {
   const now = opts.now ?? Date.now;
   const started = now();
