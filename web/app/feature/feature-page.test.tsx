@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { allShortcuts, resetShortcutsForTest } from "@/lib/shortcuts";
 import { approve, bindBox, bindLink, createFeature, handleFeatureRoute, saveScene, type FeatureCtx, type RunInfo } from "../../feature";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "./excalidraw-host";
+import { keptKey, type KeptCopy } from "./autosave";
 import { ConflictNotice, FeaturePage, openingTab, tabKey } from "../screens/feature";
 import { FeaturesList } from "../screens/features";
 import type { FeatureRunStatus } from "../../../core/feature";
@@ -253,4 +254,109 @@ describe("a save refused because another tab saved first (R9)", () => {
       URL.createObjectURL = realCreate;
     }
   });
+});
+
+describe("Plan → Build → Plan keeps the drawing (HOW-119)", () => {
+  /** every scene the page PUT, in order */
+  function recordPuts(): Array<{ elements: Array<{ id: string }> }> {
+    const puts: Array<{ elements: Array<{ id: string }> }> = [];
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(new URL(String(input), "http://127.0.0.1:4711"), init);
+      if (req.method === "PUT" && new URL(req.url).pathname.endsWith("/scene")) puts.push(await req.clone().json());
+      return inner(req);
+    }) as unknown as typeof fetch;
+    return puts;
+  }
+  /** like Excalidraw: a mounted drawing reports the scene it was handed through onChange */
+  function echoingCanvas() {
+    const seen: Array<Omit<FeatureCanvasProps, "host">> = [];
+    function Canvas(props: Omit<FeatureCanvasProps, "host">) {
+      seen.push(props);
+      const { useEffect } = require("react") as typeof import("react");
+      useEffect(() => {
+        props.onReady?.({ select: () => {}, scrollTo: () => {}, getScene: () => props.initialScene });
+        props.onSceneChange?.(props.initialScene);
+      }, []);
+      return <div data-slot="fake-canvas" data-elements={props.initialScene.elements.map((e) => e.id).join(",")} />;
+    }
+    return { Canvas, seen };
+  }
+  async function switchTab(el: HTMLElement, name: "Plan" | "Build") {
+    const tab = [...el.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent!.includes(name))!;
+    await act(async () => { tab.click(); });
+    for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-tab")).toBe(name.toLowerCase());
+  }
+  const edited = { elements: [{ ...rect("e-1"), version: 2, versionNonce: 2 }, rect("e-2", 300)], files: {} } as unknown as CanvasScene;
+  const idle = async () => { await act(async () => { await Bun.sleep(2400); }); };
+
+  test("a saved edit: the remounted canvas shows it, and no save carries fewer elements", async () => {
+    const id = feature("Round trip");
+    const puts = recordPuts();
+    const { Canvas, seen } = echoingCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-tab")).toBe("plan");
+    await act(async () => { seen.at(-1)!.onSceneChange!(edited); });
+    await idle();
+    expect(puts.at(-1)!.elements.map((e) => e.id)).toEqual(["e-1", "e-2"]);
+    await switchTab(el, "Build");
+    await switchTab(el, "Plan");
+    await idle();
+    // the stale drawing the page opened on must never be saved over the edit
+    expect(puts.map((p) => p.elements.length).filter((n) => n < 2)).toEqual([]);
+    expect(el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-elements")).toBe("e-1,e-2");
+    const after = await (await globalThis.fetch(`/api/features/${id}/scene`)).json() as { elements: unknown[] };
+    expect(after.elements.length).toBe(2);
+  }, 15000);
+
+  test("a pending edit at the switch is neither lost nor overwritten", async () => {
+    const id = feature("Pending trip");
+    const puts = recordPuts();
+    const { Canvas, seen } = echoingCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    await act(async () => { seen.at(-1)!.onSceneChange!(edited); });
+    await switchTab(el, "Build");
+    await switchTab(el, "Plan");
+    await idle();
+    // the stale drawing the page opened on must never be saved over the edit
+    expect(puts.map((p) => p.elements.length).filter((n) => n < 2)).toEqual([]);
+    expect(el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-elements")).toBe("e-1,e-2");
+    const after = await (await globalThis.fetch(`/api/features/${id}/scene`)).json() as { elements: unknown[] };
+    expect(after.elements.length).toBe(2);
+  }, 15000);
+
+  test("Restore a kept copy: a round trip before it does not cover it, and one after it keeps its edits", async () => {
+    const id = feature("Restored trip");
+    await drawn(id, [rect("e-1")]);
+    const keptCopy: KeptCopy = { base: null, elements: [rect("k-1"), rect("k-2", 300)], files: {}, at: "2026-12-13T00:00:00Z" };
+    localStorage.setItem(keptKey(id), JSON.stringify(keptCopy));
+    const puts = recordPuts();
+    const { Canvas, seen } = echoingCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    const shown = () => el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-elements");
+    expect(el.querySelector('[data-slot="kept-copy"]')).not.toBeNull();
+    // an edit, and a round trip, before Restore: Plan comes back on the edit
+    await act(async () => { seen.at(-1)!.onSceneChange!({ elements: [{ ...rect("e-1"), version: 2, versionNonce: 2 }, rect("e-9", 600)], files: {} } as unknown as CanvasScene); });
+    await switchTab(el, "Build");
+    await switchTab(el, "Plan");
+    expect(shown()).toBe("e-1,e-9");
+    // Restore loads a new drawing: the snapshot from before it must not cover the kept copy
+    const restore = [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Restore it")!;
+    await act(async () => { restore.click(); });
+    for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
+    expect(shown()).toBe("k-1,k-2");
+    // an edit to the restored copy survives the next round trip, pending at the switch
+    await act(async () => { seen.at(-1)!.onSceneChange!({ elements: [rect("k-1"), rect("k-2", 300), rect("k-3", 600)], files: {} } as unknown as CanvasScene); });
+    await switchTab(el, "Build");
+    await switchTab(el, "Plan");
+    expect(shown()).toBe("k-1,k-2,k-3");
+    await idle();
+    expect(puts.at(-1)!.elements.map((e) => e.id)).toEqual(["k-1", "k-2", "k-3"]);
+    // nothing older than the restored copy was ever saved over it after Restore
+    const sinceRestore = puts.slice(puts.findIndex((p) => p.elements.some((e) => e.id.startsWith("k-"))));
+    expect(sinceRestore.map((p) => p.elements.length).filter((n) => n < 3)).toEqual([]);
+    const after = await (await globalThis.fetch(`/api/features/${id}/scene`)).json() as { elements: Array<{ id: string }> };
+    expect(after.elements.map((e) => e.id)).toEqual(["k-1", "k-2", "k-3"]);
+  }, 15000);
 });
