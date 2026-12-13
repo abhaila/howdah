@@ -10,7 +10,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { StreakTracker, looksLikeDenial, stuckReason, stuckReminder, TurnCeiling } from "./stuck";
+import { StreakTracker, looksLikeDenial, stuckReason, stuckReminder, TurnCeiling, IdleWatch, DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TURN_TIMEOUT_MS } from "./stuck";
+import { codexExecutor } from "./codex";
 import { argumentsHash, toolArguments } from "../../adapter/tools";
 import { claudeExecutor } from "./claude";
 import { Engine, type AttemptResult } from "../run";
@@ -112,6 +113,55 @@ describe("the streak (paper definition: same tool, byte-identical arguments, con
     c.start();
     await Bun.sleep(120);
     expect(fired).toBe(true);
+  });
+});
+
+describe("the idle watchdog (HOW-97)", () => {
+  test("fires after ms of no touch; a touch restarts it", async () => {
+    let fired = false;
+    const w = new IdleWatch(80, () => { fired = true; });
+    w.start();
+    await Bun.sleep(50);
+    w.touch();
+    await Bun.sleep(50);
+    expect(fired).toBe(false);
+    await Bun.sleep(80);
+    expect(fired).toBe(true);
+    expect(w.fired).toBe(true);
+  });
+
+  test("does not run while paused (a tool in flight, an operator ask); pauses nest", async () => {
+    let fired = false;
+    const w = new IdleWatch(60, () => { fired = true; });
+    w.start();
+    w.pause(); // a tool call
+    w.pause(); // an ask raised during it
+    w.touch(); // events while paused do not restart it
+    await Bun.sleep(120);
+    w.resume(); // the ask answered; the tool still runs
+    await Bun.sleep(120);
+    expect(fired).toBe(false);
+    w.resume(); // the tool finished: a full countdown from here
+    await Bun.sleep(30);
+    expect(fired).toBe(false);
+    await Bun.sleep(80);
+    expect(fired).toBe(true);
+  });
+
+  test("a cleared or never-started watch never fires", async () => {
+    let fired = 0;
+    const a = new IdleWatch(30, () => { fired++; });
+    a.touch();
+    const b = new IdleWatch(30, () => { fired++; });
+    b.start();
+    b.clear();
+    await Bun.sleep(80);
+    expect(fired).toBe(0);
+  });
+
+  test("the defaults are finite: two hours of turn, fifteen minutes of silence", () => {
+    expect(DEFAULT_TURN_TIMEOUT_MS).toBe(2 * 60 * 60 * 1000);
+    expect(DEFAULT_IDLE_TIMEOUT_MS).toBe(15 * 60 * 1000);
   });
 });
 
@@ -268,4 +318,55 @@ describe("a reply resumes a stuck park, carrying the stuck facts (HOW-38)", () =
     const rendered = new EventLog(join(dir, "run.jsonl")).read().filter((e) => e.type === "prompt-rendered").at(-1)!;
     expect(rendered.type === "prompt-rendered" && reconstructRender(dir, rendered.rendered_hash)).toMatchObject({ verified: true });
   });
+});
+
+// HOW-97: a codex turn that goes silent used to wait forever — `turnTimeoutMs` had no default.
+// The node here sets NO turnTimeoutMs, so whatever ends the turn is the executor's own default.
+const FAKE_CODEX = join(import.meta.dir, "fake-codex.ts");
+async function runSilentCodex(env: Record<string, string>, limits: { turnTimeoutMs?: number; idleTimeoutMs?: number }) {
+  const dir = mkdtempSync(join(tmpdir(), "howdah-idle-"));
+  for (const [k, v] of Object.entries(env)) process.env[k] = v;
+  const seen: string[] = [];
+  const codex = codexExecutor({ attentionDir: join(dir, "attn"), binary: FAKE_CODEX, notifiers: [], killGraceMs: 200, ...limits });
+  try {
+    const engine = new Engine(oneNodeGraph(), {
+      dir,
+      promptsDir: promptDir(),
+      harnesses: { default: "codex" },
+      executors: { agent: (ctx) => { seen.push(ctx.agentConfig?.harness ?? "?"); return codex(ctx); } },
+    });
+    const result = await engine.start({ goal: "say nothing" });
+    return { result, events: engine.log.read(), seen };
+  } finally {
+    for (const k of Object.keys(env)) delete process.env[k];
+  }
+}
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+describe("codex executor: no turn waits forever (HOW-97)", () => {
+  test("the idle watchdog parks a silent turn `turn-timeout`, kills codex, and never hops", async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), "howdah-pid-")), "pid");
+    const { result, events, seen } = await runSilentCodex({ FAKE_CODEX_SILENT: "1", FAKE_CODEX_PIDFILE: pidFile }, { idleTimeoutMs: 500 });
+    expect(result).toMatchObject({ state: "parked", node: "work", code: "turn-timeout" });
+    expect((result as { reason: string }).reason).toContain("idle watchdog");
+    expect(events.some((e) => e.type === "chunk" && e.content.includes("idle watchdog"))).toBe(true);
+    expect(seen).toEqual(["codex"]); // one attempt, on codex: a timeout is never an allowance hop
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    for (let i = 0; i < 30 && alive(pid); i++) await Bun.sleep(100);
+    expect(alive(pid)).toBe(false);
+  }, 15000);
+
+  test("with no node ceiling, the executor's default ceiling parks a silent turn", async () => {
+    const { result, seen } = await runSilentCodex({ FAKE_CODEX_SILENT: "1" }, { turnTimeoutMs: 800, idleTimeoutMs: 60_000 });
+    expect(result).toMatchObject({ state: "parked", node: "work", code: "turn-timeout" });
+    expect((result as { reason: string }).reason).toContain("ceiling");
+    expect(seen).toEqual(["codex"]);
+  }, 15000);
+
+  test("a tool call in flight is not silence: the idle watchdog holds and the ceiling ends it", async () => {
+    const { result } = await runSilentCodex({ FAKE_CODEX_SILENT: "tool" }, { turnTimeoutMs: 1500, idleTimeoutMs: 300 });
+    expect(result).toMatchObject({ state: "parked", node: "work", code: "turn-timeout" });
+    expect((result as { reason: string }).reason).toContain("ceiling");
+    expect((result as { reason: string }).reason).not.toContain("idle watchdog");
+  }, 15000);
 });

@@ -60,9 +60,12 @@ export interface AgentConfig {
   skills?: string[];
   /**
    * HOW-38: a wall-clock ceiling for one agent turn. When it passes, the harness's whole
-   * process group is killed and the run parks `turn-timeout`. Unset: no ceiling — a default
-   * maxTurns is deliberately NOT set either, because stuck detection plus this ceiling cover
-   * the burn case without truncating legitimately long builds.
+   * process group is killed and the run parks `turn-timeout`. Unset: no ceiling for claude and
+   * cursor; HOW-97: a codex turn falls back to DEFAULT_TURN_TIMEOUT_MS (2h) and also has an idle
+   * watchdog (15 min with no app-server event, tool calls in flight and operator asks excepted),
+   * both parking `turn-timeout` (engine/executors/stuck.ts). A default maxTurns is deliberately
+   * NOT set either, because stuck detection plus this ceiling cover the burn case without
+   * truncating legitimately long builds.
    */
   turnTimeoutMs?: number;
   /**

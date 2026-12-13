@@ -251,3 +251,71 @@ export class TurnCeiling {
 export function turnTimeoutReason(ms: number): string {
   return `turn-timeout: the agent's turn ran past its ${Math.round(ms / 1000)}s ceiling (turnTimeoutMs) and was stopped`;
 }
+
+/**
+ * HOW-97: the ceiling a codex turn gets when its node sets no `turnTimeoutMs`. A codex turn
+ * used to have none, so a turn codex never ended (it refused `turn/start`, or went quiet) left
+ * the run "running" forever. Two hours is generous for a long build and finite for a hang.
+ */
+export const DEFAULT_TURN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * HOW-97: how long a codex turn may go with NO event from the app-server — while no tool
+ * call is in flight and nobody is being asked anything — before it is stopped. Codex streams
+ * deltas, items and token counts continuously while it works, so a quarter of an hour of
+ * silence is a hang, not thought.
+ */
+export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+
+/**
+ * HOW-97: an idle watchdog — fires `ms` after the last `touch()` unless paused. Paused while a
+ * human is being asked (like TurnCeiling) and while a tool call is in flight (a long test suite
+ * prints nothing on the wire until it ends; the ceiling covers a hung tool). Pauses nest, so
+ * an operator ask during a tool call resumes the watch only when both are over.
+ */
+export class IdleWatch {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private holds = 0;
+  private started = false;
+  fired = false;
+
+  constructor(private readonly ms: number, private readonly onFire: () => void) {}
+
+  /** something happened: restart the countdown (only once started, and only while not paused) */
+  touch(): void {
+    if (!this.started || this.fired || this.holds > 0 || !Number.isFinite(this.ms)) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.fired = true;
+      this.timer = null;
+      this.onFire();
+    }, Math.max(0, this.ms));
+  }
+
+  start(): void {
+    this.started = true;
+    this.touch();
+  }
+
+  pause(): void {
+    this.holds++;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /** ends one pause; the countdown restarts in full once no pause holds it */
+  resume(): void {
+    if (this.holds > 0) this.holds--;
+    if (this.holds === 0) this.touch();
+  }
+
+  clear(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.started = false;
+  }
+}
+
+export function idleTimeoutReason(ms: number): string {
+  return `turn-timeout: the agent's turn went ${Math.round(ms / 1000)}s with no activity from the harness (idle watchdog) and was stopped`;
+}

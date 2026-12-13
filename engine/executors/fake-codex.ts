@@ -34,7 +34,15 @@
  *                                 model; the final text says whether it was answered or refused
  * FAKE_CODEX_IGNORE_TERM=1 (HOW-98) ignores SIGTERM, starts a grandchild that ignores it too, and
  *   never exits — not when stdin closes either; FAKE_CODEX_PIDFILE=<file> receives
- *   "<own pid> <grandchild pid>". Only a SIGKILL to the whole group ends them.
+ *   "<own pid> <grandchild pid>". Only a SIGKILL to the whole group ends them. Without
+ *   FAKE_CODEX_IGNORE_TERM, FAKE_CODEX_PIDFILE receives "<own pid>".
+ * FAKE_CODEX_TURN_START_ERROR=<message> (HOW-97) answers turn/start with a JSON-RPC error
+ *   RESPONSE carrying <message> and then says NOTHING more — no turn/completed — while keeping
+ *   the connection open: the live hang shape (a model codex refuses, a spent quota).
+ * FAKE_CODEX_SILENT (HOW-97) answers turn/start normally and then goes quiet for good:
+ *   1     nothing at all — a turn only the idle watchdog or the ceiling can end
+ *   tool  first starts a `commandExecution` item that never completes — a tool in flight,
+ *         which the idle watchdog must NOT count as silence (only the ceiling ends it)
  * FAKE_CODEX_SUBAGENT=1 — codex's `multi_agent` feature: before EVERY turn's own answer, a
  *   SUB-THREAD (`fake-sub-1`, the shapes of a `spawn_agent` child on the same connection: its
  *   own threadId on every notification) runs a command, streams a report without an outputs
@@ -55,6 +63,7 @@ if (ignoreTerm) {
   const grandchild = Bun.spawn(["bash", "-c", "trap '' TERM; sleep 300"], { stdin: "ignore", stdout: "ignore", stderr: "inherit" });
   if (process.env.FAKE_CODEX_PIDFILE) writeFileSync(process.env.FAKE_CODEX_PIDFILE, `${process.pid} ${grandchild.pid}`);
 }
+if (!ignoreTerm && process.env.FAKE_CODEX_PIDFILE) writeFileSync(process.env.FAKE_CODEX_PIDFILE, `${process.pid}`);
 const threadCapture = process.env.FAKE_CODEX_CAPTURE;
 
 const decoder = new TextDecoder();
@@ -101,6 +110,16 @@ for await (const chunk of Bun.stdin.stream()) {
         const turnId = `fake-turn-${++turns}`;
         const promptText = String(msg.params?.input?.[0]?.text ?? "");
         if (process.env.FAKE_CAPTURE) appendFileSync(process.env.FAKE_CAPTURE, JSON.stringify(promptText) + "\n");
+        if (process.env.FAKE_CODEX_TURN_START_ERROR) {
+          out({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: process.env.FAKE_CODEX_TURN_START_ERROR } });
+          break; // and nothing else, ever: the executor must not wait for a turn/completed
+        }
+        if (process.env.FAKE_CODEX_SILENT) {
+          out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId } } });
+          if (process.env.FAKE_CODEX_SILENT === "tool")
+            out({ jsonrpc: "2.0", method: "item/started", params: { threadId: "fake-thread-1", turnId, item: { type: "commandExecution", id: "slow1", command: "bash -lc 'sleep 3600'" } } });
+          break;
+        }
         if (process.env.FAKE_CODEX_RPC_FAULT === "1") out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "fake app-server fault" } });
         else out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId } } });
         if (process.env.FAKE_CODEX_NOTICE === "1")
