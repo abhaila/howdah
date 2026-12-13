@@ -351,7 +351,11 @@ describe("a crashing runner is seen, backed off and parked (HOW-91)", () => {
     await cli(base, "up", "--once");
     await cli(base, "up", "--once");
     const pending = new AttentionCenter(join(base, "attention"), []).pending();
-    expect(pending).toEqual([expect.objectContaining({ id: "bad:log-corrupt:0", run: "bad", reason: expect.stringContaining("run.jsonl:2: corrupt event line") })]);
+    // Only `bad`'s records are asserted exactly: `torn`'s detached resume really runs and, under
+    // HOWDAH_STUB, parks with its own attention record whenever it finishes — before or after
+    // this read, which made a whole-list toEqual a race.
+    expect(pending.filter((p) => p.run === "bad")).toEqual([expect.objectContaining({ id: "bad:log-corrupt:0", run: "bad", reason: expect.stringContaining("run.jsonl:2: corrupt event line") })]);
+    expect(pending.filter((p) => p.node === "log-corrupt").map((p) => p.run)).toEqual(["bad"]); // a torn tail never rings as corrupt
     expect(existsSync(join(torn, "resume.stderr.log"))).toBe(true); // spawned: the torn tail is legal
     expect(existsSync(join(bad, "resume.stderr.log"))).toBe(false);
   }, 60_000);
