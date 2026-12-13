@@ -1255,10 +1255,28 @@
         "readOnly": true,
         "class": "implementation"
       },
+      "implementation.reproduce": {
+        "kind": "agent",
+        "prompt": "implementation.reproduce",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command"
+        ],
+        "writes": {
+          "repro": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
       "verify.run": {
         "kind": "command",
         "run": "verify:run",
-        "reads": [],
+        "reads": [
+          "repro"
+        ],
         "writes": {
           "verify.result": {
             "scope": "per-visit"
@@ -1296,6 +1314,10 @@
       },
       {
         "from": "implementation.criteria",
+        "to": "implementation.reproduce"
+      },
+      {
+        "from": "implementation.reproduce",
         "to": "implementation.implement"
       },
       {
@@ -1911,10 +1933,28 @@
         "readOnly": true,
         "class": "implementation"
       },
+      "implementation.reproduce": {
+        "kind": "agent",
+        "prompt": "implementation.reproduce",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command"
+        ],
+        "writes": {
+          "repro": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
       "verify.run": {
         "kind": "command",
         "run": "verify:run",
-        "reads": [],
+        "reads": [
+          "repro"
+        ],
         "writes": {
           "verify.result": {
             "scope": "per-visit"
@@ -1934,6 +1974,10 @@
       },
       {
         "from": "implementation.criteria",
+        "to": "implementation.reproduce"
+      },
+      {
+        "from": "implementation.reproduce",
         "to": "implementation.implement"
       },
       {

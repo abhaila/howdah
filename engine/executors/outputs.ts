@@ -15,6 +15,7 @@ import { locateOutputs } from "../../core/outputs";
 import { ACCEPTANCE_KEY, acceptanceProblem } from "../../core/acceptance";
 import { asEvidenceResult, EVIDENCE_KEY } from "../../core/evidence";
 import { VERIFY_RESULT_KEY } from "../../core/verify";
+import { REPRO_KEY, reproProblem } from "../../core/repro";
 import { asGraphsCatalog, GRAPH_DRAFT_KEY, GRAPHS_CATALOG_KEY } from "../../core/catalog";
 import { checkGraphDraft, type MaterialiseBodies } from "../../core/graph-spec";
 
@@ -60,13 +61,15 @@ export interface CheckDeps {
  * HOW-51: the rules a write must satisfy beyond "the key is present". `acceptance`
  * (core/acceptance.ts) — the first list is all-failing, earlier rows survive, and a flip names
  * evidence that is real in this run, judged against what the node READ (its previous list, the
- * verify result, the captured screenshots). HOW-56 T5: `graph.draft` — see graphDraftProblem.
+ * verify result, the captured screenshots). HOW-85: `repro` (core/repro.ts reproProblem). HOW-56 T5: `graph.draft` — see graphDraftProblem.
  * Null when every value may be accepted.
  */
 export function checkWrites(writes: Record<string, unknown>, reads: Record<string, unknown>, deps: CheckDeps = {}): string | null {
   const stacked = stackedPublicationProblem(writes, reads);
   if (stacked) return stacked;
   if (GRAPH_DRAFT_KEY in writes) return graphDraftProblem(writes[GRAPH_DRAFT_KEY], reads, deps);
+  // HOW-85: the reproduction spec must name a committed test and a command that runs it
+  if (REPRO_KEY in writes) return reproProblem(writes[REPRO_KEY]);
   if (ACCEPTANCE_KEY in writes) {
     const evidence = asEvidenceResult(reads[EVIDENCE_KEY]);
     return acceptanceProblem(writes[ACCEPTANCE_KEY], {

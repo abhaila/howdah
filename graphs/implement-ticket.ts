@@ -5,7 +5,7 @@
  * one prompt. Here the graph references `delivery.publish` by id and gets whatever version
  * the prompt store holds — currently v2, the first accepted reviser proposal.
  *
- *   create_worktree → plan → criteria → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
+ *   create_worktree → plan → criteria → reproduce → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
  *            ▲                                          ▲                                 └─pass───▶ report → publish → auto_merge → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
  *            │                                          └────────────────────────────────────────────────────────────────┘(loop)                 ├─ CLOSED ─▶ cleanup_closed ─▶ closed
  *                                                                                                   ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ delivery.verify → review_repairs ─┬─pass─▶ publish
@@ -84,6 +84,19 @@
  * and the log (core/run-report.ts); no harness needs an artifact channel. A behaviour change, so
  * `fixtures/pre-spec-shapes.json`'s entry moved on purpose.
  *
+ * HOW-85: `implementation.reproduce` runs after the criteria and before the build. On a bug or
+ * behaviour ticket it writes ONE reproduction test, confirms it fails, commits it alone and
+ * publishes `repro` (core/repro.ts); otherwise it changes nothing and publishes
+ * `{required: false, reason}`. `verify.run` reads `repro` and runs that test at HEAD and at the
+ * merge-base (HEAD's copy of the test placed into the base checkout), and while a reproduction
+ * is required a `tests` criterion may flip only on `verify.result` with `repro.fail_to_pass`
+ * (core/acceptance.ts) — so a bug ticket cannot reach publish with a passing tests row unless
+ * its reproduction failed at base and passed at HEAD. The criteria step stays read-only (only a
+ * read-only node may write `acceptance`), which is why the test is written by a step of its own,
+ * and `ticket.acceptance` is untouched because improve-codebase shares it. `delivery.verify`
+ * reads no `repro`: the repair loop's verdict is about the repair. A behaviour change, so
+ * `fixtures/pre-spec-shapes.json`'s entry moved on purpose.
+ *
  * `worktree.clean` IS NOW STRICT, as in improve-codebase: the hand-written edges tested
  * truthiness, `is-true` tests `=== true`. Every write site in `engine/executors/worktree.ts`
  * publishes a literal boolean, so they cannot disagree on a value the engine produces.
@@ -120,6 +133,8 @@ export interface ImplementTicketCtx {
   acceptance: unknown;
   /** HOW-78: what the change is, as data — the run report (core/run-report.ts) draws it */
   change_map: unknown;
+  /** HOW-85: the reproduction test the build must turn from failing to passing (core/repro.ts) */
+  repro: unknown;
 }
 
 const impl = "implementation";
@@ -163,6 +178,8 @@ export const spec: GraphSpec = {
     { key: "acceptance", kind: "json", scope: "sticky" },
     // HOW-78: the change map the run report draws, re-written each time the build passes review
     { key: "change_map", kind: "json", scope: "sticky" },
+    // HOW-85: the reproduction test (or the decision that none is needed), written once before the build
+    { key: "repro", kind: "json", scope: "sticky" },
   ],
   nodes: [
     // HOW-44: publishes the verify command so the build prompt can say the harness verifies after it
@@ -172,11 +189,14 @@ export const spec: GraphSpec = {
     // HOW-51: the criteria, from the ticket's checkboxes or proposed from the plan — all failing.
     // Read-only, because only a read-only node may write `acceptance` (core/graph.ts validate).
     { id: "implementation.criteria", kind: "agent", prompt: "ticket.acceptance", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
+    // HOW-85: on a bug or behaviour ticket, a test that fails now for the reported reason,
+    // committed alone before the build; verify.run runs it at base and at HEAD
+    { id: "implementation.reproduce", kind: "agent", prompt: "implementation.reproduce", reads: ["goal", "work", "implementation_plan", "worktree.verify_command"], writes: ["repro"], class: impl },
     { id: "implementation.implement", kind: "agent", prompt: "implementation.implement", reads: ["goal", "work", "implementation_plan", "worktree.verify_command"], writes: ["implementation_summary"], class: impl },
     // HOW-40/HOW-52: the harness's own evidence, gathered before every review — the tests, run
     // in the worktree (`not-checked` with a reason when none), then the screens, captured from
     // the worktree's preview
-    { id: "verify.run", kind: "command", run: "verify:run", reads: [], writes: ["verify.result"], class: impl },
+    { id: "verify.run", kind: "command", run: "verify:run", reads: ["repro"], writes: ["verify.result"], class: impl },
     { id: "implementation.evidence", kind: "command", run: "evidence:screenshot", reads: [], writes: ["evidence.items"], class: impl },
     // HOW-51: the evaluator flips criteria on evidence — and so must be read-only (HOW-53)
     { id: "implementation.local_review", kind: "agent", prompt: "ticket.local_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "verify.result", "evidence.items", "acceptance"], writes: ["review_verdict", "review_findings", "acceptance"], readOnly: true, class: impl },
@@ -220,7 +240,8 @@ export const spec: GraphSpec = {
   edges: [
     { from: "create_worktree", to: "implementation.plan" },
     { from: "implementation.plan", to: "implementation.criteria" },
-    { from: "implementation.criteria", to: "implementation.implement" },
+    { from: "implementation.criteria", to: "implementation.reproduce" },
+    { from: "implementation.reproduce", to: "implementation.implement" },
     { from: "implementation.implement", to: "verify.run" },
     { from: "verify.run", to: "implementation.evidence" },
     { from: "implementation.evidence", to: "implementation.local_review" },

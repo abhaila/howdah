@@ -15,6 +15,7 @@ import type { LoggedEvent } from "../log/events";
 import type { VerifyResult } from "../core/verify";
 import type { Graph } from "../core/graph";
 import { reconstructRender } from "../prompts/library";
+import { templateReads } from "../core/template-refs";
 
 const VERIFY_PASS: VerifyResult = { outcome: "pass", command: "bun test", exit_code: 0, commit: "abc123", dirty: false, output_tail: "12 pass" };
 
@@ -68,6 +69,9 @@ function engineFor(dir: string, script: Script, prompts: Map<string, string>, ex
             return ok({ implementation_summary: "summary" });
           case "implementation.criteria":
             return ok({ acceptance: [{ id: "ac-1", text: "the bug is fixed", source: "plan", passes: false, evidence: null }] });
+          case "implementation.reproduce":
+            // HOW-85: these scripts are not about the reproduction; the stubbed verify carries none
+            return ok({ repro: { required: false, reason: "stub" } });
           case "implementation.local_review":
             // a passing review flips the one criterion on the (stubbed) passing tests
             return ok({
@@ -242,7 +246,7 @@ describe("implement-ticket runs verify:run before its review (HOW-40)", () => {
       expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
       const events = engine.log.read();
       const order = events.flatMap((e) => (e.type === "node-started" ? [e.node] : []));
-      expect(order.slice(0, 7)).toEqual(["create_worktree", "implementation.plan", "implementation.criteria", "implementation.implement", "verify.run", "implementation.evidence", "implementation.local_review"]);
+      expect(order.slice(0, 8)).toEqual(["create_worktree", "implementation.plan", "implementation.criteria", "implementation.reproduce", "implementation.implement", "verify.run", "implementation.evidence", "implementation.local_review"]);
       const review = events.find((e) => e.type === "prompt-rendered" && e.node === "implementation.local_review");
       expect(review?.type === "prompt-rendered" && review.context_read["verify.result"]).toEqual(verify);
       expect(prompts.get("implementation.local_review@1")).toContain(`"outcome":"${label}"`);
@@ -261,7 +265,7 @@ describe("implement-ticket runs verify:run before its review (HOW-40)", () => {
     const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => "MERGED" }, new Map());
     await engine.start(INPUTS);
     const startedEv = engine.log.read().find((e) => e.type === "run-started");
-    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["ticket.local_review"]).toMatchObject({ "review._verify_result": 2 });
+    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["ticket.local_review"]).toMatchObject({ "review._verify_result": 3 });
     const raw = (id: string) => readFileSync(join(PROMPTS, `${id}.md`), "utf8");
     for (const id of ["implementation.local_review", "ticket.local_review", "slice.local_review"]) {
       expect(raw(id)).toContain("{{> review._verify_result }}");
@@ -351,10 +355,46 @@ describe("implement-ticket's acceptance contract is disclosed, not a gate (HOW-7
     const engine = engineFor(tmp(), { localReview: () => "pass" }, new Map());
     await engine.start(INPUTS);
     const order = engine.log.read().flatMap((e) => (e.type === "node-started" ? [e.node] : []));
-    expect(order.slice(0, 7)).toEqual([
-      "create_worktree", "implementation.plan", "implementation.criteria", "implementation.implement",
+    expect(order.slice(0, 8)).toEqual([
+      "create_worktree", "implementation.plan", "implementation.criteria", "implementation.reproduce", "implementation.implement",
       "verify.run", "implementation.evidence", "implementation.local_review",
     ]);
     expect(order.filter((n) => n === "implementation.criteria")).toHaveLength(1);
+  });
+});
+
+describe("HOW-85: a bug ticket's reproduction test is written before the build and checked by verify.run", () => {
+  test("the graph: criteria → reproduce → implement; reproduce writes repro and may edit; verify.run reads it", () => {
+    const node = (id: string) => spec.nodes.find((n) => n.id === id)!;
+    const edgesFrom = (id: string) => spec.edges.filter((e) => e.from === id).map((e) => e.to);
+    expect(edgesFrom("implementation.criteria")).toEqual(["implementation.reproduce"]);
+    expect(edgesFrom("implementation.reproduce")).toEqual(["implementation.implement"]);
+    const reproduce = node("implementation.reproduce");
+    expect(reproduce).toMatchObject({ kind: "agent", prompt: "implementation.reproduce", writes: ["repro"] });
+    expect("readOnly" in reproduce && reproduce.readOnly).toBeFalsy();
+    expect(node("implementation.criteria")).toMatchObject({ readOnly: true, writes: ["acceptance"] });
+    expect(node("verify.run")).toMatchObject({ reads: ["repro"] });
+    // the repair loop's verify is about the repair, not the reproduction
+    expect(node("delivery.verify")).toMatchObject({ reads: [] });
+    expect(spec.fields.find((f) => f.key === "repro")).toEqual({ key: "repro", kind: "json", scope: "sticky" });
+    expect(implementTicket.validate()).toEqual({ paths: [], structural: [] });
+  });
+
+  test("the prompt reads exactly what the node declares, carries both shapes and says not to fix it", () => {
+    const body = readFileSync(join(PROMPTS, "implementation.reproduce.md"), "utf8");
+    const reads = [...templateReads(body)].map((r) => r.replace(/^(inputs|context)\./, "")).sort();
+    expect(reads).toEqual(["goal", "implementation_plan", "work", "worktree.verify_command"]);
+    expect(body).toContain('{"required": true');
+    expect(body).toContain('{"required": false');
+    expect(body).toContain("Do not fix the bug");
+    expect(body).toContain("Commit the test on its own");
+  });
+
+  test("the reproduction is written once; verify.run runs on the first pass and after every repair", async () => {
+    let reviews = 0;
+    const engine = engineFor(tmp(), { localReview: () => (reviews++ === 0 ? "reject" : "pass"), pr: () => "MERGED" }, new Map());
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    expect(started(engine.log.read(), "implementation.reproduce")).toEqual([1]);
+    expect(started(engine.log.read(), "verify.run")).toEqual([1, 2]);
   });
 });

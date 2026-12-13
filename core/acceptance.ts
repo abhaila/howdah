@@ -58,12 +58,20 @@
  * stays failing, so it is disclosed with the findings as its reason; the operator can waive it
  * (per row, not `--unprovable`: a weakened suite is a real problem, not a can't-prove).
  *
+ * HOW-85: on a bug or behaviour ticket a green suite is still not proof the REPORTED bug is
+ * fixed. When `verify.result.repro` says a reproduction was required (core/repro.ts), a `tests`
+ * row may flip ONLY by citing `verify.result`, and only while the reproduction test failed at
+ * base and passed at HEAD (`fail_to_pass`). A command the evaluator ran itself is refused for
+ * the same reason as under HOW-83. The row stays failing and is disclosed with the pair's
+ * outcome as its reason. A run with no reproduction required behaves exactly as before.
+ *
  * Node-free: the viewer's Acceptance card reads rows through `asAcceptance`.
  */
 
 import type { LoggedEvent } from "../log/events";
 import type { NotProven } from "./template";
 import { integrityFindings, integritySummary } from "./verify";
+import { reproFailToPass, reproRequired, reproSummary } from "./repro";
 
 export const ACCEPTANCE_KEY = "acceptance";
 
@@ -200,6 +208,14 @@ export function acceptanceProblem(value: unknown, ctx: AcceptanceContext = {}): 
       if (p) return p;
       // HOW-83: whatever it cites — a command the evaluator ran is the same weakened suite
       if (r.check === "tests" && weakened.length) return weakenedProblem(`criterion "${r.id}"`, "is a tests criterion", weakened);
+      // HOW-85: on a bug ticket a tests row cites only the reproduction's fail-to-pass pair
+      if (r.check === "tests" && reproRequired(ctx.verify)) {
+        const where = `criterion "${r.id}"`;
+        if (r.evidence?.kind !== "verify.result")
+          return `${where} is a tests criterion on a bug ticket, and may cite only verify.result — the reproduction test failing at base and passing at HEAD — not ${r.evidence?.kind ?? "nothing"}; leave it false otherwise`;
+        if (!reproFailToPass(ctx.verify))
+          return `${where} is a tests criterion on a bug ticket, but the reproduction test did not fail at base and pass at HEAD (${reproSummary(ctx.verify)}) — that is not evidence the reported bug is fixed; leave it false`;
+      }
     }
   }
   return null;
@@ -216,17 +232,19 @@ export function unmetCriteria(rows: readonly AcceptanceRow[], waived: { has(id: 
 /** HOW-59: what this run produced that a criterion could cite — each source's outcome and reason */
 export interface EvidenceSources {
   /** `integrity`: HOW-83's findings as one line, present only when the suite was weakened */
-  verify?: { outcome: string; reason?: string; integrity?: string };
+  verify?: { outcome: string; reason?: string; integrity?: string; repro?: string };
   screenshots?: { outcome: string; reason?: string };
 }
 
-function outcomeOf(v: unknown): { outcome: string; reason?: string; integrity?: string } | undefined {
+function outcomeOf(v: unknown): { outcome: string; reason?: string; integrity?: string; repro?: string } | undefined {
   if (!isObj(v) || typeof v.outcome !== "string") return undefined;
   const weakened = integrityFindings(v);
   return {
     outcome: v.outcome,
     ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
     ...(weakened.length ? { integrity: integritySummary(weakened) } : {}),
+    // HOW-85: present only when a reproduction was required and the pair did not hold
+    ...(reproRequired(v) && !reproFailToPass(v) ? { repro: reproSummary(v) } : {}),
   };
 }
 
@@ -296,6 +314,9 @@ function notProvenReason(row: AcceptanceRow, sources: EvidenceSources): string {
   if (row.check === "after-publish") return "checked after publish";
   // HOW-83: a tests row (or one from before HOW-59, which may be one) over a weakened suite
   if ((row.check === "tests" || row.check === undefined) && sources.verify?.integrity) return `the tests were weakened: ${sources.verify.integrity}`;
+  // HOW-85: a bug ticket whose reproduction did not fail at base and pass at HEAD
+  if ((row.check === "tests" || row.check === undefined) && sources.verify?.repro)
+    return `no reproduction test failed at base and passed at HEAD: ${sources.verify.repro}`;
   if (unprovable(row, sources) !== null) {
     if (row.check === "human") return "only a human can judge it";
     if (row.check === "tests") return "no tests ran in this run";

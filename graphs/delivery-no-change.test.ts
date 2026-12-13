@@ -58,6 +58,7 @@ function deliveryRun(o: { probes: Probe[]; repairCommits?: (node: string, visit:
     switch (nodeId) {
       case "implementation.plan": return ok({ implementation_plan: "plan" });
       case "implementation.criteria": return ok({ acceptance: [{ id: "ac-1", text: "works", source: "plan", passes: false, evidence: null }] });
+      case "implementation.reproduce": return ok({ repro: { required: false, reason: "a new feature" } });
       case "implementation.implement":
         commit(repo, "feature.ts", "export const f = 1;\n", "feature");
         return ok({ implementation_summary: "built" });
