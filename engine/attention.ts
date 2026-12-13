@@ -385,6 +385,11 @@ export class AttentionCenter {
    * Write a record atomically, keeping the acknowledgement and escalation stamps that landed
    * on disk meanwhile: the viewer's server acknowledges from ANOTHER process, and a ring
    * written from a copy read before that must not erase it.
+   *
+   * The read and the rename are not locked across processes, so an acknowledgement that lands
+   * between them can still be lost. Accepted: the cost is one extra OS ring at the VIEWER_ACK_MS
+   * check, the safe failure, and a stamp is never wrongly SET. A lock would add a stale-lock
+   * failure mode to the path that must still ring after kill -9.
    */
   private write(r: AttentionRecord): void {
     const disk = this.read(r.id);
