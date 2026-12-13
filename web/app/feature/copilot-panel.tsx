@@ -190,7 +190,7 @@ function CopilotParkNotice({ copilot, onRetry }: { copilot: CopilotView; onRetry
       {park.hint && <p className="m-0 text-muted-foreground">{park.hint}</p>}
       <span className="flex flex-wrap items-center gap-2">
         {park.retry && onRetry && <Button size="sm" variant="outline" onClick={onRetry} data-slot="copilot-retry"><RotateCw aria-hidden />Retry this step</Button>}
-        <a href={`/run/${encodeURIComponent(copilot.run_id)}`} className="text-foreground underline underline-offset-2" data-slot="copilot-open-run">Open the co-pilot's run</a>
+        <a href={`/run/${encodeURIComponent(copilot.run_id)}`} className="inline-flex min-h-6 items-center text-foreground underline underline-offset-2" data-slot="copilot-open-run">Open the co-pilot's run</a>
       </span>
     </div>
   );

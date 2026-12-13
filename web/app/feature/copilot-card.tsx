@@ -75,9 +75,10 @@ export function CopilotCard({ ask, thinking = false, stopped = null, sending = f
         )}
       </div>
       {stopped ? (
-        <p className="m-0 text-muted-foreground" data-slot="copilot-stopped">
-          No new question arrived. <a href={stopped.href} className="text-foreground underline underline-offset-2">Open the co-pilot's run</a> to see why.
-        </p>
+        <div className="flex flex-col items-start gap-1 text-muted-foreground" data-slot="copilot-stopped">
+          <p className="m-0">No new question arrived. Its run says why.</p>
+          <a href={stopped.href} className="inline-flex min-h-6 items-center text-foreground underline underline-offset-2">Open the co-pilot's run</a>
+        </div>
       ) : busy ? (
         <p className="m-0 inline-flex items-center gap-1.5 text-muted-foreground" role="status" data-slot="copilot-thinking">
           <LoaderCircle aria-hidden className="size-3.5 animate-spin" />Thinking. You can keep drawing.

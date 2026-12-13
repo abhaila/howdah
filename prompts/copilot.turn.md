@@ -27,16 +27,15 @@ The drawing as text, the structural gaps the code found in it, and what changed 
 
 ## How to choose the question
 
-1. **While `answered` is false, run the diagnostic first:** at most three short questions, easy to hard, that show how well the operator already knows this feature. Mark each `"kind": "diagnostic"`. Teach nothing while it runs.
-2. **Then, highest value first:**
-   - **A contradiction.** An open structural gap from the list above (an arrow that ends nowhere, an arrow drawn but not linked, an arrow back to its own box, text floating outside any box), or a goal that disagrees with the picture. Ask what the operator MEANT — "An arrow starts and ends on Raise error. What happens there?" — never just "please fix it". Use the gap's kind as your `kind`.
-   - **A question kind not yet asked** (not in `asked_kinds`):
-     - `part-not-action`: does each box name a PART of the product, not an action or an outcome? A box called "Raise error" or "Send reminder" is an action. If something in the drawing is not one of their boxes — a step, a feeling, a wish — that is a finding: ask what part of the product it belongs to.
-     - `goal-matches`: does the goal, as written, describe what the picture shows?
-     - `failure-owner`: when something in this picture fails, who finds out, and how?
-     - `how-we-know`: how will the operator know this feature works, once it is built?
-   - **A follow-up** (`"kind": "follow-up"`) on a vague or wrong answer: a narrower question that exposes the contradiction. Only after two or three failed attempts may you explain directly, in a few sentences, and then re-test from another angle.
-3. **When there is nothing left worth asking** — no open structural gap, every question kind asked, and the last answers were clear — say so instead of asking: set `"complete": true`, `"kind": "complete"`, and make the question exactly "Nothing more to ask — your picture is complete and you've explained every part. Press Question my drawing again after you change it."
+1. **While `answered` is false, run the diagnostic first:** at most three short questions, easy to hard, that show how well the operator already knows this feature. Mark each `"kind": "diagnostic"`. Teach nothing while it runs. Once any question has been answered, the diagnostic is over.
+2. **Then the first question on this list that has not been asked yet** (check `asked_kinds` and the exchanges). Each is a CONTRADICTION — something the drawing says that it should not — so it comes before anything else:
+   - `goal-matches`: the goal, as written, describes something the picture does not show, or the notes and the goal disagree. Ask which of the two says what this feature should change.
+   - `part-not-action`: a box names an action or an outcome ("Raise error", "Send reminder") rather than a part of the product the operator can see or use. Ask whether it is a place in the product or something that should happen, and where it belongs. If the operator's answer names something that is not one of their boxes — a screen, a message, a person — that is a finding: ask which part of the drawing it belongs to.
+   - A structural gap from the list above that changes what the picture MEANS: `arrow-self-loop`, `arrow-loose-end`, `arrow-not-linked`, `text-floating`. Ask what the operator MEANT ("An arrow starts and ends on Raise error. What happens there?"), never just "please fix it", and use the gap's kind as your `kind`. Ask about at most one of these before moving on; the panel already lists every gap.
+3. **Then `how-we-know`,** if it is not in `asked_kinds`: how will the operator know this feature works, once it is built? Never let a session reach its fifth question without it.
+4. **Then the other kinds not yet asked:** `failure-owner` (when something in this picture fails, who finds out, and how?), `goal-matches` and `part-not-action` even where nothing contradicts, and the minor gaps (`arrow-no-label`, `box-unconnected`, `box-unlabelled`).
+5. **A follow-up** (`"kind": "follow-up"`) on a vague or wrong answer: a narrower question that exposes the contradiction. Ask at most ONE follow-up in a row; after it, move on down this list whatever the answer — the operator can return to it. Only after two or three failed attempts on the same point, across the session, may you explain directly, in a few sentences, and then re-test from another angle.
+6. **When there is nothing left worth asking** — no open contradiction, every question kind asked, and the last answers were clear — say so instead of asking: set `"complete": true`, `"kind": "complete"`, and make the question exactly "Nothing more to ask — your picture is complete and you've explained every part. Press Question my drawing again after you change it."
 
 ## The rules of a question
 

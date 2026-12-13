@@ -293,6 +293,7 @@ const FEAT = {
   planning: "account-deletion-fc0009", launchLost: "seat-limits-fc0010",
   copilotClean: "status-page-fc0011", copilotGaps: "webhook-retries-fc0012",
   review: "order-tracking-fc0013", reviewLive: "gift-cards-fc0014",
+  copilotAsking: "refund-requests-fc0015", copilotStuck: "seat-invites-fc0016",
 };
 /** open a feature on a tab, and wait for its drawing (or the state that stands in for it) */
 async function openFeature(page, go, id, tabName) {
@@ -420,6 +421,10 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     // HOW-124 (CP-3): the co-pilot's Picture section with gaps and with none ("first-visit" is its empty state)
     ["copilot-gaps", FEAT.copilotGaps, ["plan"]],
     ["copilot-no-gaps", FEAT.copilotClean, ["plan"]],
+    // HOW-126 (CP-1): Question my drawing — the pinned question with one earlier answer, and a
+    // co-pilot parked on a ringing failure (its remedy in the panel, never amber on the card)
+    ["copilot-asking", FEAT.copilotAsking, ["plan"]],
+    ["copilot-stuck", FEAT.copilotStuck, ["plan"]],
     // HOW-116 (FC-6, FCD-9, S3): Review — every FC-6 state and both lanes; a child still
     // building (provisional marks); and nothing finished yet (FCD-3's empty state)
     ["review", FEAT.review, ["review"]],
@@ -454,6 +459,15 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     await page.locator("[data-slot=copilot-list] [data-kind=arrow-not-linked]").click();
     await page.waitForSelector("[data-slot=gap-outline]:not([hidden])", { timeout: 3000 });
     await snap("feature-copilot-gap-selected", { ...aud, wait: 400 });
+  });
+  // HOW-126: Earlier questions opened on its one answered exchange (the panel scrolled to it)
+  await step("feature-copilot-earlier-open", async () => {
+    await openFeature(page, go, FEAT.copilotAsking, "plan");
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    const row = page.locator("[data-slot=copilot-exchange] summary").first();
+    await row.scrollIntoViewIfNeeded();
+    await row.click();
+    await snap("feature-copilot-earlier-open", { ...aud, wait: 400 });
   });
   // the 300px column stands beside the Plan panel only from 1350px of pane: shown on a wide window
   if (!floor) await step("feature-copilot-column-wide", async () => {
