@@ -324,12 +324,22 @@ export function stackPrState(states: readonly PrState[]): { state: PrState; deci
   return { state: "CLOSED", decidedBy: states.indexOf("CLOSED") };
 }
 
+/**
+ * The required checks' verdict, or `null` when gh gave no usable list, in which case the caller
+ * falls back to the full rollup. HOW-88: the EXIT CODE IS NOT READ. gh exits 8 while checks are
+ * pending ("Additional exit codes: 8: Checks pending", gh 2.106.1) and non-zero on a failing
+ * check, so the code says nothing about whether the JSON is usable. Reading exit 8 as
+ * "unavailable" let a failed OPTIONAL check in the rollup route fix_ci before the required checks
+ * had a verdict. Only a blank, non-JSON, non-array or empty answer is unavailable. "No required
+ * checks reported" is gh exiting 1 with nothing on stdout.
+ */
 function requiredChecksFailed(cwd: string, prRef: string): boolean | null {
   const r = sh(["gh", "pr", "checks", prRef, "--required", "--json", "name,state,bucket,startedAt"], cwd);
-  if (r.code !== 0) return null;
+  if (r.stdout.trim() === "") return null;
   try {
-    const checks = JSON.parse(r.stdout) as CheckRow[];
-    return checksFailed(checks);
+    const checks: unknown = JSON.parse(r.stdout);
+    if (!Array.isArray(checks) || checks.length === 0) return null;
+    return checksFailed(checks as CheckRow[]);
   } catch {
     return null;
   }

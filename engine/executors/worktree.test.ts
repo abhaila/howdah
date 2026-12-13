@@ -555,6 +555,60 @@ exit 1
     }
   });
 
+  /** HOW-88: probe one PR against a fake gh whose `pr checks` prints `checks` and exits `code` */
+  const probeWith = (rollup: string, checks: { stdout: string; code: number; stderr?: string }): PrState | undefined => {
+    const repoDir = repo();
+    const binDir = mkdtempSync(join(tmpdir(), "howdah-gh-"));
+    writeFileSync(join(binDir, "checks.out"), checks.stdout);
+    const gh = join(binDir, "gh");
+    writeFileSync(gh, `#!/usr/bin/env bash
+if [[ "$1 $2" == "pr view" ]]; then
+  printf '%s\\n' '{"state":"OPEN","url":"https://github.com/areeb/x/pull/88","mergeable":"MERGEABLE","reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":${rollup}}'
+  exit 0
+fi
+if [[ "$1 $2" == "pr checks" ]]; then
+  cat '${join(binDir, "checks.out")}'
+  printf '%s' '${checks.stderr ?? ""}' >&2
+  exit ${checks.code}
+fi
+if [[ "$1 $2" == "api graphql" ]]; then
+  printf '%s\\n' '{"data":{"repository":{"pullRequest":{"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"nodes":[]}}}}}'
+  exit 0
+fi
+exit 1
+`);
+    chmodSync(gh, 0o755);
+    const priorPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${priorPath ?? ""}`;
+    try {
+      return ghPrProbe(repoDir, "https://github.com/areeb/x/pull/88")?.state;
+    } finally {
+      process.env.PATH = priorPath;
+    }
+  };
+  const FAILED_OPTIONAL = '[{"name":"lint-optional","conclusion":"FAILURE","status":"COMPLETED"}]';
+  const GREEN = '[{"name":"build","conclusion":"SUCCESS","status":"COMPLETED"}]';
+  const PENDING = '[{"name":"build","conclusion":"","status":"IN_PROGRESS","startedAt":"2026-12-13T10:00:00Z"}]';
+
+  test("HOW-88: a failing required check is CI_FAILED though gh exits non-zero — the exit code decides neither way", () => {
+    expect(probeWith(GREEN, { stdout: '[{"name":"build","state":"FAILURE","bucket":"fail"}]\n', code: 1 })).toBe("CI_FAILED");
+  });
+
+  test("HOW-88: an empty or unparseable required-check answer is unavailable and falls back to the rollup", () => {
+    const unavailable = [
+      { stdout: "", code: 1, stderr: "no required checks reported on the 'x' branch" },
+      { stdout: "not json\n", code: 8 },
+      { stdout: "[]\n", code: 0 },
+      { stdout: '{"name":"build"}\n', code: 0 },
+    ];
+    for (const checks of unavailable) {
+      // the failing rollup decided, so the fallback ran
+      expect(probeWith(FAILED_OPTIONAL, checks)).toBe("CI_FAILED");
+    }
+    // and in the other direction: a pending rollup is still a wait
+    expect(probeWith(PENDING, unavailable[0]!)).toBe("OPEN");
+  });
+
   test("no PR is a THROWN error (parks), and so is forge-unreachable — never a silent state", async () => {
     const repoDir = repo();
     const runDir = mkdtempSync(join(tmpdir(), "howdah-pr-"));
