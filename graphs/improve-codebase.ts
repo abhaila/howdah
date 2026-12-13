@@ -34,10 +34,27 @@
  * auto-merge — no agent may run `gh pr merge` in any form — so publish → probe_pr became
  * publish → delivery.auto_merge (`pr:auto-merge`) → probe_pr, as in implement-ticket. Without
  * it this graph's PRs would silently never get auto-merge.
+ *
+ * HOW-84, a behaviour change: the implementation half now gathers the harness's own evidence and
+ * keeps an acceptance contract, as implement-ticket's does — plan → `implementation.criteria`
+ * (ticket.acceptance, read-only) → implement → `verify.run` (verify:run) →
+ * `implementation.evidence` (evidence:screenshot) → local_review, which is now `ticket.local_review`
+ * and flips criteria only on evidence real in this run; implement_review goes back through
+ * verify.run. delivery.publish reads `acceptance`, so the rows still failing are disclosed in the PR
+ * ("Not proven by this run", HOW-72). The old `implementation.local_review` prompt already included
+ * the verify partial with no step writing `verify.result`. And a repair that changed the worktree is
+ * re-verified before it is reviewed — repair_check → `delivery.verify` → review_repairs
+ * (graphs/delivery.ts explains it).
+ *
+ * NO `maxVisits`, DELIBERATELY (operator decision 2026-12-13). The engine counts a node's visits
+ * over the whole run (engine/run.ts), and only a reset_budgets jump moves that floor. This graph
+ * loops forever, so implement-ticket's caps would park a healthy run after a few cycles. Per-cycle
+ * budgets are a follow-up ticket.
  */
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
 import type { PrState } from "./implement-ticket";
 import type { ReviewItem } from "../core/review-activity";
+import type { VerifyResult } from "../core/verify";
 
 export interface ImproveCodebaseCtx {
   goal: string;
@@ -56,6 +73,14 @@ export interface ImproveCodebaseCtx {
   "repair.changed": boolean;
   "worktree.clean": boolean;
   outcome: "removed" | "failed";
+  /** HOW-84: the tests, run by verify.run and again by delivery.verify after a changed repair */
+  "verify.result": VerifyResult;
+  /** HOW-84: the workspace's verify command ("" when none), published by create_worktree */
+  "worktree.verify_command": string;
+  /** HOW-84: the workspace preview's paths ("" when none), published by create_worktree */
+  "worktree.preview_paths": string;
+  "evidence.items": unknown;
+  acceptance: unknown;
 }
 
 const impl = "implementation";
@@ -91,21 +116,37 @@ export const spec: GraphSpec = {
     { key: "repair.changed", kind: "boolean", scope: "per-visit" },
     { key: "worktree.clean", kind: "boolean", scope: "per-visit" },
     { key: "outcome", kind: "choice", scope: "per-visit", choices: ["removed", "failed"] },
+    // HOW-84: the implementation half's evidence and contract, declared as in implement-ticket
+    { key: "verify.result", kind: "json", scope: "per-visit" },
+    { key: "worktree.verify_command", kind: "text", scope: "sticky" },
+    { key: "worktree.preview_paths", kind: "text", scope: "sticky" },
+    { key: "evidence.items", kind: "json", scope: "per-visit" },
+    // sticky across a cycle; each cycle's criteria step opens a fresh one for the new work
+    { key: "acceptance", kind: "json", scope: "sticky" },
   ],
   nodes: [
     { id: "discover", kind: "agent", prompt: "discover", reads: ["goal"], writes: ["discovery", "work"] },
     { id: "idle_wait", kind: "wait", duration: "30m" },
-    { id: "create_worktree", kind: "worktree", action: "create", writes: [] },
+    // HOW-84: publishes the verify command and preview paths the criteria step asks about
+    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths"] },
 
     { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
+    // HOW-84: the default-FAIL contract, opened from the plan — read-only, since only a read-only
+    // node may write `acceptance` (core/graph.ts validate)
+    { id: "implementation.criteria", kind: "agent", prompt: "ticket.acceptance", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
     { id: "implementation.implement", kind: "agent", prompt: "implementation.implement", reads: ["goal", "work", "implementation_plan"], writes: ["implementation_summary"], class: impl },
-    { id: "implementation.local_review", kind: "agent", prompt: "implementation.local_review", reads: ["goal", "work", "implementation_plan", "implementation_summary"], writes: ["review_verdict", "review_findings"], readOnly: true, class: impl },
+    // HOW-84: the harness's own evidence before every local review — the tests, then the screens
+    { id: "verify.run", kind: "command", run: "verify:run", reads: [], writes: ["verify.result"], class: impl },
+    { id: "implementation.evidence", kind: "command", run: "evidence:screenshot", reads: [], writes: ["evidence.items"], class: impl },
+    // HOW-84: the evaluator flips criteria on evidence — and so must be read-only (HOW-53)
+    { id: "implementation.local_review", kind: "agent", prompt: "ticket.local_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "verify.result", "evidence.items", "acceptance"], writes: ["review_verdict", "review_findings", "acceptance"], readOnly: true, class: impl },
     // HOW-54: plans, never edits — so a visit that changes no file is not a stalled loop
     { id: "implementation.plan_review", kind: "agent", prompt: "implementation.plan_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_plan"], changesFiles: false, class: impl },
     { id: "implementation.implement_review", kind: "agent", prompt: "implementation.implement_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_summary"], class: impl },
 
     // v2, shared with implement-ticket
-    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work"], writes: ["publication_summary"], changesFiles: false, class: deliv },
+    // HOW-84: reads `acceptance`, so it discloses the rows still failing (suffix v11, HOW-72)
+    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance"], writes: ["publication_summary"], changesFiles: false, class: deliv },
     // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
     { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
@@ -115,11 +156,13 @@ export const spec: GraphSpec = {
     { id: "delivery.resolve_conflicts", kind: "agent", prompt: "delivery.resolve_conflicts", reads: ["goal", "work", "publication_summary"], writes: ["repair_summary"], changesFiles: false, class: deliv },
     // HOW-53: the review nodes are read-only — a reviewer that can edit can pass its own fix
     // it judges the repairs' own diff, not the whole branch again (core/graph.ts reviewsWorkOf)
-    { id: "delivery.review_repairs", kind: "agent", prompt: "delivery.review_repairs", reads: ["goal", "work", "publication_summary", "repair_summary"], writes: ["review_verdict", "review_findings"], readOnly: true, reviewsWorkOf: ["delivery.resolve_conflicts", "delivery.fix_ci", "delivery.address_reviews", "delivery.revise_repairs"], class: deliv },
+    { id: "delivery.review_repairs", kind: "agent", prompt: "delivery.review_repairs", reads: ["goal", "work", "publication_summary", "repair_summary", "verify.result"], writes: ["review_verdict", "review_findings"], readOnly: true, reviewsWorkOf: ["delivery.resolve_conflicts", "delivery.fix_ci", "delivery.address_reviews", "delivery.revise_repairs"], class: deliv },
     { id: "delivery.revise_repairs", kind: "agent", prompt: "delivery.revise_repairs", reads: ["goal", "work", "publication_summary", "repair_summary", "review_verdict", "review_findings"], writes: ["repair_summary"], class: deliv },
     // HOW-75: the three repairs above may rightly change nothing (`changesFiles: false`); this
     // says whether they did, and an unchanged repair waits for the PR instead of review + publish
     { id: "delivery.repair_check", kind: "command", run: "repair:changed", reads: ["repair_summary"], writes: ["repair.changed"], class: deliv },
+    // HOW-84: a changed repair runs the workspace's tests before review_repairs judges it
+    { id: "delivery.verify", kind: "command", run: "verify:run", reads: [], writes: ["verify.result"], class: deliv },
     { id: "delivery.wait", kind: "wait", duration: "5m", class: deliv },
 
     { id: "cleanup", kind: "worktree", action: "remove", writes: ["worktree.clean", "outcome"] },
@@ -131,12 +174,15 @@ export const spec: GraphSpec = {
     { from: "idle_wait", to: "discover" },
 
     { from: "create_worktree", to: "implementation.plan" },
-    { from: "implementation.plan", to: "implementation.implement" },
-    { from: "implementation.implement", to: "implementation.local_review" },
+    { from: "implementation.plan", to: "implementation.criteria" },
+    { from: "implementation.criteria", to: "implementation.implement" },
+    { from: "implementation.implement", to: "verify.run" },
+    { from: "verify.run", to: "implementation.evidence" },
+    { from: "implementation.evidence", to: "implementation.local_review" },
     { from: "implementation.local_review", to: "implementation.plan_review", when: { op: "equals", key: "review_verdict", value: "reject" } },
     { from: "implementation.local_review", to: "delivery.publish", when: { op: "equals", key: "review_verdict", value: "pass" } },
     { from: "implementation.plan_review", to: "implementation.implement_review" },
-    { from: "implementation.implement_review", to: "implementation.local_review" },
+    { from: "implementation.implement_review", to: "verify.run" },
 
     { from: "delivery.publish", to: "delivery.auto_merge" },
     { from: "delivery.auto_merge", to: "delivery.probe_pr" },
@@ -151,7 +197,8 @@ export const spec: GraphSpec = {
     { from: "delivery.fix_ci", to: "delivery.repair_check" },
     { from: "delivery.resolve_conflicts", to: "delivery.repair_check" },
     { from: "delivery.repair_check", to: "delivery.wait", when: { op: "is-false", key: "repair.changed" } },
-    { from: "delivery.repair_check", to: "delivery.review_repairs" },
+    { from: "delivery.repair_check", to: "delivery.verify" },
+    { from: "delivery.verify", to: "delivery.review_repairs" },
     { from: "delivery.review_repairs", to: "delivery.revise_repairs", when: { op: "equals", key: "review_verdict", value: "reject" } },
     { from: "delivery.review_repairs", to: "delivery.publish", when: { op: "equals", key: "review_verdict", value: "pass" } },
     { from: "delivery.revise_repairs", to: "delivery.publish" },

@@ -8,8 +8,8 @@
  *   create_worktree → plan → criteria → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
  *            ▲                                          ▲                                 └─pass───▶ report → publish → auto_merge → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
  *            │                                          └────────────────────────────────────────────────────────────────┘(loop)                 ├─ CLOSED ─▶ cleanup_closed ─▶ closed
- *                                                                                                   ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ review_repairs ─┬─pass─▶ publish
- *                                                                                                   │                                    └─no change─▶ wait 5m      └─reject─▶ revise ─▶ publish
+ *                                                                                                   ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ delivery.verify → review_repairs ─┬─pass─▶ publish
+ *                                                                                                   │                                    └─no change─▶ wait 5m                        └─reject─▶ revise ─▶ publish
  *                                                                                                   └─ (fallback) wait 5m ─▶ probe_pr
  *
  * Loop bounds (system-map 0.3): every agent-driven loop parks for the operator instead of
@@ -27,7 +27,7 @@
  * THE DELIVERY HALF IS INLINED, and that is the cost of the conversion. It used to come from
  * `deliveryGraph({ verifyAfterRepair: false })` in `graphs/delivery.ts`, shared with
  * implement-slice. A `GraphSpec` is literal data with no call in it, so these nine nodes and
- * fourteen edges (HOW-75: ten nodes, sixteen) are now written out here. `graphs/delivery.ts` stays: implement-slice still
+ * fourteen edges (HOW-75: ten nodes, sixteen; HOW-84: eleven, seventeen) are now written out here. `graphs/delivery.ts` stays: implement-slice still
  * builds from it, and `improve-codebase` already carried its own copy of the same shape.
  * Operator decision, 2026-10-11: accept the duplication rather than add codegen.
  *
@@ -42,8 +42,9 @@
  * HOW-52: `implementation.evidence` (`evidence:screenshot`) runs after `verify.run`, before
  * EVERY local review — after the first implementation and after each repair — so the reviewer judges the screens of
  * the code it is reviewing. The review uses `ticket.local_review`, a copy of
- * `implementation.local_review` that reads the evidence; improve-codebase shares the original
- * and has no evidence step, so it keeps it unchanged.
+ * `implementation.local_review` that reads the evidence. HOW-84 gave improve-codebase the same
+ * evidence and contract steps, and it now uses `ticket.local_review` too; the original prompt is
+ * kept for the runs that pinned it.
  *
  * HOW-51: the default-FAIL acceptance contract. `implementation.criteria` (read-only) opens it
  * from the ticket's checkboxes — or proposes criteria from the plan when there are none — with
@@ -70,6 +71,13 @@
  * waits for the PR to move; a probe that then asks for the same repair with nothing new on the
  * PR parks `repair-stalled` (core/repair-stall.ts), naming what is outstanding. This is a
  * behaviour change, so `fixtures/pre-spec-shapes.json`'s entry moved on purpose.
+ *
+ * HOW-84: a repair that changed the worktree is re-verified before it is reviewed —
+ * repair_check → `delivery.verify` (verify:run) → review_repairs, whose prompt (v3) includes the
+ * shared `review._verify_result` partial. Before this a conflict resolution or a review fix was
+ * judged on its diff alone and pushed with auto-merge on. A separate node from `verify.run`,
+ * whose only way on is the local review. A behaviour change, so `fixtures/pre-spec-shapes.json`'s
+ * entry moved on purpose.
  *
  * HOW-78: `implementation.report` (read-only) runs once the local review passes, before publish,
  * and writes `change_map` — what the change is, as data. Howdah renders the run report from it
@@ -193,11 +201,13 @@ export const spec: GraphSpec = {
     { id: "delivery.resolve_conflicts", kind: "agent", prompt: "delivery.resolve_conflicts", reads: ["goal", "work", "publication_summary"], writes: ["repair_summary"], changesFiles: false, class: deliv },
     // HOW-53: read-only like local_review — a reviewer that can edit can pass its own fix
     // it judges the repairs' own diff, not the whole branch again (core/graph.ts reviewsWorkOf)
-    { id: "delivery.review_repairs", kind: "agent", prompt: "delivery.review_repairs", reads: ["goal", "work", "publication_summary", "repair_summary"], writes: ["review_verdict", "review_findings"], readOnly: true, reviewsWorkOf: ["delivery.resolve_conflicts", "delivery.fix_ci", "delivery.address_reviews", "delivery.revise_repairs"], class: deliv },
+    { id: "delivery.review_repairs", kind: "agent", prompt: "delivery.review_repairs", reads: ["goal", "work", "publication_summary", "repair_summary", "verify.result"], writes: ["review_verdict", "review_findings"], readOnly: true, reviewsWorkOf: ["delivery.resolve_conflicts", "delivery.fix_ci", "delivery.address_reviews", "delivery.revise_repairs"], class: deliv },
     { id: "delivery.revise_repairs", kind: "agent", prompt: "delivery.revise_repairs", reads: ["goal", "work", "publication_summary", "repair_summary", "review_verdict", "review_findings"], writes: ["repair_summary"], maxVisits: 3, class: deliv },
     // HOW-75: the three repairs above may rightly change nothing (`changesFiles: false`); this
     // says whether they did, and an unchanged repair waits for the PR instead of review + publish
     { id: "delivery.repair_check", kind: "command", run: "repair:changed", reads: ["repair_summary"], writes: ["repair.changed"], class: deliv },
+    // HOW-84: a changed repair runs the workspace's tests before review_repairs judges it
+    { id: "delivery.verify", kind: "command", run: "verify:run", reads: [], writes: ["verify.result"], class: deliv },
     { id: "delivery.wait", kind: "wait", duration: "5m", class: deliv },
 
     { id: "complete_ticket", kind: "agent", prompt: "complete_ticket", reads: ["goal", "work", "publication_summary"], writes: ["completion_summary"] },
@@ -233,7 +243,8 @@ export const spec: GraphSpec = {
     { from: "delivery.fix_ci", to: "delivery.repair_check" },
     { from: "delivery.resolve_conflicts", to: "delivery.repair_check" },
     { from: "delivery.repair_check", to: "delivery.wait", when: { op: "is-false", key: "repair.changed" } },
-    { from: "delivery.repair_check", to: "delivery.review_repairs" },
+    { from: "delivery.repair_check", to: "delivery.verify" },
+    { from: "delivery.verify", to: "delivery.review_repairs" },
     { from: "delivery.review_repairs", to: "delivery.revise_repairs", when: { op: "equals", key: "review_verdict", value: "reject" } },
     { from: "delivery.review_repairs", to: "delivery.publish", when: { op: "equals", key: "review_verdict", value: "pass" } },
     { from: "delivery.revise_repairs", to: "delivery.publish" },

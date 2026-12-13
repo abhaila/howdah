@@ -121,13 +121,16 @@ describe("HOW-75: a repair that rightly changes nothing", () => {
     expect(repair?.type === "node-finished" && repair.tree).toBeUndefined();
   });
 
-  test("a repair that DOES commit still goes repair_check → review_repairs → publish", async () => {
+  test("a repair that DOES commit still goes repair_check → verify → review_repairs → publish", async () => {
     const run = deliveryRun({ probes: [() => ({ state: "CI_FAILED" }), () => ({ state: "MERGED" })], repairCommits: () => true });
     expect(await run.engine().start(START)).toEqual({ state: "finished", outcome: "success" });
     const events = run.events();
     const order = started(events);
     const at = order.indexOf("delivery.fix_ci");
-    expect(order.slice(at, at + 4)).toEqual(["delivery.fix_ci", "delivery.repair_check", "delivery.review_repairs", "delivery.publish"]);
+    // HOW-84: a changed repair runs the tests before it is reviewed
+    expect(order.slice(at, at + 5)).toEqual(["delivery.fix_ci", "delivery.repair_check", "delivery.verify", "delivery.review_repairs", "delivery.publish"]);
+    const verify = events.find((e) => e.type === "node-finished" && e.node === "delivery.verify");
+    expect(verify?.type === "node-finished" && Object.keys(verify.writes)).toEqual(["verify.result"]);
     const check = events.find((e) => e.type === "node-finished" && e.node === "delivery.repair_check");
     expect(check?.type === "node-finished" && check.writes).toEqual({ "repair.changed": true });
     expect(asks(events)).toEqual([]);

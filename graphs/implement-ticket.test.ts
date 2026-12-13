@@ -25,6 +25,8 @@ interface Script {
   localReview: () => "pass" | "reject";
   /** HOW-40: what verify.run publishes (default: a pass) */
   verify?: () => VerifyResult;
+  /** HOW-84: what delivery.verify publishes after a changed repair (default: `verify`'s) */
+  repairVerify?: () => VerifyResult;
   /** HOW-51: does the reviewer flip the criterion? default yes */
   flips?: boolean;
   repairReview?: () => "pass" | "reject";
@@ -49,6 +51,8 @@ function engineFor(dir: string, script: Script, prompts: Map<string, string>, ex
           ? ok({ "repair.changed": true })
           : nodeId === "verify.run"
           ? ok({ "verify.result": script.verify?.() ?? VERIFY_PASS })
+          : nodeId === "delivery.verify"
+          ? ok({ "verify.result": script.repairVerify?.() ?? script.verify?.() ?? VERIFY_PASS })
           : nodeId === "implementation.evidence"
           ? ok({ "evidence.items": { outcome: "not-checked", items: [], reason: "stub" } })
           : ok({ "pr.state": script.pr?.() ?? "OPEN" }),
@@ -105,6 +109,21 @@ function expectNoDuplicateAttempts(events: LoggedEvent[]): void {
 
 const INPUTS = { goal: "fix the login bug", work: "TICKET-1" };
 const tmp = () => mkdtempSync(join(tmpdir(), "howdah-it-"));
+
+describe("a repair that changed the worktree is re-verified before it is reviewed (HOW-84)", () => {
+  test("fix_ci → repair_check → delivery.verify → review_repairs, whose prompt carries the repair's own verify result", async () => {
+    const prompts = new Map<string, string>();
+    const states: PrState[] = ["CI_FAILED", "MERGED"];
+    const red: VerifyResult = { outcome: "fail", command: "bun test", exit_code: 1, commit: "def456", dirty: false, output_tail: "1 fail: login rejects a valid token" };
+    const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => states.shift() ?? "MERGED", repairVerify: () => red }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    const order = engine.log.read().flatMap((e) => (e.type === "node-started" && e.node.startsWith("delivery.") && !["delivery.probe_pr", "delivery.auto_merge"].includes(e.node) ? [e.node] : []));
+    expect(order).toEqual(["delivery.publish", "delivery.fix_ci", "delivery.repair_check", "delivery.verify", "delivery.review_repairs", "delivery.publish"]);
+    const review = prompts.get("delivery.review_repairs@1") ?? "";
+    expect(review).toContain("## Behaviour: the workspace's tests");
+    expect(review).toContain("1 fail: login rejects a valid token");
+  });
+});
 
 describe("implement-ticket loop bounds (system-map 0.3)", () => {
   test("an always-rejecting local reviewer parks the plan_review loop after 3 visits", async () => {
@@ -295,7 +314,8 @@ describe("implement-ticket's acceptance contract is disclosed, not a gate (HOW-7
     const disclosing = Object.entries(GRAPHS).flatMap(([name, g]) =>
       Object.entries(g.def.nodes).flatMap(([id, n]) =>
         disclosesAcceptance(n.kind, nodeReads(n), Object.keys(g.writesOf(id))) ? [`${name}:${id}`] : []));
-    expect(disclosing.sort()).toEqual(["implement-stacked:delivery.publish", "implement-ticket:delivery.publish"]);
+    // HOW-84: improve-codebase keeps the contract too, so its publish discloses
+    expect(disclosing.sort()).toEqual(["implement-stacked:delivery.publish", "implement-ticket:delivery.publish", "improve-codebase:delivery.publish"]);
   });
 
   test("a run parked at the OLD gate resumes on the current graph and publishes, disclosing the row", async () => {

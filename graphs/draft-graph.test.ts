@@ -118,15 +118,10 @@ describe("a draft that copies a built-in unchanged is one that would save (HOW-7
   });
 
   // A built-in this guard knows is broken in its OWN right is pinned word for word, so the day
-  // it is fixed (or gets worse) this fails. improve-codebase's local review includes
-  // `review._verify_result`, which reads `context.verify.result` — a key improve-codebase never
-  // declares or writes. That is a defect in the built-in graph, not in the draft check, and is
-  // left for a follow-up ticket (HOW-74 is confined to the spec/validate/draft layer).
-  const KNOWN: Record<string, string[]> = {
-    "improve-codebase": [
-      "**implementation.local_review** does not match its instructions: its instructions use `verify.result`, which the step does not list. Save the instructions again so the step is given what they ask for.",
-    ],
-  };
+  // it is fixed (or gets worse) this fails. None is, now: improve-codebase's local review used to
+  // include `review._verify_result` without any step writing `verify.result`; HOW-84 gave the
+  // graph its `verify.run` step, and every built-in's unchanged copy now saves clean.
+  const KNOWN: Record<string, string[]> = {};
   for (const name of ["implement-ticket", "improve-codebase", "review-teammate-pr", "quick-task", "write-doc", "research"])
     test(`an unchanged copy of ${name} passes checkGraphDraft`, () => {
       expect(checkGraphDraft(copyOfBase(name), catalog, materialise)).toEqual(KNOWN[name] ?? []);

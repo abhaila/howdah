@@ -62,6 +62,17 @@
  *           deps.prs when stacked — writes nothing) sits between delivery.publish and the next
  *           step (probe_pr; deps.probe when stacked). The publish agent no longer enables
  *           auto-merge and no agent may run `gh pr merge`; the harness does it by rule.
+ *   HOW-84  implement-ticket, implement-slice, implement-stacked (through stackedFrom),
+ *           improve-codebase: a new `delivery.verify` command step (verify:run, writes
+ *           `verify.result` per-visit) takes repair_check's fallback edge — a changed repair runs
+ *           the tests before review_repairs (implement-slice: before delivery.reextract) — and
+ *           delivery.review_repairs reads `verify.result`. improve-codebase also gained
+ *           implement-ticket's implementation half: `implementation.criteria`, `verify.run`,
+ *           `implementation.evidence`, local_review on `ticket.local_review` writing
+ *           `acceptance`, create_worktree publishing the verify command and preview paths, and
+ *           delivery.publish reading `acceptance`.
+ *           implement-stacked's delivery.resolve_restack also goes to delivery.verify rather
+ *           than straight to review_repairs.
  *
  * ONE ENTRY WAS ADDED BY HAND, 2026-10-13 (HOW-57, decision G9): `implement-stacked` is a NEW
  * graph, not a conversion, so it has no pre-conversion shape to be faithful to. Its entry was
