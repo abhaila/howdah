@@ -21,9 +21,18 @@
  * ps is `/bin/ps` by absolute path (no PATH lookup); HOWDAH_PS overrides it for tests.
  * `held` records the locks THIS process holds, so our own PID on a lock we do not hold reads
  * as a leftover (stale) while one we do hold is live. One inspect path serves both locks.
+ *
+ * HOW-92: the runner lock is DURABLE on create (`tryAcquireLock(…, { durable: true })`): its
+ * bytes are fsynced and its directory synced (F_FULLFSYNC on darwin, `HOWDAH_LOG_FULLSYNC=off`
+ * downgrades it to fsync, the log's own switch), so a claim that reported success survives a
+ * power loss with its name. It costs a few ms once per runner start. The per-append
+ * `<run.jsonl>.lock` does NOT opt in: it is created and deleted on every append, so syncing it
+ * would put two syncs back on every chunk, which is what HOW-92 removed.
  */
 import { spawnSync } from "node:child_process";
-import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { dirname } from "node:path";
+import { closeSync, fsyncSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { syncDir } from "./durable";
 
 const MAX_BACKOFF_MS = 20;
 
@@ -225,9 +234,21 @@ export function releaseLock(lockPath: string): void {
  * is broken and retried. On success the lock is recorded in `held`; release it with
  * releaseHeld().
  */
-export function tryAcquireLock(lockPath: string, staleMs: number): { ok: true } | { ok: false; holder: number | undefined } {
+export function tryAcquireLock(
+  lockPath: string,
+  staleMs: number,
+  opts: { durable?: boolean } = {},
+): { ok: true } | { ok: false; holder: number | undefined } {
   for (let attempt = 0; attempt < 5; attempt++) {
     if (tryCreate(lockPath)) {
+      if (opts.durable) {
+        try {
+          syncCreated(lockPath);
+        } catch (err) {
+          unlinkQuiet(lockPath); // never report a claim whose lock may not survive
+          throw err;
+        }
+      }
       held.add(lockPath);
       return { ok: true };
     }
@@ -238,6 +259,17 @@ export function tryAcquireLock(lockPath: string, staleMs: number): { ok: true } 
   }
   const state = inspectLock(lockPath, staleMs);
   return { ok: false, holder: state.kind === "held" ? state.pid : undefined };
+}
+
+/** HOW-92: make a just-created lock file's bytes and its directory entry durable */
+function syncCreated(lockPath: string): void {
+  const fd = openSync(lockPath, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  syncDir(dirname(lockPath), process.env.HOWDAH_LOG_FULLSYNC !== "off");
 }
 
 /** Release a lock taken with tryAcquireLock (only if it is still ours). */

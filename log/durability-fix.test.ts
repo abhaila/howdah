@@ -272,3 +272,85 @@ describe("HOW-92: a paused runner keeps its streamed tail", () => {
     expect(readLog(p).map((e) => e.seq)).toEqual([...Array(20).keys()].map((i) => i + 1));
   }, 15_000);
 });
+
+describe("HOW-92: the runner lock is durable on create, the per-append lock is not", () => {
+  let restore: (() => void) | undefined;
+  afterEach(() => { restore?.(); restore = undefined; });
+
+  /** fsync(2) calls, each named by what the fd is (a directory or a file) */
+  function spyFsync() {
+    const saved = process.env.HOWDAH_LOG_FULLSYNC;
+    process.env.HOWDAH_LOG_FULLSYNC = "off"; // syncDir uses fsync, so one spy sees every sync
+    const seen: ("dir" | "file")[] = [];
+    const real = fs.fsyncSync;
+    const spy = spyOn(fs, "fsyncSync").mockImplementation((fd: number) => {
+      seen.push(fs.fstatSync(fd).isDirectory() ? "dir" : "file");
+      real(fd);
+    });
+    restore = () => {
+      spy.mockRestore();
+      if (saved === undefined) delete process.env.HOWDAH_LOG_FULLSYNC;
+      else process.env.HOWDAH_LOG_FULLSYNC = saved;
+    };
+    return seen;
+  }
+
+  test("a durable acquire syncs the file and its directory, once per creation", async () => {
+    const { tryAcquireLock, releaseHeld } = await import("./lockfile");
+    const p = join(dir(), "runner.pid");
+    const seen = spyFsync();
+    expect(tryAcquireLock(p, 60_000, { durable: true }).ok).toBe(true);
+    expect(seen).toEqual(["file", "dir"]);
+    seen.length = 0;
+    expect(tryAcquireLock(p, 60_000, { durable: true }).ok).toBe(false); // held: refused, no sync
+    expect(seen).toEqual([]);
+    releaseHeld(p);
+    expect(tryAcquireLock(p, 60_000, { durable: true }).ok).toBe(true);
+    expect(seen).toEqual(["file", "dir"]);
+    releaseHeld(p);
+  });
+
+  test("without the option nothing is synced, and a chunk append never syncs its .lock", async () => {
+    const { tryAcquireLock, releaseHeld } = await import("./lockfile");
+    const d = dir();
+    const log = new EventLog(join(d, "run.jsonl"));
+    log.append({ type: "run-started", graph: "g", inputs: {}, pinned_prompts: {} });
+    const seen = spyFsync();
+    const p = join(d, "other.lock");
+    expect(tryAcquireLock(p, 60_000).ok).toBe(true);
+    releaseHeld(p);
+    for (let i = 0; i < 5; i++) log.append(chunk(i));
+    expect(seen).toEqual([]);
+  });
+
+  test("claimRunner takes runner.pid durably", async () => {
+    const { claimRunner, releaseRunner } = await import("../engine/control");
+    const runDir = dir();
+    const seen = spyFsync();
+    expect(claimRunner(runDir)).toBeNull();
+    expect(seen).toEqual(["file", "dir"]);
+    releaseRunner(runDir);
+  });
+
+  test.skipIf(process.platform !== "darwin")("a durable acquire goes through the real F_FULLFSYNC", async () => {
+    const { tryAcquireLock, releaseHeld } = await import("./lockfile");
+    const saved = process.env.HOWDAH_LOG_FULLSYNC;
+    delete process.env.HOWDAH_LOG_FULLSYNC;
+    restore = () => { if (saved !== undefined) process.env.HOWDAH_LOG_FULLSYNC = saved; };
+    const p = join(dir(), "runner.pid");
+    expect(tryAcquireLock(p, 60_000, { durable: true }).ok).toBe(true);
+    expect(readFileSync(p, "utf8").length).toBeGreaterThan(0);
+    releaseHeld(p);
+  });
+
+  test("a sync that fails after the create releases the lock and throws", async () => {
+    const { tryAcquireLock } = await import("./lockfile");
+    const p = join(dir(), "runner.pid");
+    spyFsync();
+    const spy = spyOn(fs, "fsyncSync").mockImplementation(() => { throw new Error("EIO"); });
+    const prev = restore;
+    restore = () => { spy.mockRestore(); prev?.(); };
+    expect(() => tryAcquireLock(p, 60_000, { durable: true })).toThrow("EIO");
+    expect(fs.existsSync(p)).toBe(false);
+  });
+});
