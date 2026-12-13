@@ -384,6 +384,76 @@ describe("engine loop + routing", () => {
     ]);
   });
 
+  /**
+   * HOW-76: the fallback hops only on the harness's own evidence, and only to a harness that is
+   * set up. The incident: an agent wrote "rate limit … allowance exhausted" in its own reply, the
+   * attempt failed on an unterminated outputs object, allowance said ok — and the run hopped to
+   * codex, which was not logged in, and failed there too.
+   */
+  describe("HOW-76: no fallback on the agent's words, none to a harness that is not set up", () => {
+    test("a failed claude attempt whose transcript says 'rate limit … allowance exhausted' stays on claude when allowance is ok", async () => {
+      const seen: Array<{ node: string; visit: number; harness?: string }> = [];
+      const engine = new Engine(pipelineGraph(), {
+        dir: mkdtempSync(join(tmpdir(), "howdah-run-")),
+        promptsDir: promptFixtures(),
+        executors: {
+          agent: async ({ nodeId, visit, agentConfig, log }) => {
+            seen.push({ node: nodeId, visit, harness: agentConfig?.harness });
+            log.append({ type: "allowance", harness: "claude", state: "ok" });
+            log.append({
+              type: "chunk",
+              node: nodeId,
+              visit,
+              turn: 1,
+              index: 0,
+              kind: "text",
+              content: "I added handling for when we hit the rate limit: once the allowance is exhausted we fall back to the next harness.",
+            });
+            return { status: "failed", writes: {}, reason: "output contract violation: unterminated outputs object" };
+          },
+          command: async () => ok(),
+        },
+      });
+
+      const result = await engine.start({ goal: "g", summary: "" });
+
+      expect(seen.every((s) => s.harness === "claude")).toBe(true);
+      expect(result).toMatchObject({ state: "parked", node: "implement", code: "attempt-failed" });
+      const text = engine.log.read().filter((e: any) => e.type === "chunk").map((e: any) => e.content).join("");
+      expect(text).not.toContain("allowance exhausted: retrying this node with");
+    });
+
+    test("claude exhausted with codex not logged in parks naming both, and never starts codex", async () => {
+      const seen: Array<{ node: string; visit: number; harness?: string }> = [];
+      const resetsAt = new Date(Date.now() + 60 * 60_000).toISOString();
+      const engine = new Engine(pipelineGraph(), {
+        dir: mkdtempSync(join(tmpdir(), "howdah-run-")),
+        promptsDir: promptFixtures(),
+        harnesses: { ready: () => ["claude"] },
+        executors: {
+          agent: async ({ nodeId, visit, agentConfig, log }) => {
+            seen.push({ node: nodeId, visit, harness: agentConfig?.harness });
+            if (agentConfig?.harness === "claude") {
+              log.append({ type: "allowance", harness: "claude", state: "exhausted", resets_at: resetsAt });
+              return { status: "failed", writes: {}, reason: "turn error: You've hit your session limit" };
+            }
+            return { status: "failed", writes: {}, reason: "turn error: 401 Unauthorized — codex is not logged in" };
+          },
+          command: async () => ok(),
+        },
+      });
+
+      const result: any = await engine.start({ goal: "g", summary: "" });
+
+      expect(seen.map((s) => s.harness)).toEqual(["claude"]);
+      expect(result).toMatchObject({ state: "parked", node: "implement", code: "harness-unauthenticated" });
+      expect(result.reason).toContain("claude");
+      expect(result.reason).toContain("exhausted");
+      expect(result.reason).toContain("codex");
+      expect(result.reason).toContain("codex login");
+    });
+  });
+
   test("codex fallback survives resume before the next agent node", async () => {
     const dir = mkdtempSync(join(tmpdir(), "howdah-run-"));
     const seen: Array<{ node: string; visit: number; harness?: string; process: 1 | 2 }> = [];
