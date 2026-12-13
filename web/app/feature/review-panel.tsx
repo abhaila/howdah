@@ -8,8 +8,9 @@
  * lane, unassigned as a gap, finished runs with no change map ("Map this change", FCD-3), the
  * decisions pinned to each box (FC-7), and the map proof under each claim (phase 2c).
  *
- * The lens picker arrives with the Proof lens (3a); with one lens a picker would be a control
- * with one choice, so the heading just names it.
+ * HOW-117 (3a) adds the lens picker: Where (this panel, unchanged) and Proof (`proof-lens.tsx`,
+ * the feature's flows and their QA runs). `ReviewLenses` is the picker; Proof is open before the
+ * first approval too, because a flow is written and run against the running app, not the drawing.
  *
  * THE MAP PROOF (2c) is fetched from its own route when Review opens, because an extraction is
  * seconds of work the page's poll must never wait on. Each claim shows the map's own tier,
@@ -17,6 +18,7 @@
  * says once that links between repos are not proven here.
  */
 import { useEffect, useState } from "react";
+import { Tabs, tabPanelProps } from "@/components/ui/tabs";
 import { Row } from "@/components/ui/row";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Truncate } from "@/components/ui/truncate";
@@ -26,6 +28,7 @@ import type { FeatureProof, ProofClaim } from "../../feature-proof";
 import { STATUS_LABEL, StatusGlyph } from "../status";
 import { Hint, Section } from "../screens/frame";
 import { LINK_RULE, MARKER_RULE, TOUCH_RULE } from "./where";
+import { ProofLens } from "./proof-lens";
 
 const LIST = "m-0 flex list-none flex-col gap-1 p-0 text-sm";
 
@@ -76,6 +79,30 @@ export interface ReviewPanelProps {
   proof: ProofLoad | null;
   /** select a box on the canvas (FC-2: every marker is reachable from the panel) */
   onShowBox?: (box: BoxRef) => void;
+}
+
+export type ReviewLens = "where" | "proof";
+const LENSES = [{ value: "where", label: "Where" }, { value: "proof", label: "Proof" }];
+
+/** HOW-117: the lens picker over the Review panel — Where (HOW-116) and Proof (flows, QA runs) */
+export function ReviewLenses({ view, where, rev, proof, onShowBox, onChanged, emptyWhere }: Omit<ReviewPanelProps, "where" | "rev"> & {
+  where: WhereView | null;
+  rev: Revision | null;
+  onChanged: () => unknown;
+  /** what Where says before there is anything to compare */
+  emptyWhere: React.ReactNode;
+}) {
+  const [lens, setLens] = useState<ReviewLens>("where");
+  return (
+    <div className="flex flex-col gap-4" data-slot="review-lenses">
+      <Tabs label="Review lens" panel="review-lens" value={lens} onValueChange={(v) => setLens(v as ReviewLens)} items={LENSES} />
+      <div {...tabPanelProps("review-lens", lens)}>
+        {lens === "proof" ? <ProofLens view={view} onChanged={onChanged} />
+          : where && rev ? <ReviewPanel view={view} where={where} rev={rev} proof={proof} onShowBox={onShowBox} />
+          : emptyWhere}
+      </div>
+    </div>
+  );
 }
 
 export function ReviewPanel({ view, where, rev, proof, onShowBox }: ReviewPanelProps) {

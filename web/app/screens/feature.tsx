@@ -140,7 +140,7 @@ import { buildOverlay, runHref } from "../feature/overlay";
 import { PlanPanel } from "../feature/plan-panel";
 import { PlanStatus, planRunOf } from "../feature/plan-status";
 import { PresentLine, presentSteps, stepMarks } from "../feature/present";
-import { ReviewPanel, useProof } from "../feature/review-panel";
+import { ReviewLenses, useProof } from "../feature/review-panel";
 import { UntaggedBand } from "../feature/untagged-band";
 import { whereOverlay } from "../feature/where";
 import { COPILOT_POLL_MS, postFeature, uploadPreview, useFeature } from "../feature/use-feature";
@@ -778,8 +778,8 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const panel = tab === "plan"
     ? <PlanPanel view={view} scene={planLoad.kind === "ready" ? liveScene : null} selection={selection} api={api} flush={flush} onChanged={reload} bindRequest={bindRequest} readOnly={closed} notice={<>{planStatus}{planNotice}</>} />
     : tab === "build" ? <BuildPanel view={view} notice={planStatus} />
-    : where && rev ? <ReviewPanel view={view} where={where} rev={rev} proof={proof} onShowBox={(b) => reviewApi?.scrollTo(b.element_id)} />
-    : <Hint>Nothing to review yet: approve the drawing, and once its runs finish, Review shows where the work sits on it.</Hint>;
+    : <ReviewLenses view={view} where={where ?? null} rev={rev ?? null} proof={proof} onShowBox={(b) => reviewApi?.scrollTo(b.element_id)} onChanged={reload}
+        emptyWhere={<Hint>Nothing to review yet: approve the drawing, and once its runs finish, Review shows where the work sits on it.</Hint>} />;
   const panelName = tab === "plan" ? "Plan" : tab === "build" ? "Build" : "Review";
 
   // HOW-124: the co-pilot beside the Plan panel; the scene is null until the drawing has loaded

@@ -57,8 +57,11 @@ export type FeatureEvent =
   | { type: "decision-pinned"; id: string; text: string; tradeoff: string; boxes: string[] }
   | { type: "decision-edited"; id: string; text?: string; tradeoff?: string; boxes?: string[] }
   | { type: "decision-removed"; id: string }
-  /** FC-8's flows: typed and folded so the union matches FC-1; no authoring UI until phase 3 */
-  | { type: "flow-saved"; id: string; name: string; links: string[]; steps: string[] }
+  /**
+   * FC-8's flows. HOW-117 gives them their authoring (the Review tab's Proof lens, web/feature.ts
+   * saveFlow) and an optional `path`, where the flow's QA case starts; a save is the whole flow
+   */
+  | { type: "flow-saved"; id: string; name: string; links: string[]; steps: string[]; path?: string }
   | { type: "flow-removed"; id: string }
   | { type: "feature-approved"; revision: number; scene_hash: string; boxes: BoxRef[]; links: LinkRef[] }
   | { type: "plan-launch-claimed"; revision: number; run_id: string }

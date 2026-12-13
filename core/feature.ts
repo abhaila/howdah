@@ -85,6 +85,8 @@ export interface Flow {
   name: string;
   links: string[];
   steps: string[];
+  /** HOW-117: the URL path the flow starts from (its QA case's `path`); absent = "/" */
+  path?: string;
 }
 
 export interface Revision {
@@ -184,7 +186,7 @@ export function foldFeature(events: readonly (FeatureEvent & Partial<Pick<Logged
         s.decisions = s.decisions.filter((d) => d.id !== e.id);
         break;
       case "flow-saved": {
-        const flow = { id: e.id, name: e.name, links: [...e.links], steps: [...e.steps] };
+        const flow: Flow = { id: e.id, name: e.name, links: [...e.links], steps: [...e.steps], ...(e.path ? { path: e.path } : {}) };
         const at = s.flows.findIndex((f) => f.id === e.id);
         if (at >= 0) s.flows[at] = flow; else s.flows.push(flow);
         break;
