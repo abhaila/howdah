@@ -93,3 +93,80 @@ describe("improve-codebase verifies and keeps a contract (HOW-84)", () => {
     expect(repairReview).toContain("delivery.verify: 12 pass");
   });
 });
+
+/**
+ * HOW-108: a runaway repair loop inside one cycle used to have no limit — improve-codebase had no
+ * `maxVisits`, because the engine counted visits over the whole run. Budgets now restart each
+ * time a cycle starts (discover), so implement-ticket's caps (revise_repairs 3) hold per cycle.
+ * One full cycle with one revise_repairs, then a second cycle whose repair review always rejects:
+ * the run must park max-visits on revise_repairs at its 4th visit IN THAT CYCLE — overall visit 5,
+ * not visit 4 (which a whole-run count would give) and not never (which no cap gives).
+ */
+describe("improve-codebase caps a repair loop per cycle (HOW-108)", () => {
+  test("a repair loop inside one cycle parks at the cap, counted from the cycle's start", async () => {
+    let discoveries = 0;
+    let cycle = 0;
+    const engine = new Engine(improveCodebase, {
+      dir: mkdtempSync(join(tmpdir(), "howdah-ic-108-")),
+      promptsDir: PROMPTS,
+      maxSteps: 200,
+      executors: {
+        worktree: async ({ nodeId }) =>
+          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "" }),
+        command: async ({ nodeId }) => {
+          if (nodeId === "delivery.auto_merge") return ok();
+          if (nodeId === "delivery.repair_check") return ok({ "repair.changed": true });
+          if (nodeId === "verify.run" || nodeId === "delivery.verify") return ok({ "verify.result": VERIFY_PASS });
+          if (nodeId === "implementation.evidence") return ok({ "evidence.items": { outcome: "not-checked", items: [], reason: "stub" } });
+          // probe_pr: CI keeps failing until the cycle's repair passes review, then it merges
+          return ok({ "pr.state": cycle === 1 && repairPassed ? "MERGED" : "CI_FAILED" });
+        },
+        wait: async () => ok(),
+        agent: async ({ nodeId }) => {
+          switch (nodeId) {
+            case "discover":
+              cycle = ++discoveries;
+              repairPassed = false;
+              reviews = 0;
+              return ok({ discovery: "candidate", work: `improvement ${cycle}` });
+            case "implementation.plan":
+              return ok({ implementation_plan: "plan" });
+            case "implementation.criteria":
+              return ok({ acceptance: [ROW] });
+            case "implementation.implement":
+              return ok({ implementation_summary: "summary" });
+            case "implementation.local_review":
+              return ok({ review_verdict: "pass", review_findings: [], acceptance: [ROW] });
+            case "delivery.publish":
+              return ok({ publication_summary: "pr opened" });
+            case "delivery.fix_ci":
+              return ok({ repair_summary: "fixed the lint" });
+            case "delivery.review_repairs": {
+              // cycle 1: reject once, then pass; cycle 2: reject forever (the runaway loop)
+              reviews++;
+              const pass = cycle === 1 && reviews > 1;
+              if (pass) repairPassed = true;
+              return ok({ review_verdict: pass ? "pass" : "reject", review_findings: [] });
+            }
+            case "delivery.revise_repairs":
+              return ok({ repair_summary: "revised" });
+            default:
+              throw new Error(`unexpected node ${nodeId}`);
+          }
+        },
+      },
+    });
+    let repairPassed = false;
+    let reviews = 0;
+    const result = await engine.start({ goal: "keep the codebase tidy" });
+
+    const started = engine.log.read().flatMap((e) => (e.type === "node-started" ? [`${e.node}@${e.visit}`] : []));
+    // the first cycle completed and the second began, with one revise_repairs in cycle 1
+    expect(started).toContain("discover@2");
+    expect(started.indexOf("delivery.revise_repairs@1")).toBeLessThan(started.indexOf("discover@2"));
+    // three revisions in cycle 2 ran; the fourth in that cycle (overall visit 5) is refused
+    expect(started).toContain("delivery.revise_repairs@4");
+    expect(started).not.toContain("delivery.revise_repairs@5");
+    expect(result).toMatchObject({ state: "parked", code: "max-visits", node: "delivery.revise_repairs" });
+  });
+});
