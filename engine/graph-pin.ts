@@ -1,0 +1,219 @@
+/**
+ * HOW-90: a run pins its GRAPH at start, the way OV-2 pins its prompts.
+ *
+ * `run-started` used to record only the graph's NAME, and resume loaded whatever graph had
+ * that name today and pushed the logged writes through ITS declarations. Rename a step or a
+ * context key and every parked run of that graph threw ("unknown node", a ContextError) on
+ * resume; a smaller edit silently changed routing or scopes under a run the validator had
+ * proved against a different graph.
+ *
+ * Now:
+ *   - start records `run-started.graph_hash` — `proposalHash` over `graphShape()`, which is
+ *     `graphs/spec-shape.ts` `shapeOf()` (everything about a compiled graph the engine can
+ *     observe) minus the top-level description — and writes the shape to `graph-shape.json`
+ *     and, for a graph built from a `GraphSpec`, the spec to `graph.json`, so the exact graph
+ *     can be rebuilt with `buildGraph` and a mismatch can be explained step by step;
+ *   - resume compares the expected hash with the graph it is about to run and, on a mismatch,
+ *     parks `graph-changed` with a readable diff BEFORE any logged write is replayed, so it
+ *     never throws;
+ *   - the operator chooses, on the record (`graph-chosen`, the Temporal-versioning
+ *     equivalent): continue on the PINNED graph (rebuilt from `graph.json`), or MIGRATE to the
+ *     current one — refused while a dry run of the replay says the log does not fit it.
+ *
+ * A log with no `graph_hash` (written before HOW-90) is never checked: it resumes as before.
+ * Node-specific (fs) on purpose — the engine and the CLI are its only callers.
+ */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Graph } from "../core/graph";
+import type { Scope } from "../core/context";
+import { buildGraph, type GraphSpec } from "../core/graph-spec";
+import { canonicalJson, proposalHash } from "../core/proposal";
+import { ContextStore } from "../core/context";
+import { shapeOf } from "../graphs/spec-shape";
+import type { LoggedEvent } from "../log/events";
+import { replayState } from "./replay";
+import { EventLog } from "../log/write";
+
+/** the pseudo-writer of a run's inputs in the ContextStore */
+export const INPUTS_NODE = "__inputs__";
+
+export const GRAPH_SHAPE_FILE = "graph-shape.json";
+export const GRAPH_SPEC_FILE = "graph.json";
+
+export type GraphShape = ReturnType<typeof shapeOf>;
+
+/** what the hash covers: the engine-observable shape. The description is prose, not behaviour. */
+export function graphShape(g: Graph<any>): Omit<GraphShape, "description"> {
+  const { description: _description, ...rest } = shapeOf(g);
+  return rest;
+}
+
+export function graphHash(g: Graph<any>): string {
+  return proposalHash(graphShape(g));
+}
+
+/** write the shape (always) and the spec (when the graph has one) into the run dir */
+export function pinGraph(runDir: string, g: Graph<any>): void {
+  writeFileSync(join(runDir, GRAPH_SHAPE_FILE), JSON.stringify(graphShape(g), null, 2) + "\n");
+  if (g.def.spec) writeFileSync(join(runDir, GRAPH_SPEC_FILE), JSON.stringify(g.def.spec, null, 2) + "\n");
+}
+
+/** the hash the run was started on, or null for a pre-HOW-90 log */
+export function startedGraphHash(events: readonly LoggedEvent[]): string | null {
+  const started = events.find((e) => e.type === "run-started");
+  return started?.type === "run-started" ? (started.graph_hash ?? null) : null;
+}
+
+export function latestGraphChoice(events: readonly LoggedEvent[]): Extract<LoggedEvent, { type: "graph-chosen" }> | null {
+  const c = events.findLast((e) => e.type === "graph-chosen");
+  return c?.type === "graph-chosen" ? c : null;
+}
+
+/** the hash resume must find: the operator's latest choice, else the start's; null = never checked */
+export function expectedGraphHash(events: readonly LoggedEvent[]): string | null {
+  return latestGraphChoice(events)?.hash ?? startedGraphHash(events);
+}
+
+/** the pinned graph, rebuilt from `graph.json` — only if it still hashes to what the run started on */
+export function pinnedGraph(runDir: string, events: readonly LoggedEvent[]): Graph<any> | null {
+  const path = join(runDir, GRAPH_SPEC_FILE);
+  const want = startedGraphHash(events);
+  if (want === null || !existsSync(path)) return null;
+  try {
+    const g = buildGraph(JSON.parse(readFileSync(path, "utf8")) as GraphSpec);
+    if (graphHash(g) !== want) return null;
+    g.validateOrThrow();
+    return g;
+  } catch {
+    return null;
+  }
+}
+
+/** the graph a resume runs on: the pinned one when the operator chose it, else the current one */
+export function resumeGraph(runDir: string, events: readonly LoggedEvent[], current: Graph<any>): Graph<any> {
+  if (latestGraphChoice(events)?.use !== "pinned") return current;
+  return pinnedGraph(runDir, events) ?? current;
+}
+
+/** the ContextStore declarations a graph implies, with its inputs written by INPUTS_NODE */
+export function contextDeclarations(g: Graph<any>): Record<string, { scope: Scope; writer: string[] }> {
+  const declared = g.declarations() as Record<string, { scope: Scope; writer: string[] }>;
+  for (const k of g.def.inputs) {
+    const existing = declared[k];
+    if (existing) existing.writer.push(INPUTS_NODE);
+    else declared[k] = { scope: "sticky", writer: [INPUTS_NODE] };
+  }
+  return declared;
+}
+
+/**
+ * Would resuming this log on `g` work? A dry run of exactly what resume does before it moves:
+ * the position exists, every input is supplied, and every logged write re-applies through the
+ * graph's declarations. Each problem is a sentence; empty = safe to migrate.
+ */
+export function migrationProblems(g: Graph<any>, events: readonly LoggedEvent[]): string[] {
+  const replayed = replayState([...events]);
+  if (!replayed.started) return ["the run has no run-started event"];
+  const problems: string[] = [];
+  const nodes = g.def.nodes;
+  const position = replayed.position?.node;
+  if (position !== undefined && !nodes[position]) problems.push(`the run stands at step "${position}", which ${g.def.name} no longer has`);
+  const inputs = replayed.started.inputs;
+  for (const k of g.def.inputs) if (!(k in inputs)) problems.push(`${g.def.name} needs input "${k}", which this run was never given`);
+  for (const f of replayed.finishes)
+    if (!nodes[f.node]) {
+      problems.push(`the run finished step "${f.node}", which ${g.def.name} no longer has`);
+    }
+  if (problems.length) return problems;
+  try {
+    const ctx = new ContextStore<any>(contextDeclarations(g));
+    ctx.beginAttempt(INPUTS_NODE, 0);
+    for (const k of g.def.inputs) ctx.set(k, inputs[k]);
+    ctx.endAttempt("succeeded");
+    for (const f of replayed.finishes) {
+      ctx.beginAttempt(f.node, f.visit);
+      for (const [k, v] of Object.entries(f.writes)) ctx.set(k, v);
+      ctx.endAttempt(f.status);
+    }
+  } catch (err) {
+    problems.push(`the run's logged writes do not fit ${g.def.name}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return problems;
+}
+
+/** the shape the run was started on, if it was written */
+export function readPinnedShape(runDir: string): GraphShape | null {
+  const path = join(runDir, GRAPH_SHAPE_FILE);
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as GraphShape;
+  } catch {
+    return null;
+  }
+}
+
+type EdgeRow = GraphShape["edges"][number];
+const edgeKey = (e: EdgeRow) => `${e.from} → ${e.to}${e.label ? ` [${e.label}]` : ""}`;
+const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
+
+/** what changed between the pinned shape and the current one, one line per difference */
+export function describeShapeChange(pinned: Omit<GraphShape, "description"> | null, current: Omit<GraphShape, "description">): string[] {
+  if (!pinned) return ["the run's pinned graph shape was not found, so the change cannot be itemised"];
+  const out: string[] = [];
+  if (pinned.entry !== current.entry) out.push(`entry step: ${pinned.entry} → ${current.entry}`);
+  const [inA, inB] = [new Set(pinned.inputs), new Set(current.inputs)];
+  for (const k of inB) if (!inA.has(k)) out.push(`input added: ${k}`);
+  for (const k of inA) if (!inB.has(k)) out.push(`input removed: ${k}`);
+  if (!same(pinned.defaults, current.defaults)) out.push("graph defaults changed");
+  const [nA, nB] = [pinned.nodes as Record<string, Record<string, unknown>>, current.nodes as Record<string, Record<string, unknown>>];
+  for (const id of Object.keys(nB)) if (!(id in nA)) out.push(`step added: ${id}`);
+  for (const id of Object.keys(nA)) if (!(id in nB)) out.push(`step removed: ${id}`);
+  for (const id of Object.keys(nA)) {
+    const [a, b] = [nA[id], nB[id]];
+    if (!a || !b || same(a, b)) continue;
+    const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((f) => !same(a[f], b[f])).sort();
+    out.push(`step changed: ${id} (${fields.join(", ")})`);
+  }
+  const eA = new Map(pinned.edges.map((e) => [edgeKey(e), e]));
+  const eB = new Map(current.edges.map((e) => [edgeKey(e), e]));
+  for (const [k] of eB) if (!eA.has(k)) out.push(`route added: ${k}`);
+  for (const [k] of eA) if (!eB.has(k)) out.push(`route removed: ${k}`);
+  for (const [k, a] of eA) {
+    const b = eB.get(k);
+    if (b && !same(a, b)) out.push(`route changed: ${k} (${a.reads && !same(a.reads, b.reads) ? "reads" : "rank"})`);
+  }
+  if (!out.length && pinned.name !== current.name) out.push(`name: ${pinned.name} → ${current.name}`);
+  return out.length ? out : ["the graph changed in a way this summary does not itemise"];
+}
+
+export type GraphChoice = "pinned" | "current";
+
+/**
+ * Record the operator's answer to a `graph-changed` park (`resume <run> --graph pinned|current`).
+ * Refused, naming why, when the pinned graph cannot be rebuilt or the log does not fit the
+ * current graph. A repeat of the choice already in force appends nothing.
+ */
+export function chooseGraph(runDir: string, use: GraphChoice, current: Graph<any>): { ok: true; appended: boolean } | { ok: false; message: string } {
+  const log = new EventLog(join(runDir, "run.jsonl"));
+  const events = log.read();
+  const started = startedGraphHash(events);
+  if (started === null) return { ok: false, message: "this run started before graphs were pinned (no graph hash on record) — it always resumes on the current graph" };
+  let hash: string;
+  if (use === "pinned") {
+    if (!pinnedGraph(runDir, events))
+      return { ok: false, message: `the graph this run started on cannot be rebuilt (no ${GRAPH_SPEC_FILE} in the run dir, or it no longer matches) — migrate with --graph current, jump, or abort` };
+    hash = started;
+  } else {
+    const problems = migrationProblems(current, events);
+    if (problems.length)
+      return { ok: false, message: `cannot migrate to the current "${current.def.name}":\n${problems.map((p) => `  - ${p}`).join("\n")}` };
+    hash = graphHash(current);
+  }
+  const appended = log.appendIf((now) => {
+    const latest = latestGraphChoice(now);
+    if (latest ? latest.use === use && latest.hash === hash : use === "current" && started === hash) return null;
+    return { type: "graph-chosen", use, hash, from_hash: expectedGraphHash(now) ?? started };
+  });
+  return { ok: true, appended: appended !== null };
+}

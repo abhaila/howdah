@@ -48,6 +48,7 @@ import { ContextStore } from "../core/context";
 import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
 import { EventLog, readLog } from "../log/write";
 import { rendersReply, replayState, type ReplayedState } from "./replay";
+import { expectedGraphHash, graphHash, pinnedGraph, resumeGraph } from "./graph-pin";
 import { AttentionCenter, type Notifier } from "./attention";
 import { inspectLock, pidAlive as lockPidAlive, processCommand, processStart, releaseHeld, tryAcquireLock, unlinkQuiet, type Holder } from "../log/lockfile";
 import { asksOfRound, clockTime, currentProposal, decisionKind, findDecision, nextSeq, roundComments } from "./slice-decision";
@@ -239,7 +240,9 @@ export function jumpMissingReads(graph: Graph<any>, replayed: ReplayedState, nod
  * The whole jump precheck, shared by `howdah jump` and the viewer's jump route: the viewer
  * spawns the jump detached (f8c8d96 — `jump` resumes the run, so waiting on it would hold the
  * request for the whole run), so it must refuse in-process first, or every refusal below
- * would vanish silently. The CLI re-checks when the spawned jump runs.
+ * would vanish silently. The CLI re-checks when the spawned jump runs. HOW-90: a jump never
+ * answers a graph-changed question (it is refused until a `--graph` choice is on record), and
+ * its target is validated against the graph the resume will run.
  */
 export function jumpRefusal(
   runDir: string,
@@ -251,11 +254,30 @@ export function jumpRefusal(
   const path = join(runDir, "run.jsonl");
   if (!existsSync(path)) return { ok: false, message: `unknown run: ${basename(runDir)}` };
   if (runnerAlive(runDir)) return { ok: false, message: "runner is live — pause or abort first, then jump" };
-  const replayed = replayState(readLog(path));
+  const events = readLog(path);
+  const replayed = replayState(events);
   if (!replayed.started) return { ok: false, message: "empty run" };
   if (replayed.finished) return { ok: false, message: `run already finished (${replayed.finished.outcome})` };
-  const graph = graphs[replayed.started.graph];
-  if (!graph) return { ok: false, message: `unknown graph ${replayed.started.graph}` };
+  const current = graphs[replayed.started.graph];
+  if (!current) return { ok: false, message: `unknown graph ${replayed.started.graph}` };
+  // HOW-90: a jump resumes, and resume parks graph-changed before it applies the jump — so while
+  // the graph differs from the run's pin and no --graph choice answers it, a jump would be an
+  // operator-jump appended for nothing. Refuse it, whatever the run is parked on. Past this
+  // point the target is checked against the graph the resume will RUN (the pinned one after
+  // `--graph pinned`), not merely the registry's.
+  const graph = resumeGraph(runDir, events, current);
+  const expected = expectedGraphHash(events);
+  if (expected !== null && expected !== graphHash(graph)) {
+    const run = basename(runDir);
+    const choices = [
+      ...(pinnedGraph(runDir, events) ? [`\`resume ${run} --graph pinned\``] : []),
+      `\`resume ${run} --graph current\``,
+    ];
+    return {
+      ok: false,
+      message: `the graph "${current.def.name}" changed since this run started — choose first: ${choices.join(" or ")}, then jump`,
+    };
+  }
   const def = graph.def.nodes[node];
   if (!def) return { ok: false, message: `unknown node "${node}" — have: ${Object.keys(graph.def.nodes).join(", ")}` };
   if (def.kind === "terminal") return { ok: false, message: "cannot jump to a terminal node" };
@@ -436,6 +458,13 @@ export const REPLY_RULES: Readonly<Record<ParkCode, Rule>> = {
       `the PR still asks for the repair that just changed nothing, and nothing new has arrived on it; ` +
       `reply on the PR, re-request review or dismiss the stale review (or re-run the check), then Retry this step ` +
       `(\`resume ${run}\`); or \`jump ${run} <repair-step> "<what to change>"\` to make a change; or \`abort ${run}\``,
+  }),
+  // HOW-90: words cannot pick a graph — the operator chooses one explicitly, on the record
+  "graph-changed": ({ run }) => ({
+    accept: false,
+    message:
+      `the graph changed since this run started; \`resume ${run} --graph pinned\` to continue on the graph it started on, ` +
+      `or \`resume ${run} --graph current\` to migrate to the current one; or \`abort ${run}\``,
   }),
   // HOW-51: a reply cannot meet a criterion; a waiver (a decision) or a re-review can
   "acceptance-unmet": ({ run, gatedOnAcceptance }) => (gatedOnAcceptance === false ? {

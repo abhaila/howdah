@@ -51,6 +51,7 @@ const BY_CODE: Record<ParkCode, (node: string) => ParkSummary> = {
   "acceptance-unmet": () => ({ label: "Publish?", title: "Some acceptance criteria are not proven.", hint: "Retry the step to publish with them disclosed, or go back and prove them." }),
   "no-progress": (n) => ({ label: "No progress", title: `${n} changed nothing since its last visit.`, hint: "Reply with what to change, steer it, or jump onward." }),
   "repair-stalled": () => ({ label: "Repair stalled", title: "The pull request still needs the same repair and nothing new has arrived.", hint: "Act on the pull request, then retry the probe." }),
+  "graph-changed": () => ({ label: "Graph changed", title: "The graph changed since this run started.", hint: "Continue on the pinned graph or migrate to the current one." }),
 };
 
 const isCode = (c: unknown): c is ParkCode => typeof c === "string" && Object.prototype.hasOwnProperty.call(BY_CODE, c);

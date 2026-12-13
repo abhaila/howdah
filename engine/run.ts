@@ -70,7 +70,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentConfigOf, hasTools, nodeReads, resolveAgentConfigLayers, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
 import { basename } from "node:path";
-import { ContextStore, type Scope } from "../core/context";
+import { ContextStore } from "../core/context";
+import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
 import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness } from "../core/harnesses";
 import { EventLog } from "../log/write";
@@ -351,7 +352,6 @@ function enteredByJump(events: readonly LoggedEvent[], node: string): boolean {
   return false;
 }
 
-const INPUTS_NODE = "__inputs__";
 
 /**
  * Failures that are never evidence of a spent allowance, whatever the transcript says, so
@@ -491,6 +491,8 @@ export class Engine {
     this.inputs = inputs;
     const { pinned, includes } = this.pinPrompts();
     this.pinnedIncludes = includes;
+    // HOW-90: the graph is pinned beside the prompts, and its hash goes on the record
+    pinGraph(this.opts.dir, this.graph);
     this.log.append({
       type: "run-started",
       graph: this.graph.def.name,
@@ -499,6 +501,7 @@ export class Engine {
       inputs,
       pinned_prompts: pinned,
       ...(Object.keys(includes).length ? { pinned_includes: includes } : {}),
+      graph_hash: graphHash(this.graph),
       cwd: this.opts.cwd,
       folder_kind: this.opts.folderKind,
       overrides: this.opts.overrides,
@@ -512,6 +515,12 @@ export class Engine {
     const replayed = replayState(this.log.read());
     if (!replayed.started) throw new EngineError("resume() before start(): empty log");
     if (replayed.finished) return { state: "finished", outcome: replayed.finished.outcome };
+
+    // HOW-90: a graph that is not the one this run started on (or last chose) parks here, before
+    // a single logged write is pushed through its declarations — a renamed step or key would
+    // otherwise throw. A pre-HOW-90 log has no hash and is never checked.
+    const changed = this.graphChanged(replayed);
+    if (changed) return changed;
 
     this.inputs = replayed.started.inputs;
     this.pinnedIncludes = { ...(replayed.started.pinned_includes ?? {}) };
@@ -572,6 +581,33 @@ export class Engine {
     // pure function of the replayed context, so re-running the step would only repeat its work
     else if (position.finishedVisit !== undefined) return this.continueAfterFinish(position.node, position.finishedVisit);
     return this.loop(position.node);
+  }
+
+  /** HOW-90: the graph-changed park, or null when the graph is the one the run expects */
+  private graphChanged(replayed: ReturnType<typeof replayState>): RunState | null {
+    const events = this.log.read();
+    const expected = expectedGraphHash(events);
+    const actual = graphHash(this.graph);
+    if (expected === null || expected === actual) return null;
+    const run = basename(this.opts.dir);
+    const pinnedShape = readPinnedShape(this.opts.dir);
+    // the itemised diff is against the START's shape; after a migration it is only a hash change
+    const diff = expected === startedGraphHash(events)
+      ? describeShapeChange(pinnedShape, graphShape(this.graph))
+      : [`graph ${expected.slice(0, 12)} → ${actual.slice(0, 12)} since the last --graph choice`];
+    // no jump here: a jump resumes on the same unanswered graph and would park this again, so
+    // jumpRefusal refuses one until a --graph choice is on record
+    const remedies = [
+      ...(pinnedGraph(this.opts.dir, events) ? [`\`resume ${run} --graph pinned\` to continue on the graph this run started on`] : []),
+      `\`resume ${run} --graph current\` to migrate to the graph as it is now (refused if the run's state does not fit it)`,
+      `\`abort ${run}\``,
+    ];
+    const reason =
+      `graph "${this.graph.def.name}" changed since this run started:\n` +
+      diff.map((d) => `  - ${d}`).join("\n") +
+      `\nTo go on: ${remedies.join("; or ")}.`;
+    const node = replayed.position?.node ?? this.graph.def.entry;
+    return this.park(node, replayed.visits[node] ?? 0, "graph-changed", reason);
   }
 
   /**
@@ -1664,13 +1700,7 @@ export class Engine {
   // ---- plumbing ----------------------------------------------------------------
 
   private freshContext(): void {
-    const declared = this.graph.declarations() as Record<string, { scope: Scope; writer: string[] }>;
-    for (const k of this.graph.def.inputs) {
-      const existing = declared[k];
-      if (existing) existing.writer.push(INPUTS_NODE);
-      else declared[k] = { scope: "sticky", writer: [INPUTS_NODE] };
-    }
-    this.ctx = new ContextStore(declared);
+    this.ctx = new ContextStore(contextDeclarations(this.graph));
   }
 
   private seedInputs(inputs: Record<string, unknown>): void {

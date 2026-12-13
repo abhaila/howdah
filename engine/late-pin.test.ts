@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineGraph } from "../core/graph";
 import { Engine, type AttemptResult } from "./run";
+import { chooseGraph } from "./graph-pin";
 import { reconstructRender } from "../prompts/library";
 import { deriveDetail } from "../web/derive";
 
@@ -66,6 +67,9 @@ test("a jump into a step the graph gained after the run started pins its prompt 
   second.log.append({ type: "node-started", node: "implement", visit: 2, attempt_id: "implement#2" });
   second.log.append({ type: "node-finished", node: "implement", visit: 2, status: "succeeded", writes: { summary: "built it" } });
   second.log.append({ type: "operator-jump", to: "report", reset_budgets: true });
+  // HOW-90: resuming on a graph that changed parks graph-changed until the operator migrates
+  expect(await second.resume()).toMatchObject({ state: "parked", code: "graph-changed" });
+  expect(chooseGraph(dir, "current", after())).toEqual({ ok: true, appended: true });
   expect(await second.resume()).toEqual({ state: "finished", outcome: "success" });
 
   expect(rendered[0]).toStartWith("report: Map the change for g: built it");
