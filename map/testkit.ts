@@ -6,9 +6,9 @@
  * snapshot exactly as a run would. `git()` commits further changes for move/share tests.
  */
 
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { assemble } from "./assemble";
 import { extract } from "./extract";
 import { MAX_FILE_BYTES } from "./select";
@@ -44,6 +44,31 @@ export function fixtureRepo(): FixtureRepo {
   writeFileSync(join(dir, "web", "src", "huge-data.ts"), big);
   git(dir, "init", "-q");
   const commit = commitAll(dir, "fixture");
+  return { dir, commit, storeDir: join(root, "store") };
+}
+
+export const TS_WORKSPACE_DIR = join(import.meta.dir, "fixtures", "ts-workspace");
+
+/**
+ * HOW-103: map/fixtures/ts-workspace as a real git snapshot — a two-workspace TS repo with a
+ * tsconfig `paths` alias, workspace packages (one with subpath `exports`) and a non-member
+ * package. `node_modules/<name>` symlinks are made for each workspace member, which is what
+ * `bun install` would do and what lets the compiler tier (map/compiler.ts) resolve them; they are
+ * gitignored, so the map never sees them.
+ */
+export function tsWorkspaceRepo(): FixtureRepo {
+  const root = mkdtempSync(join(tmpdir(), "howdah-map-tsws-"));
+  const dir = join(root, "repo");
+  cpSync(TS_WORKSPACE_DIR, dir, { recursive: true });
+  writeFileSync(join(dir, ".gitignore"), "node_modules\n");
+  for (const member of ["apps/web", "packages/ui", "packages/shared"]) {
+    const name = (JSON.parse(readFileSync(join(dir, member, "package.json"), "utf8")) as { name: string }).name;
+    const link = join(dir, "node_modules", name);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(relative(dirname(link), join(dir, member)), link);
+  }
+  git(dir, "init", "-q");
+  const commit = commitAll(dir, "ts-workspace");
   return { dir, commit, storeDir: join(root, "store") };
 }
 

@@ -31,3 +31,13 @@ jobs:
       # many tests build throwaway git repos and commit in them
       - run: git config --global user.name ci && git config --global user.email ci@localhost && git config --global init.defaultBranch main
       - run: bun test
+      # HOW-103: precision/recall of the system map's syntactic tier per edge kind, against the
+      # TypeScript compiler (map/score.ts → job summary). The fixture fails the job if the compiler
+      # tier cannot run; howdah's own numbers are the measurement, so they report and never block.
+      # map/fixtures/ is excluded there: it is scored on its own, and a plain checkout has no
+      # node_modules links for the fixture's workspace packages.
+      - name: Map precision/recall (HOW-103) — fixture
+        run: bun map/score.ts --fixture ts-workspace
+      - name: Map precision/recall (HOW-103) — howdah
+        continue-on-error: true
+        run: bun map/score.ts . --exclude map/fixtures/

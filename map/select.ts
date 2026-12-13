@@ -71,8 +71,12 @@ export interface Selection {
   skipped: SkippedFile[];
 }
 
+/** HOW-103: `tsconfig.base.json` and friends — the usual `extends` targets that carry `paths`. */
+const TSCONFIG_VARIANT = /^tsconfig\.[^/]+\.json$/;
+
 function isManifest(path: string): boolean {
-  return (BUILD_MANIFESTS as readonly string[]).includes(basename(path));
+  const b = basename(path);
+  return (BUILD_MANIFESTS as readonly string[]).includes(b) || TSCONFIG_VARIANT.test(b);
 }
 
 function isLockfile(path: string): boolean {

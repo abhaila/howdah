@@ -539,6 +539,11 @@ Break one of these and the design stops working, so check them before changing t
   reason. Drift (`map/drift.ts`) says `verified` only with proof and `missing` only after a
   fully covered search with no near match; snapshots from different extractor versions or
   uncommitted changes are never judged. Cross-project resolution is left to SCIP (slice 2).
+  HOW-103: a TS import resolves beyond relative paths — through tsconfig `paths` and workspace
+  packages (`map/ts-resolve.ts`) — only when the captured tsconfig*.json / package.json prove the
+  target; and the TypeScript compiler (`map/compiler.ts`, tsgo's `typescript/unstable/async`,
+  hence typescript's exact pin) is the oracle `map/score.ts` scores the syntactic tier against, per
+  edge kind, in CI. It scores the map; it writes nothing into one.
 - **Every per-harness fact lives in `core/harnesses.ts`.** Binary, login verb, auth probe,
   model family, skill hint, forced permission mode, effort levels (HOW-33: an effort a harness
   cannot take is reported inert, never dropped), tool flags (HOW-41: a restriction the harness
@@ -834,7 +839,7 @@ Break one of these and the design stops working, so check them before changing t
 |---|---|
 | `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold; HOW-124: `pictureGaps`, the co-pilot's Picture checks — structural gaps in a drawing found by code, drawn by `web/app/feature/copilot-panel.tsx`), generated `prompt-ids.ts` |
 | `graphs/` | the runnable graphs + `index.ts` registry, `local.ts` (the operator's own, from `$HOWDAH_HOME`), `registry.ts` (merged catalog), `typecheck.ts` (tsc gate), `builder.ts` (HOW-22: renders a GraphSpec into a module and saves it transactionally over the graph AND its prompts); `implement-ticket`, `implement-slice` (design on the map → approve → build → drift), `plan-feature` (HOW-23: decompose → approve → ticket each → launch a run each) with its pure `slice-plan.ts` contract, `implement-stacked` (HOW-57: `stackedFrom(implement-ticket)` for a slice with dependencies), `improve-codebase`, `review-teammate-pr`, `write-doc`, `research`, `quick-task`; `delivery.ts` shared publish/repair half |
-| `map/` | the code-derived system map (syntactic tier): tree-sitter extraction (`extract.ts`, `facts.ts`, `adapters.ts` + `queries/`), content-addressed store, `assemble.ts` (identity keys, MountResolver), `ghosts.ts` (GhostSet validator), `drift.ts`, `neighbourhood.ts` |
+| `map/` | the code-derived system map (syntactic tier): tree-sitter extraction (`extract.ts`, `facts.ts`, `adapters.ts` + `queries/`), content-addressed store, `assemble.ts` (identity keys, MountResolver), `ts-resolve.ts` (HOW-103: TS specifiers through tsconfig `paths` and workspace packages, proven or nothing), `ghosts.ts` (GhostSet validator), `drift.ts`, `neighbourhood.ts`, `compiler.ts` (the TS compiler tier — the scoring oracle only) and `score.ts` (precision/recall per edge kind, printed in CI) |
 | `prompts/` | one `.md` per prompt (front-matter `id`/`version`), codegen, `store.ts` (load/list/accept with stale-base + undeclared-read guards), `proposals.ts` (lifecycle + review view), `library.ts` (read model: consumers, feedback, outcome join, render reconstruction) |
 | `log/` | event union (`events.ts`), the Feature log's own disjoint union (`feature-events.ts`, HOW-114), durable JSONL writer (`EventLog<E>`, default `RunEvent`), view-time `coalesce.ts` |
 | `adapter/` | pure harness → `AgentEvent` mappers (`claude.ts`, `codex.ts`, `cursor.ts`, `opencode.ts`), chunk-safe `parse.ts`, `capabilities.ts` matrix |

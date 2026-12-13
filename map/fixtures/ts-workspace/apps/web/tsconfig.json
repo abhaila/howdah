@@ -1,0 +1,5 @@
+{
+  // inherited paths stay relative to the ROOT config that declared them
+  "extends": "../../tsconfig.json",
+  "include": ["src"]
+}
