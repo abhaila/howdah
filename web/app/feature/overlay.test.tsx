@@ -46,6 +46,7 @@ const fakeApi = {
 let FeatureCanvas: typeof import("./excalidraw-host").default;
 beforeAll(async () => {
   mock.module("@excalidraw/excalidraw", () => ({
+    exportToBlob: async () => new Blob(["png"], { type: "image/png" }),
     Excalidraw: ({ excalidrawAPI }: { excalidrawAPI: (a: unknown) => void }) => {
       // the real one hands its API over once, after mount
       queueMicrotask(() => excalidrawAPI(fakeApi));
@@ -246,6 +247,64 @@ describe("HOW-124: the co-pilot's gap rings are overlay too (FCD-7)", () => {
       expect(elements.some((e) => String(e.id).includes("outline") || String(e.id).includes("gap"))).toBe(false);
     } finally {
       elements.splice(elements.indexOf(arrowEl), 1);
+    }
+  });
+});
+
+describe("HOW-116 (FCD-9): the Where marks are overlay too", () => {
+  test("shapes and captions follow scroll and zoom, captions never sit on a box, and the scene hash never moves", async () => {
+    state = { scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
+    // an arrow between the two boxes, for the path marks (pushed for this test only)
+    elements.push({ id: "arrow-1", type: "arrow", x: 300, y: 130, width: 200, height: 210, points: [[0, 0], [200, 210]], version: 1, versionNonce: 13 } as unknown as SceneElement);
+    try {
+      const before = await hashNow();
+      const sceneChanges: unknown[] = [];
+      const marks = [
+        { id: "dim-api", kind: "dim" as const, elementId: "box-api", label: "API: not planned" },
+        { id: "dnb", kind: "path-dash" as const, elementId: "arrow-1", label: "API → DB: drawn, not built", caption: <span data-testid="cap-dnb" style={{ display: "inline-block", width: 60, height: 24 }}>not built</span> },
+        { id: "bnd", kind: "edge-line" as const, between: ["box-api", "box-db"] as const, label: "built, not drawn", caption: <span data-testid="cap-bnd">not drawn</span> },
+        { id: "ghost", kind: "ghost" as const, rect: { x: 700, y: 50, width: 80, height: 40 }, label: "Old: removed", caption: <span>removed</span> },
+      ];
+      el = document.createElement("div");
+      document.body.appendChild(el);
+      root = createRoot(el);
+      await act(async () => {
+        root!.render(<FeatureCanvas host={{ Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry }} initialScene={{ elements: elements as unknown as Record<string, unknown>[], files: {} }} readOnly marks={marks} onSceneChange={(x) => sceneChanges.push(x)} />);
+      });
+      await act(async () => { await Bun.sleep(5); });
+      const dim = el.querySelector<HTMLElement>('[data-mark="dim-api"]')!;
+      expect(dim.hidden).toBe(false);
+      expect(dim.getAttribute("aria-label")).toBe("API: not planned");
+      const line = el.querySelector<SVGPolylineElement>('polyline[data-mark="dnb"]')!;
+      expect(line.getAttribute("visibility")).toBe("visible");
+      expect(line.getAttribute("stroke-dasharray")).toBe("6 5");
+      expect(line.getAttribute("points")).toBe("300,130 500,340");
+      expect(el.querySelector('polyline[data-mark="bnd"]')!.getAttribute("visibility")).toBe("visible");
+      expect(el.querySelector<HTMLElement>('[data-mark="ghost"]')!.style.transform).toBe("translate(700px, 50px)");
+      for (const [x, y, z] of [[-40, 30, 1.5], [100, -20, 0.5]] as const) {
+        state = { ...state, scrollX: x, scrollY: y, zoom: { value: z } };
+        await act(async () => { for (const f of scrolls) f(x, y, { value: z }); });
+        expect(line.getAttribute("points")).toBe(`${Math.round((300 + x) * z)},${Math.round((130 + y) * z)} ${Math.round((500 + x) * z)},${Math.round((340 + y) * z)}`);
+        // every caption is placed, and none on a box (happy-dom measures 0, so the host's 64x24 default is used)
+        for (const c of el.querySelectorAll<HTMLElement>("[data-caption-for]")) {
+          expect(c.hidden).toBe(false);
+          const m = c.style.transform.match(/translate\((-?\d+)px, (-?\d+)px\)/)!;
+          const cx = Number(m[1]), cy = Number(m[2]);
+          for (const b of elements.filter((e) => e.type === "rectangle")) {
+            const bx = (b.x! + x) * z, by = (b.y! + y) * z, bw = b.width! * z, bh = b.height! * z;
+            expect(cx < bx + bw && bx < cx + 64 && cy < by + bh && by < cy + 24).toBe(false);
+          }
+        }
+      }
+      // the shapes are pointer-transparent; captions are the only targets
+      expect(dim.className).not.toContain("pointer-events-auto");
+      expect(el.querySelector('[data-caption-for="dnb"]')!.className).toContain("pointer-events-auto");
+      expect(sceneChanges).toEqual([]);
+      expect(updates).toBe(0);
+      expect(el.querySelector('[data-fake="excalidraw"] [data-mark]')).toBeNull();
+      expect(await hashNow()).toBe(before);
+    } finally {
+      if (elements.length > 2) elements.splice(2);
     }
   });
 });

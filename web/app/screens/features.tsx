@@ -5,7 +5,10 @@
  * row per feature with hairline separators, ONE tab stop for the whole list (lib/list-nav.ts),
  * J/K to move, Enter to open, `/` to filter. A row is
  *
- *   rollup glyph · name · phase word · workspaces · updated
+ *   rollup glyph · name · phase word (· waiting · drift) · workspaces · updated
+ *
+ * HOW-116: the drift count (core/feature.ts `driftCount`) rides in the phase column, in muted
+ * words like the rest of it.
  *
  * The glyph is the feature's most urgent run (core/feature.ts `rollupStatus`, FCD-10's order),
  * so a feature with a child waiting on you shows the amber triangle and sorts first (the server
@@ -46,6 +49,9 @@ export const matchesFeature = (f: FeatureSummary, q: string): boolean => {
   return t === "" || [f.name, f.id, f.phase.word, ...f.workspaces].some((s) => s.toLowerCase().includes(t));
 };
 
+/** HOW-116 (FCD-2): the Where lens's drift count, neutral — never amber, never red */
+export const driftWords = (n: number | null): string | null => (n && n > 0 ? `${n} ${n === 1 ? "difference" : "differences"} from the picture` : null);
+
 function FeatureRow({ f, selected }: { f: FeatureSummary; selected: boolean }) {
   const status = f.rollup?.status ?? f.phase.status;
   const glyphLabel = f.rollup ? `${STATUS_LABEL[f.rollup.status]}${f.rollup.count > 1 ? ` (most urgent of ${f.rollup.count} runs)` : ""}` : f.phase.word;
@@ -53,7 +59,7 @@ function FeatureRow({ f, selected }: { f: FeatureSummary; selected: boolean }) {
     <Row className={FEATURE_ROW} href={`/features/${encodeURIComponent(f.id)}`} needsInput={f.waiting > 0} selected={selected} data-nav-row={f.id}>
       <StatusGlyph status={status} label={glyphLabel} />
       <span data-col="name" className="flex min-w-0"><Truncate className="text-body font-medium text-foreground">{f.name}</Truncate></span>
-      <span data-col="phase" className="flex min-w-0 text-muted-foreground"><Truncate>{f.waiting > 0 ? `${f.phase.word} · ${f.waiting} waiting on you` : f.phase.word}</Truncate></span>
+      <span data-col="phase" className="flex min-w-0 text-muted-foreground"><Truncate>{[f.phase.word, f.waiting > 0 ? `${f.waiting} waiting on you` : null, driftWords(f.drift)].filter(Boolean).join(" · ")}</Truncate></span>
       <span data-col="workspaces" className="flex min-w-0 text-muted-foreground"><Truncate>{f.workspaces.join(", ")}</Truncate></span>
       <span data-col="updated" className="whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">{f.updated ? fmtWhen(f.updated) : "—"}</span>
     </Row>
