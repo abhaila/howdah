@@ -152,6 +152,19 @@ export async function raiseRunnerLock(attentionDir: string, notifiers: Notifier[
 }
 
 /**
+ * HOW-91: a run log corrupt in its MIDDLE (log/write.ts CorruptLogError — never a torn tail,
+ * which readLog tolerates) will not heal by waiting, so the supervisor says so once instead of
+ * skipping the run every tick forever. Keyed like raiseRunnerLock: rung once while pending.
+ */
+export async function raiseCorruptLog(attentionDir: string, notifiers: Notifier[], run: string, err: Error): Promise<string> {
+  const reason = `${err.message} — the supervisor cannot read this run; repair or move the log`;
+  const center = new AttentionCenter(attentionDir, notifiers);
+  if (!center.pending().some((r) => r.id === `${run}:log-corrupt:0`))
+    await center.raise({ run, node: "log-corrupt", visit: 0, reason }).catch(() => {});
+  return reason;
+}
+
+/**
  * Become the run's one runner: take `runner.pid` exclusively. A lock whose holder is dead —
  * or whose PID now belongs to another process (log/lockfile.ts identity check) — is broken.
  * Returns null on success, else who holds it. Release with releaseRunner().
@@ -465,6 +478,14 @@ export const REPLY_RULES: Readonly<Record<ParkCode, Rule>> = {
     message:
       `the graph changed since this run started; \`resume ${run} --graph pinned\` to continue on the graph it started on, ` +
       `or \`resume ${run} --graph current\` to migrate to the current one; or \`abort ${run}\``,
+  }),
+  // HOW-91: the runner process kept crashing; words cannot fix the code or the graph that threw
+  "engine-error": ({ run }) => ({
+    accept: false,
+    retry: true,
+    message:
+      `the runner crashed repeatedly; fix the cause in the error, then Retry this step (\`resume ${run}\`), ` +
+      `or \`abort ${run}\``,
   }),
   // HOW-51: a reply cannot meet a criterion; a waiver (a decision) or a re-review can
   "acceptance-unmet": ({ run, gatedOnAcceptance }) => (gatedOnAcceptance === false ? {

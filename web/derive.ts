@@ -858,6 +858,8 @@ export function deriveLogRows(events: LoggedEvent[]): LogRow[] {
       case "graph-chosen":
         return { ...base, node: null, visit: null, kind: "operator", depth: 0,
           summary: e.use === "pinned" ? `continuing on the pinned graph · ${e.hash.slice(0, 12)}` : `migrated to the current graph · ${e.from_hash.slice(0, 12)} → ${e.hash.slice(0, 12)}` };
+      case "runner-crashed": // HOW-91: a quiet engine notice; the park after the last one is the alarm
+        return { ...base, node: e.node ?? null, visit: null, kind: "engine", depth: 0, summary: `runner crashed · ${e.error.slice(0, 200)}` };
       default: {
         const never: never = e;
         throw new Error(`unhandled event type in deriveLogRows: ${JSON.stringify(never)}`);
