@@ -391,13 +391,20 @@ describe("after Approve: the plan's ask is one key away, never copied (FCD-4, DT
 
   test("the header reads Planning · waiting on you and links to the plan run's ask; no card is drawn here", async () => {
     const { id, runId } = await planning();
-    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const { Canvas, seen } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
     const phase = el.querySelector<HTMLAnchorElement>('[data-slot="feature-phase"]')!;
     expect(phase.tagName).toBe("A");
     expect(phase.getAttribute("href")).toBe(`/run/${runId}#needs-input`);
-    expect(phase.textContent).toBe("Planning · waiting on you");
+    // the gap is the link's flex gap, so the words are "Planning" then "· waiting on you"
+    expect(phase.textContent).toBe("Planning· waiting on you");
+    expect(phase.getAttribute("aria-label")).toBe("Planning, waiting on you: open the plan's ask");
     // the plan run is the only one waiting, so there is no second "waiting" link
     expect(el.querySelector('[data-slot="feature-waiting"]')).toBeNull();
+    // the amber is said once: the plan run lists every box but lends none its glyph, and the
+    // panel names it once, at the top
+    expect(seen.at(-1)!.overlay).toEqual([]);
+    expect(el.querySelectorAll(`[data-slot="feature-panel"] a[href^="/run/${runId}"]`)).toHaveLength(1);
     // never a copy of the card: no approval controls, and the deep-link target is the run's alone
     expect(el.querySelector("#needs-input")).toBeNull();
     expect([...el.querySelectorAll("button")].some((b) => /^(Approve|Send feedback)$/.test(b.textContent ?? ""))).toBe(false);
