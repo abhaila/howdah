@@ -133,11 +133,20 @@ describe("the Feature page's Start a run (HOW-122)", () => {
     const id = feature("Tooltip");
     const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
     const start = el.querySelector<HTMLElement>('[data-slot="start-run"]')!;
-    // the Tooltip primitive ties its text to the trigger; read it from wherever it rendered
-    await act(async () => { start.focus(); start.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); await Bun.sleep(700); });
-    const described = start.getAttribute("aria-describedby");
-    const text = described ? document.getElementById(described)?.textContent : document.querySelector('[role="tooltip"]')?.textContent;
-    expect(text ?? "").toContain("Approve the drawing first");
+    // the Tooltip primitive ties its text to ITS trigger (the span around the button) by
+    // aria-describedby; read exactly that element, and wait for it rather than a fixed sleep —
+    // a full suite on a loaded CI runner opened it later than 700ms, and the old fallback then
+    // read whichever tooltip happened to be first in the document
+    const trigger = start.closest<HTMLElement>('[data-slot="tooltip-trigger"]')!;
+    expect(trigger).not.toBeNull();
+    await act(async () => { start.focus(); start.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); });
+    let described: string | null = null;
+    for (let i = 0; i < 100 && !described; i++) {
+      await act(async () => { await Bun.sleep(50); });
+      described = trigger.getAttribute("aria-describedby");
+    }
+    expect(described).not.toBeNull();
+    expect(document.getElementById(described!)?.textContent ?? "").toContain("Approve the drawing first");
   });
 
   test("?tab=build opens Build, beating the session and the phase (the run chip's link)", () => {
