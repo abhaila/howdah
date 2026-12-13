@@ -15,6 +15,10 @@ import { loadLocalGraph, localGraphPath } from "../graphs/local";
 import { specOf, type GraphSpec } from "../core/graph-spec";
 import { CATALOG, cleanDraft, materialiseFake } from "../core/fixtures/graph-draft";
 import { createHowdahServer } from "./server";
+import { withApiToken } from "./test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const ROOT = join(import.meta.dir, "..");
 const FAKE = join(ROOT, "engine", "executors", "fake-claude.ts");

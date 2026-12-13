@@ -129,6 +129,17 @@ describe("agentEnvironment", () => {
     expect(names).not.toContain(AGENT_ENV_EXTRA_VAR);
   });
 
+  test("HOW-81: no HOWDAH_* name can carry the viewer's write token or its path to an agent", () => {
+    const token = "d".repeat(64);
+    const leaky = { ...source, HOWDAH_API_TOKEN: token, HOWDAH_API_TOKEN_FILE: "/hh/api-token", HOWDAH_PORT: "4711" };
+    for (const harness of ["claude", "codex", "cursor", "opencode"]) {
+      const { env, names } = agentEnvironment(harness, [], leaky);
+      expect(names.filter((n) => n.startsWith("HOWDAH_"))).toEqual([]);
+      expect(Object.values(env)).not.toContain(token);
+      expect(Object.values(env).some((v) => v.includes("api-token"))).toBe(false);
+    }
+  });
+
   test("matchesEnvName: a lone * matches nothing", () => {
     expect(matchesEnvName("ANY", "*")).toBe(false);
     expect(matchesEnvName("LC_ALL", "LC_*")).toBe(true);

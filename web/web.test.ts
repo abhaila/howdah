@@ -13,6 +13,11 @@ import { defineGraph } from "../core/graph";
 import { claimRunner, releaseRunner } from "../engine/control";
 import { processStart } from "../log/lockfile";
 import { loadConfig, resolveTypesafeApiKey } from "../config/config";
+import { shellToken, withApiToken } from "./test-token";
+import { apiTokenPath, readApiToken } from "./api-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 function fixedClock(startMs = 1757750000000): () => Date {
   let t = 0;
@@ -1554,6 +1559,69 @@ describe("viewer guard (system-map 0.4)", () => {
       s.server.stop(true);
     }
   }
+
+  /**
+   * HOW-81: a write with no Origin passes the CSRF check (that is what the CLI sends), so a
+   * supervised agent's curl used to pass too. The two named risks: approving its own ask, and
+   * setting editorCommand to open-ide it.
+   */
+  test("HOW-81: a write without the token is 401 and changes nothing; with it, it works", () =>
+    withGuardedServer(async ({ server, runsDir, url }) => {
+      const home = join(runsDir, "..");
+      const token = readApiToken(home);
+      expect(token).toMatch(/^[0-9a-f]{64}$/);
+      const raw = globalThis.fetch; // the un-wrapped fetch: no token unless we add it
+      const configBefore = existsSync(join(home, "config.json")) ? readFileSync(join(home, "config.json"), "utf8") : null;
+      const settings = (headers: Record<string, string>) =>
+        raw(url("/api/settings"), { method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ editorCommand: "touch /tmp/pwned" }) });
+
+      const refused = await settings({});
+      expect(refused.status).toBe(401);
+      const err = ((await refused.json()) as { error: string }).error;
+      expect(err).toContain("x-howdah-token");
+      expect(err).toContain("api-token");
+      expect(await settings({ "x-howdah-token": "f".repeat(64) }).then((r) => r.status)).toBe(401);
+      const configAfter = existsSync(join(home, "config.json")) ? readFileSync(join(home, "config.json"), "utf8") : null;
+      expect(configAfter).toBe(configBefore);
+      expect(((await (await raw(url("/api/settings"))).json()) as any).editorCommand).toBeUndefined();
+
+      const run = seedAwaitingRun(runsDir, "self-approve");
+      const before = run.events().length;
+      const approve = (headers: Record<string, string>) =>
+        raw(url("/api/runs/self-approve/approval"), {
+          method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ approved: true, proposal_id: run.round.proposal_id }),
+        });
+      expect((await approve({})).status).toBe(401);
+      expect(run.events()).toHaveLength(before);
+
+      expect((await settings({ "x-howdah-token": token! })).status).toBe(200);
+      expect(((await (await raw(url("/api/settings"))).json()) as any).editorCommand).toBe("touch /tmp/pwned");
+      expect((await approve({ "x-howdah-token": token! })).status).toBe(200);
+      expect(run.events().length).toBeGreaterThan(before);
+      // the server never hands the token to the environment its spawns inherit (HOW-80/81)
+      expect(Object.values(process.env)).not.toContain(token);
+      expect(Object.values(process.env).some((v) => v?.includes(apiTokenPath(home)))).toBe(false);
+      expect(server.port).toBeGreaterThan(0);
+    }));
+
+  test("HOW-81: the shell carries the token for a same-origin page; the report does not", () =>
+    withGuardedServer(async ({ runsDir, url, self }) => {
+      const home = join(runsDir, "..");
+      const token = readApiToken(home)!;
+      for (const path of ["/", "/runs/anything", "/index.html"]) {
+        const res = await globalThis.fetch(url(path));
+        expect(res.headers.get("content-type")).toContain("text/html");
+        expect(res.headers.get("cache-control")).toBe("no-cache");
+        const html = await res.text();
+        expect(html).toContain(`<meta name="howdah-token" content="${token}" />`);
+        expect(html).toContain('<div id="root">');
+      }
+      expect(await shellToken(self)).toBe(token);
+      seedAwaitingRun(runsDir, "reported");
+      const report = await globalThis.fetch(url("/api/runs/reported/report"));
+      expect(await report.text()).not.toContain(token);
+      expect(apiTokenPath(home)).toBe(join(home, "api-token"));
+    }));
   const launchBody = JSON.stringify({ graph: "research", inputs: { goal: "guard" }, overrides: { permissionMode: "bypassPermissions" } });
 
   test("binds loopback only", async () => {
@@ -1687,36 +1755,61 @@ describe("viewer guard (system-map 0.4)", () => {
 // guardRequest is pure: the header permutations a live server can't easily produce
 describe("guardRequest (system-map 0.4)", () => {
   const PORT = 4711;
+  const TOKEN = "a".repeat(64);
   const req = (method: string, headers: Record<string, string>, body?: string) =>
     new Request(`http://127.0.0.1:${PORT}/api/runs`, { method, headers, body });
-  const own = { host: `localhost:${PORT}` };
+  const own = { host: `localhost:${PORT}`, "x-howdah-token": TOKEN };
+  const guard = (r: Request) => guardRequest(r, PORT, TOKEN);
 
   test("a missing Host is refused", () => {
-    expect(guardRequest(new Request("http://x/api/runs", { headers: { host: "" } }), PORT)?.status).toBe(403);
+    expect(guard(new Request("http://x/api/runs", { headers: { host: "" } }))?.status).toBe(403);
   });
 
   test("Host matching is case-insensitive but exact", () => {
-    expect(guardRequest(req("GET", { host: `LOCALHOST:${PORT}` }), PORT)).toBeNull();
+    expect(guard(req("GET", { host: `LOCALHOST:${PORT}` }))).toBeNull();
     for (const host of [`localhost.:${PORT}`, "localhost", `[::1]:${PORT}`, `127.0.0.1:${PORT + 1}`])
-      expect(guardRequest(req("GET", { host }), PORT)?.status).toBe(403);
+      expect(guard(req("GET", { host }))?.status).toBe(403);
   });
 
   test("a foreign Origin is refused on every write method, never on reads", () => {
     for (const method of ["POST", "PUT", "PATCH", "DELETE"])
-      expect(guardRequest(req(method, { ...own, origin: "http://evil.test" }), PORT)?.status).toBe(403);
-    expect(guardRequest(req("GET", { ...own, origin: "http://evil.test" }), PORT)).toBeNull();
+      expect(guard(req(method, { ...own, origin: "http://evil.test" }))?.status).toBe(403);
+    expect(guard(req("GET", { ...own, origin: "http://evil.test" }))).toBeNull();
   });
 
   test("a chunked non-JSON body is refused even without content-length", () => {
-    const r = guardRequest(req("POST", { ...own, "transfer-encoding": "chunked", "content-type": "text/plain" }), PORT);
+    const r = guard(req("POST", { ...own, "transfer-encoding": "chunked", "content-type": "text/plain" }));
     expect(r?.status).toBe(415);
   });
 
   test("JSON with parameters or in upper case passes; a JSON-looking list does not", () => {
     // a constructed Request carries no content-length; a real HTTP request with a body does
     const withBody = { ...own, "content-length": "2" };
-    expect(guardRequest(req("POST", { ...withBody, "content-type": "APPLICATION/JSON; charset=utf-8" }, "{}"), PORT)).toBeNull();
-    expect(guardRequest(req("POST", { ...withBody, "content-type": "application/json, text/plain" }, "{}"), PORT)?.status).toBe(415);
+    expect(guard(req("POST", { ...withBody, "content-type": "APPLICATION/JSON; charset=utf-8" }, "{}"))).toBeNull();
+    expect(guard(req("POST", { ...withBody, "content-type": "application/json, text/plain" }, "{}"))?.status).toBe(415);
+  });
+
+  test("HOW-81: a write without the token, or with a wrong one, is 401; reads never need it", () => {
+    const host = { host: `localhost:${PORT}` };
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect(guard(req(method, host))?.status).toBe(401);
+      expect(guard(req(method, { ...host, "x-howdah-token": "b".repeat(64) }))?.status).toBe(401);
+      // a different LENGTH is a plain mismatch, not timingSafeEqual's throw
+      expect(guard(req(method, { ...host, "x-howdah-token": "a" }))?.status).toBe(401);
+      expect(guard(req(method, { ...host, "x-howdah-token": "" }))?.status).toBe(401);
+      expect(guard(req(method, own))).toBeNull();
+    }
+    expect(guard(req("GET", host))).toBeNull();
+    // an empty server token can never be matched, even by an empty header
+    expect(guardRequest(req("POST", { ...host, "x-howdah-token": "" }), PORT, "")?.status).toBe(401);
+  });
+
+  test("HOW-81: the order is Host, Origin, token, media type", () => {
+    // a foreign Origin is refused before the token is looked at, valid token or not
+    expect(guard(req("POST", { ...own, origin: "http://evil.test" }))?.status).toBe(403);
+    expect(guard(req("POST", { host: `localhost:${PORT}`, origin: "http://evil.test" }))?.status).toBe(403);
+    // no token AND a bad body: the token answers first
+    expect(guard(req("POST", { host: `localhost:${PORT}`, "content-length": "3", "content-type": "text/plain" }, "a=b"))?.status).toBe(401);
   });
 });
 

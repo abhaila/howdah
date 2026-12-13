@@ -16,6 +16,10 @@ import { draftLaunchRequest, REDRAFT_MARKER } from "../core/draft-launch";
 import { CATALOG, cleanDraft } from "../core/fixtures/graph-draft";
 import { REDRAFT_INTENT_CAP, type ReadyDraft } from "./draft";
 import { deriveDraftDiscarded, deriveLogRows } from "./derive";
+import { withApiToken } from "./test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const ROOT = join(import.meta.dir, "..");
 const home = mkdtempSync(join(tmpdir(), "howdah-draft-actions-"));

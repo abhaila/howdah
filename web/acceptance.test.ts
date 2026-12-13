@@ -9,6 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog, readLog } from "../log/write";
 import { createHowdahServer } from "./server";
+import { withApiToken } from "./test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 function parked(rows: Array<{ id: string; passes: boolean; check?: string }>, verify?: unknown) {
   const home = mkdtempSync(join(tmpdir(), "howdah-waive-"));

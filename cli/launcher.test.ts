@@ -8,6 +8,10 @@ import { parseDuration } from "../engine/executors";
 import { readLog } from "../log/write";
 import { createHowdahServer, launchArgs } from "../web/server";
 import { parseRunArgs, splitVerifyFlag } from "./main";
+import { withApiToken } from "../web/test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 describe("config", () => {
   test("round-trips and resolves workspaces by kind", () => {

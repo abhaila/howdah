@@ -29,6 +29,10 @@ import { createHowdahServer } from "../web/server";
 import { saveConfig, type HowdahConfig } from "../config/config";
 import type { LoggedEvent } from "../log/events";
 import { sliceRepo, SLICE_GOAL, SLICE_WORK } from "./slice-fixture";
+import { withApiToken } from "../web/test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const FAKE = join(dirname(import.meta.dir), "engine", "executors", "fake-claude.ts");
 const PROMPTS = join(dirname(import.meta.dir), "prompts");

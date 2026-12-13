@@ -33,6 +33,7 @@ symlinkSync(join(REPO, "node_modules"), join(ROOT, "node_modules"));
 const { Engine } = await import("../../engine/run");
 type EngineT = InstanceType<typeof Engine>;
 import type { Executor, EngineOpts, ExecArgs, AttemptResult } from "../../engine/run";
+import { readApiToken } from "../../web/api-token";
 const { implementTicket } = await import("../../graphs/implement-ticket");
 const { implementStacked } = await import("../../graphs/implement-stacked");
 const { quickTask } = await import("../../graphs/quick-task");
@@ -770,7 +771,9 @@ await run("quick-task-mhv8tool", {
 const server = createHowdahServer({ runsDir: RUNS, attentionDir: ATTENTION, port: 0, repoRoot: ROOT, resumeRun: () => {}, spawnReviser: () => {}, openTerminal: () => {} } as any);
 const base = `http://localhost:${server.port}`;
 const send = async (method: string, p: string, body: unknown) => {
-  const res = await fetch(base + p, { method, headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) });
+  // HOW-81: a write carries the token the server just wrote into this demo home
+  const token = readApiToken(HOME) ?? "";
+  const res = await fetch(base + p, { method, headers: { "content-type": "application/json", origin: base, "x-howdah-token": token }, body: JSON.stringify(body) });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 const get = async (p: string) => (await fetch(base + p)).json() as Promise<any>;
