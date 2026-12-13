@@ -65,3 +65,41 @@ export function installApiToken(win: TokenWindow = window as unknown as TokenWin
   win[INSTALLED] = true;
   return true;
 }
+
+/**
+ * HOW-107: a write's non-OK response, sorted ONCE, for every card that writes. HOW-81 made the
+ * token mandatory, and the token is read from the shell's `<meta>` when the page LOADS — so a
+ * tab opened before the server restarted on new code (or before `api-token` was replaced) has
+ * a stale token, or none, and every write it makes is a 401. The cards used to treat any
+ * non-OK response as a transport failure and said "did not reach the runner" with a retry that
+ * could never work: the request reached the server fine. So:
+ *
+ *   - `stale` — the 401 naming the token header (web/server.ts `guardRequest`, the only 401 the
+ *     server sends). The page is out of date; the remedy is a reload, never a retry.
+ *   - `refused` — every other non-OK response, with the server's own words where it gave any.
+ *     A 409/400 refusal and a 404/500 alike: the server answered, so it is never "did not reach".
+ *
+ * "did not reach" belongs to the `catch` around `fetch` alone — a rejected fetch is the only
+ * thing that means the request never got there.
+ */
+export const STALE_PAGE_MESSAGE = "This page is out of date. Reload to continue.";
+
+export type WriteFailure =
+  | { kind: "stale" }
+  | { kind: "refused"; status: number; message: string | null };
+
+export async function writeFailure(r: Response): Promise<WriteFailure> {
+  let text = "";
+  try { text = await r.clone().text(); } catch { /* an unreadable body is an empty one */ }
+  let error: string | null = null;
+  try {
+    const body = JSON.parse(text) as unknown;
+    const e = (body as { error?: unknown } | null)?.error;
+    if (typeof e === "string" && e.trim() !== "") error = e;
+  } catch { /* not JSON: the text itself is the message */ }
+  if (r.status === 401 && error?.includes(API_TOKEN_HEADER)) return { kind: "stale" };
+  return { kind: "refused", status: r.status, message: error ?? (text.trim() || null) };
+}
+
+/** the stale page's remedy — its own function so a component test can stub it */
+export const page = { reload: (): void => { window.location.reload(); } };

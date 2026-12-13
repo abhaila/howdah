@@ -58,6 +58,7 @@ import { useNow } from "@/lib/hooks";
 import { useRegisteredShortcuts } from "@/lib/shortcuts";
 import { focusWhenVisible } from "@/lib/page";
 import { useToast } from "@/components/ui/toast";
+import { STALE_PAGE_MESSAGE, page, writeFailure } from "@/lib/net";
 import { StatusGlyph } from "../status";
 import { ApprovalCard } from "../slice";
 import { toolSummary } from "./activity";
@@ -96,6 +97,42 @@ function useArriving(runId: string, ask: Ask): boolean {
     return Number.isFinite(age) && age >= 0 && age < ARRIVAL_WINDOW_MS;
   });
   return arriving;
+}
+
+/**
+ * HOW-107: a write that came back as the token 401 (`lib/net.ts` writeFailure → `stale`) was
+ * made by a page loaded before the current token existed. The request REACHED the server, so
+ * this never says "did not reach", and a retry would send the same stale token, so it offers
+ * none: the one remedy is a reload. Drawn once here for every card that writes.
+ */
+function StalePageNotice({ what, beforeReload }: { /** what was not sent: "reply", "answer"… */ what: string; /** keep the draft across the reload */ beforeReload?: () => void }) {
+  return (
+    <span className="send-state" role="alert">
+      {STALE_PAGE_MESSAGE} Your {what} was not sent.{" "}
+      <Button variant="link" size="inline" onClick={() => { beforeReload?.(); page.reload(); }}>Reload</Button>
+    </span>
+  );
+}
+
+/**
+ * HOW-107: what the operator typed survives the reload a stale page needs. Keyed to the exact
+ * park (`node@visit`), so a draft can only come back on the question it was written for, and
+ * taken (read and deleted) when the card mounts. Storage that throws costs only the draft.
+ */
+const draftKey = (runId: string, ask: Ask) => `howdah.ask-draft:${runId}:${ask.node}@${ask.visit}`;
+function saveDraft(runId: string, ask: Ask, value: unknown): void {
+  try { sessionStorage.setItem(draftKey(runId, ask), JSON.stringify(value)); } catch { /* the draft is lost, the notice still says it was not sent */ }
+}
+function takeDraft<T>(runId: string, ask: Ask): T | null {
+  try {
+    const raw = sessionStorage.getItem(draftKey(runId, ask));
+    if (raw === null) return null;
+    sessionStorage.removeItem(draftKey(runId, ask));
+    return JSON.parse(raw) as T;
+  } catch { return null; }
+}
+function dropDraft(runId: string, ask: Ask): void {
+  try { sessionStorage.removeItem(draftKey(runId, ask)); } catch { /* nothing to drop */ }
 }
 
 /** The engine's own words, unchanged, one click away (DESIGN.md: "Full message"). */
@@ -287,8 +324,11 @@ function permissionVerdict(sent: string | undefined): string | null {
 }
 
 export function AskCard({ runId, ask, detail, onResolved }: { runId: string; ask: NonNullable<RunDetail["ask"]>; detail: RunDetail; onResolved: () => void }) {
-  const [text, setText] = useState("");
-  const [state, setState] = useState<"idle" | "sending" | "delivered" | "failed" | "refused">("idle");
+  const [text, setText] = useState(() => {
+    const draft = takeDraft<{ text?: unknown }>(runId, ask)?.text;
+    return typeof draft === "string" ? draft : "";
+  });
+  const [state, setState] = useState<"idle" | "sending" | "delivered" | "failed" | "refused" | "stale">("idle");
   // a refusal (409) names the verb that WILL work for this park (system-map 0.2) — show it,
   // never collapse it into a generic "failed"
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -306,15 +346,18 @@ export function AskCard({ runId, ask, detail, onResolved }: { runId: string; ask
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: override ?? text }),
       });
-      if (r.status === 409) {
-        const body = (await r.json().catch(() => ({}))) as { error?: string };
-        const why = body.error ?? "This park can't take a reply.";
-        setRefusal(why);
+      if (!r.ok) {
+        // HOW-107: the server answered, so this is never "did not reach" — a stale page, or a
+        // refusal in the server's own words (a 409 names the verb that will work)
+        const f = await writeFailure(r);
+        if (f.kind === "stale") { setState("stale"); toast(STALE_PAGE_MESSAGE, "error"); return; }
+        const why = f.message ?? (r.status === 409 ? "This park can't take a reply." : `The server refused the reply (${f.status}).`);
+        setRefusal(r.status === 409 || r.status === 400 ? why : `The server refused the reply: ${why}`);
         setState("refused");
         toast(why, "error");
         return;
       }
-      if (!r.ok) throw new Error(await r.text());
+      dropDraft(runId, ask);
       setState("delivered");
       toast(permissionVerdict(override) ?? "Reply sent. The run is resuming.");
       setTimeout(onResolved, 420); // the collapse plays, then the thread takes over — the motion moment
@@ -322,7 +365,7 @@ export function AskCard({ runId, ask, detail, onResolved }: { runId: string; ask
       setState("failed");
       toast("The reply did not reach the runner", "error");
     }
-  }, [runId, text, onResolved, toast]);
+  }, [runId, ask, text, onResolved, toast]);
 
   const busy = state === "sending" || state === "delivered";
   const summary = parkSummary({ code: ask.code, node: ask.node, ask: ask.ask });
@@ -386,6 +429,7 @@ export function AskCard({ runId, ask, detail, onResolved }: { runId: string; ask
             The reply did not reach the runner. <Button variant="link" size="inline" onClick={() => void send()}>retry</Button>
           </span>
         )}
+        {state === "stale" && <StalePageNotice what="reply" beforeReload={() => saveDraft(runId, ask, { text })} />}
       </div>
       {state === "refused" && refusal && <div className="send-state ask-refusal" role="alert">{refusal}</div>}
     </AskShell>
@@ -436,9 +480,11 @@ export function AskQuestionCard({ runId, ask, questions, onResolved }: {
   questions: NonNullable<RunDetail["ask_questions"]>;
   onResolved: () => void;
 }) {
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [other, setOther] = useState<Record<string, string>>({});
-  const [state, setState] = useState<"idle" | "sending" | "delivered" | "failed" | "refused">("idle");
+  // HOW-107: a draft kept across a stale page's reload comes back on this same park only
+  const [draft] = useState(() => takeDraft<{ picked?: Record<string, string[]>; other?: Record<string, string> }>(runId, ask));
+  const [picked, setPicked] = useState<Record<string, string[]>>(() => draft?.picked ?? {});
+  const [other, setOther] = useState<Record<string, string>>(() => draft?.other ?? {});
+  const [state, setState] = useState<"idle" | "sending" | "delivered" | "failed" | "refused" | "stale">("idle");
   const [refusal, setRefusal] = useState<string | null>(null);
   const card = useRef<HTMLElement>(null);
   const { toast } = useToast();
@@ -468,15 +514,18 @@ export function AskQuestionCard({ runId, ask, questions, onResolved }: {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ answers }),
       });
-      if (r.status === 409 || r.status === 400) {
-        const body = (await r.json().catch(() => ({}))) as { error?: string };
-        const why = body.error ?? "This park can't take this answer.";
-        setRefusal(why);
+      if (!r.ok) {
+        // HOW-107: the server answered — a stale page, or its refusal in its own words
+        const f = await writeFailure(r);
+        if (f.kind === "stale") { setState("stale"); toast(STALE_PAGE_MESSAGE, "error"); return; }
+        const expected = r.status === 409 || r.status === 400;
+        const why = f.message ?? (expected ? "This park can't take this answer." : `The server refused the answer (${f.status}).`);
+        setRefusal(expected ? why : `The server refused the answer: ${why}`);
         setState("refused");
         toast(why, "error");
         return;
       }
-      if (!r.ok) throw new Error(await r.text());
+      dropDraft(runId, ask);
       setState("delivered");
       toast("Answer sent. The agent is carrying on.");
       setTimeout(onResolved, 420); // the collapse plays, then the thread takes over
@@ -484,7 +533,7 @@ export function AskQuestionCard({ runId, ask, questions, onResolved }: {
       setState("failed");
       toast("The answer did not reach the runner", "error");
     }
-  }, [runId, answers, onResolved, toast]);
+  }, [runId, ask, answers, onResolved, toast]);
 
   const busy = state === "sending" || state === "delivered";
 
@@ -563,6 +612,7 @@ export function AskQuestionCard({ runId, ask, questions, onResolved }: {
           The answer did not reach the runner. <Button variant="link" size="inline" onClick={send}>retry</Button>
         </span>
       )}
+      {state === "stale" && <StalePageNotice what="answer" beforeReload={() => saveDraft(runId, ask, { picked, other })} />}
       {state === "refused" && refusal && <div className="send-state ask-refusal" role="alert">{refusal}</div>}
     </AskShell>
   );
@@ -594,7 +644,7 @@ export function EffectCard({
   effects: RunDetail["ambiguous_effects"];
   onResolved: () => void;
 }) {
-  const [state, setState] = useState<"idle" | "sending" | "recorded" | "failed">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "recorded" | "failed" | "stale">("idle");
   const [refusal, setRefusal] = useState<string | null>(null);
   const { toast } = useToast();
 
@@ -608,15 +658,17 @@ export function EffectCard({
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ effect: effect.effect, verdict, node: effect.node }),
         });
-        if (r.status === 409) {
-          const body = (await r.json().catch(() => ({}))) as { error?: string };
-          const why = body.error ?? "This effect can't be resolved.";
-          setRefusal(why);
+        if (!r.ok) {
+          // HOW-107: the server answered — a stale page, or its refusal in its own words
+          const f = await writeFailure(r);
+          if (f.kind === "stale") { setState("stale"); toast(STALE_PAGE_MESSAGE, "error"); return; }
+          const expected = r.status === 409 || r.status === 400;
+          const why = f.message ?? (expected ? "This effect can't be resolved." : `The server refused the verdict (${f.status}).`);
+          setRefusal(expected ? why : `The server refused the verdict: ${why}`);
           setState("idle"); // the verdicts stay usable — the refusal names what to do first
           toast(why, "error");
           return;
         }
-        if (!r.ok) throw new Error(await r.text());
         setState("recorded");
         toast(`${effect.effect} recorded as ${verdict === "happened" ? "already done" : "not done"}. The run is resuming.`);
         setTimeout(onResolved, 420);
@@ -661,6 +713,7 @@ export function EffectCard({
       )}
       {state === "recorded" && <div className="send-state" role="status">Recorded — resuming…</div>}
       {state === "failed" && <div className="send-state" role="alert">The verdict did not reach the run. Try again.</div>}
+      {state === "stale" && <StalePageNotice what="verdict" />}
       {refusal && <div className="send-state ask-refusal" role="alert">{refusal}</div>}
     </AskShell>
   );
@@ -688,7 +741,7 @@ export function NoReplyCard({ runId, ask, detail, refusal, retry, onResolved }: 
   retry: boolean;
   onResolved: () => void;
 }) {
-  const [state, setState] = useState<"idle" | "sending" | "delivered" | "failed">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "delivered" | "failed" | "stale">("idle");
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
   const context = attentionContext(detail, ask);
@@ -699,8 +752,9 @@ export function NoReplyCard({ runId, ask, detail, refusal, retry, onResolved }: 
     try {
       const r = await fetch(`/api/runs/${runId}/resume`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       if (!r.ok) {
-        const body = (await r.json().catch(() => ({}))) as { error?: string };
-        const why = body.error ?? `resume failed (${r.status})`;
+        const f = await writeFailure(r);
+        if (f.kind === "stale") { setState("stale"); toast(STALE_PAGE_MESSAGE, "error"); return; }
+        const why = f.message ?? `resume failed (${f.status})`;
         setError(why);
         setState("failed");
         toast(why, "error");
@@ -768,6 +822,7 @@ export function NoReplyCard({ runId, ask, detail, refusal, retry, onResolved }: 
               failed — <Button variant="link" size="inline" onClick={resume}>retry</Button>
             </span>
           )}
+          {state === "stale" && <StalePageNotice what="retry request" />}
         </div>
       )}
       {state === "failed" && error && <div className="send-state ask-refusal" role="alert">{error}</div>}

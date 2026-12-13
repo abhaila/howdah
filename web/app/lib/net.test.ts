@@ -3,7 +3,7 @@
  * could be missing from a write, or leak to somewhere it does not belong.
  */
 import { describe, expect, test } from "bun:test";
-import { API_TOKEN_HEADER, installApiToken } from "./net";
+import { API_TOKEN_HEADER, installApiToken, writeFailure } from "./net";
 import { API_TOKEN_HEADER as SERVER_HEADER } from "../../api-token";
 
 const TOKEN = "c".repeat(64);
@@ -66,5 +66,41 @@ describe("installApiToken", () => {
     const before = win!.fetch;
     expect(installApiToken(win)).toBe(false);
     expect(win!.fetch).toBe(before);
+  });
+});
+
+/**
+ * HOW-107 — a write's non-OK response is sorted once: the token 401 means the PAGE is stale
+ * (reload), everything else is the server's refusal in its own words. Neither is "did not reach".
+ */
+describe("writeFailure", () => {
+  const res = (status: number, body: string) => new Response(body, { status });
+
+  test("the server's token 401 is a stale page", async () => {
+    const body = JSON.stringify({ error: `a write must carry the ${SERVER_HEADER} header — the token is in $HOWDAH_HOME/api-token` });
+    expect(await writeFailure(res(401, body))).toEqual({ kind: "stale" });
+  });
+
+  test("a 401 that does not name the token header is an ordinary refusal", async () => {
+    expect(await writeFailure(res(401, JSON.stringify({ error: "nope" })))).toEqual({ kind: "refused", status: 401, message: "nope" });
+  });
+
+  test("a 404 carries the server's error", async () => {
+    expect(await writeFailure(res(404, JSON.stringify({ error: "graph not registered: x" }))))
+      .toEqual({ kind: "refused", status: 404, message: "graph not registered: x" });
+  });
+
+  test("a non-JSON body is the message, trimmed", async () => {
+    expect(await writeFailure(res(500, "  Internal Server Error\n"))).toEqual({ kind: "refused", status: 500, message: "Internal Server Error" });
+  });
+
+  test("an empty body has no message", async () => {
+    expect(await writeFailure(res(502, ""))).toEqual({ kind: "refused", status: 502, message: null });
+  });
+
+  test("the response body is still readable afterwards", async () => {
+    const r = res(409, JSON.stringify({ error: "x" }));
+    await writeFailure(r);
+    expect(await r.json()).toEqual({ error: "x" });
   });
 });
