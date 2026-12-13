@@ -1,0 +1,6 @@
+{
+  "base_commit": "3b29da1^",
+  "outside_service": ["slack"],
+  "before_box": ["dashboard", "runs"],
+  "why": "A Before/After drawing (feature-canvas-s3.md, HOW-94): Dashboard and Runs are the Before boxes the work leaves alone ('were not touched at all, which is right for a Before box'); Slack is an outside service the work posts to."
+}

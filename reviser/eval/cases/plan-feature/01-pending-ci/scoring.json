@@ -1,0 +1,6 @@
+{
+  "base_commit": "b1f6bdc^",
+  "outside_service": [],
+  "before_box": [],
+  "why": "Two boxes, both Howdah's own (Run, GH PR). No outside service and no Before box: each must be changed by a slice or named as one's neighbour. docs/designs/feature-canvas-s3.md, HOW-88 rows."
+}
