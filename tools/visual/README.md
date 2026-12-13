@@ -43,6 +43,9 @@ marked exempt).
 | `shoot.mjs` `canvasStep` | HOW-110: `/dev/canvas`, the Excalidraw spike — the trimmed canvas in both themes and at 1024, the colour picker with no amber in it, the theme following the viewer's, `c` staying with the canvas and ⌘K still opening the palette, Esc unwinding one step per press, and the overlay glyph's drift through a pan and a zoom, written to `shots/canvas.json` and printed by `analyze.py` (any broken promise is a failed step) |
 | `analyze.py`, `list-shots.py` | turn `audit.json` into `audit-summary.md` and the standards gate; index the shots |
 
+Chords are pressed as `ControlOrMeta+…`: the viewer's `mod` is ⌘ on macOS, so a capture that
+pressed `Control+i` never closed the Details drawer there and the steps after it timed out.
+
 Playwright is expected to be resolvable by Node (`NODE_PATH=$(npm root -g)` if it is installed
 globally). This directory is outside `tsconfig.json`'s `include` on purpose: it is a tool, not
 part of the product, and it reaches into engine internals the way the tests do.

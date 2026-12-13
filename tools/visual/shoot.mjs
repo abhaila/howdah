@@ -379,7 +379,7 @@ async function fullPass(theme) {
     await step("runs-row-hover", async () => { await go("/"); await page.locator("a[data-nav-row]").nth(9).hover(); await snap("runs-list-hover-long-name"); });
     // HOW-68: the list's keyboard — J/K move a visible selection, `/` focuses the filter
     await step("runs-list-keyboard", async () => { await go("/"); await page.keyboard.press("j"); await page.keyboard.press("j"); await page.keyboard.press("j"); await snap("runs-list-keyboard-selection"); });
-    await step("runs-list-filter", async () => { await go("/"); await page.keyboard.press("/"); await page.keyboard.type("failed"); await snap("runs-list-filtered"); await page.keyboard.press("Control+a"); await page.keyboard.type("zzzz-nothing"); await snap("runs-list-filter-no-match"); });
+    await step("runs-list-filter", async () => { await go("/"); await page.keyboard.press("/"); await page.keyboard.type("failed"); await snap("runs-list-filtered"); await page.keyboard.press("ControlOrMeta+a"); await page.keyboard.type("zzzz-nothing"); await snap("runs-list-filter-no-match"); });
     await step("runs-list-about", async () => { await go("/"); await page.getByRole("button", { name: /About this home/ }).click(); await snap("runs-list-about-home"); await page.keyboard.press("Escape"); });
     await step("nav-rail", async () => { await go("/"); await page.getByRole("button", { name: /sidebar/i }).first().click(); await snap("runs-list-nav-collapsed"); await page.getByRole("button", { name: /sidebar/i }).first().click(); });
     await step("attention", async () => { await go("/attention"); await snap("attention-inbox", aud); });
@@ -401,7 +401,7 @@ async function fullPass(theme) {
       await page.keyboard.press("Escape");
       await page.locator('[data-gallery^="Truncate"]').scrollIntoViewIfNeeded();
       await page.locator('[data-gallery^="Truncate"] [data-truncated]').first().focus(); await snap("components-gallery-truncate-focused");
-      await page.keyboard.press("Control+k"); await page.keyboard.type("go"); await snap("components-gallery-palette");
+      await page.keyboard.press("ControlOrMeta+k"); await page.keyboard.type("go"); await snap("components-gallery-palette");
       await page.keyboard.press("Escape");
       await page.locator("main").click({ position: { x: 400, y: 20 } }); await page.keyboard.press("?"); await snap("components-gallery-shortcut-sheet");
       await page.keyboard.press("Escape");
@@ -466,7 +466,7 @@ async function fullPass(theme) {
         for (const sub of ["Ask", "Prompt & context", "Output"]) { await page.getByRole("tab", { name: sub, exact: true }).click(); await snap(`${key}-steps-step-selected-${sub.toLowerCase().replace(/[^a-z]+/g, "-")}`, { audit: sub !== "Ask", wait: 800 }); }
         await page.getByRole("tab", { name: "Run", exact: true }).click().catch(() => {}); await snap(`${key}-steps-run-scope`);
       });
-      await step(`${key}-steps-fullwidth`, async () => { await page.getByRole("tab", { name: "Step", exact: true }).click().catch(() => {}); /* full width exists only while the split is side by side: under 1100px of pane (the Details drawer open at 1440) the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("Control+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-detail-full-width`); await go(`/run/${id}`); });
+      await step(`${key}-steps-fullwidth`, async () => { await page.getByRole("tab", { name: "Step", exact: true }).click().catch(() => {}); /* full width exists only while the split is side by side: under 1100px of pane (the Details drawer open at 1440) the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("ControlOrMeta+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-detail-full-width`); await go(`/run/${id}`); });
       await step(`${key}-context`, async () => { await tab("Context"); await snap(`${key}-context`, aud); });
       await step(`${key}-context-selected`, async () => { const row = page.getByRole("button", { name: /^context key implementation_plan/ }).first(); await row.click(); await snap(`${key}-context-key-selected`, { audit: true }); });
       await step(`${key}-logs`, async () => { await tab("Logs"); await snap(`${key}-logs`, aud); });
@@ -523,7 +523,7 @@ async function fullPass(theme) {
           await loc.first().click(); await snap(`${key}-steps-approve-${t.toLowerCase().replace(/[^a-z]+/g, "-")}`, { audit: A && /Approval|Map|Drift/.test(t), wait: 900 });
         }
       });
-      await step(`${key}-steps-approval-wide`, async () => { await openApproval(); /* full width exists only while the split is side by side: with the Details drawer open at 1440 the pane is under 1100px and the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("Control+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-approval-full-width`, { audit: A }); await page.evaluate(() => { for (const e of document.querySelectorAll("main *")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4 && e.getBoundingClientRect().left < innerWidth * 0.6) e.scrollTop = e.scrollHeight; }); await snap(`${key}-steps-approval-full-width-bottom`); });
+      await step(`${key}-steps-approval-wide`, async () => { await openApproval(); /* full width exists only while the split is side by side: with the Details drawer open at 1440 the pane is under 1100px and the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("ControlOrMeta+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-approval-full-width`, { audit: A }); await page.evaluate(() => { for (const e of document.querySelectorAll("main *")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4 && e.getBoundingClientRect().left < innerWidth * 0.6) e.scrollTop = e.scrollHeight; }); await snap(`${key}-steps-approval-full-width-bottom`); });
       await step(`${key}-steps-approval-pin`, async () => { await openApproval(); await page.getByRole("button", { name: /^pin a comment on/ }).first().click(); await snap(`${key}-steps-approval-pin-comment-open`); });
       await dialog(`${key.replace("run-", "")}-approve-confirm`, async () => { await openApproval(); await page.getByRole("button", { name: "Approve", exact: true }).click(); });
       await dialog(`${key.replace("run-", "")}-send-feedback-confirm`, async () => { await openApproval(); await page.getByRole("button", { name: "Send feedback", exact: true }).click(); });
@@ -602,7 +602,8 @@ async function fullPass(theme) {
     });
     // Details: the pull request first, the poll folded, and the drawer resized by mouse and keys.
     await step("feedback-details", async () => {
-      await go(`/run/${R.paused}`); await snap("feedback-details-pr-first-poll-folded", { audit: true });
+      // R.polled: the paused run's log no longer repeats a poll, so it has no fold to open
+      await go(`/run/${R.polled}`); await snap("feedback-details-pr-first-poll-folded", { audit: true });
       await page.locator("[data-fold]").click(); await snap("feedback-details-poll-unfolded");
       const sep = page.locator("[data-slot='drawer-resize']"); const box = await sep.boundingBox();
       await page.mouse.move(box.x + 6, box.y + 300); await page.mouse.down(); await page.mouse.move(box.x - 194, box.y + 300, { steps: 8 }); await page.mouse.up();
@@ -616,7 +617,7 @@ async function fullPass(theme) {
     // ---- HOW-68: the empty home (the second viewer). Every screen with nothing in it.
     for (const [name, path] of [["runs-list", "/"], ["attention-inbox", "/attention"], ["new-run", "/new"], ["graphs-list", "/graphs"], ["prompts-list", "/prompts"], ["proposals", "/proposals"], ["settings", "/settings"]])
       await step(`empty-${name}`, async () => { await page.goto(EMPTY + path, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(900); await snap(`empty-home-${name}`, { audit: true, focus: A && name === "runs-list" ? 40 : false }); });
-    await step("empty-palette", async () => { await page.goto(EMPTY + "/", { waitUntil: "domcontentloaded" }); await page.waitForTimeout(700); await page.keyboard.press("Control+k"); await snap("empty-home-palette"); await page.keyboard.press("Escape"); });
+    await step("empty-palette", async () => { await page.goto(EMPTY + "/", { waitUntil: "domcontentloaded" }); await page.waitForTimeout(700); await page.keyboard.press("ControlOrMeta+k"); await snap("empty-home-palette"); await page.keyboard.press("Escape"); });
 
     await step("unknown-run", async () => { await go("/run/does-not-exist"); await snap("run-unknown-id"); });
     // HOW-68: after the launch grace (10s) the skeleton gives way to a real not-found state
@@ -679,7 +680,7 @@ async function narrowPass() {
       await page.getByRole("button", { name: "More run actions" }).click(); await snap("run-live-more-menu", { wait: 250 });
       await page.getByRole("menuitem", { name: /^Abort/ }).click(); await page.waitForSelector("dialog[open]", { timeout: 3000 }); await snap("dialog-run-abort-confirm", aud);
       await page.keyboard.press("Escape");
-      await page.keyboard.press("Control+k"); await page.keyboard.type("go"); await snap("command-palette", aud); await page.keyboard.press("Escape");
+      await page.keyboard.press("ControlOrMeta+k"); await page.keyboard.type("go"); await snap("command-palette", aud); await page.keyboard.press("Escape");
       await page.locator("main").click({ position: { x: 300, y: 12 } }); await page.keyboard.press("?"); await snap("shortcut-sheet", aud); await page.keyboard.press("Escape");
       await go(`/run/${R.done}`); await page.getByRole("button", { name: "More run actions" }).click(); await page.getByRole("menuitem", { name: /Copy resume command/ }).click(); await snap("run-done-toast-copied", { wait: 250 });
     });
@@ -702,7 +703,7 @@ async function narrowPass() {
     await step("feedback-narrow", async () => {
       await go(`/run/${R.done}`); await tab("Plan"); await snap("feedback-plan", aud);
       await tab("Graph"); await page.waitForSelector(".dag-card"); await snap("feedback-run-graph-opened", { ...aud, wait: 600 });
-      await page.keyboard.press("Control+i").catch(() => {}); await page.waitForTimeout(200);
+      await page.keyboard.press("ControlOrMeta+i").catch(() => {}); await page.waitForTimeout(200);
       if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click();
       await page.locator("[data-slot='drawer-resize']").focus(); await page.keyboard.press("Home"); await snap("feedback-details-widest-is-half-the-room", aud);
       await page.keyboard.press("Enter");
