@@ -24,7 +24,11 @@
  *   - `unapprovedChanges` only bound boxes and links can be "unapproved"; decoration, decisions
  *                        and flows change freely (FC-4).
  *   - `whereFold`        FC-6's drift rules as pure functions over named data, with R7 ("box
- *                        removed after build") and R8 ("link unproven"). HOW-116 draws them.
+ *                        removed after build") and R8 ("link unproven"). HOW-116 draws them,
+ *                        with S3's additions: the untagged share per change, the two lanes
+ *                        read from `none_kind`, "reached as a neighbour" / "not touched", and a
+ *                        neighbour-only link as unproven. `whereSummary`, `driftCount`,
+ *                        `filesOf` and `weakestTier` are its read-outs.
  *   - `featureRunTag`    THE contract for which runs belong to a feature. HOW-115's
  *                        `runs:launch` must write exactly this shape (see the function).
  *   - `featureInput`     its one writer (HOW-122): the `feature` input New run sends. A pair
@@ -782,9 +786,12 @@ export function phaseOf(state: Pick<FeatureState, "closed" | "revisions">, runs:
 }
 
 // ---------------------------------------------------------------------------------------
-// FC-6: the Where lens, as pure rules (HOW-116 draws them)
+// FC-6: the Where lens, as pure rules (HOW-116 draws them; S3's "What this means for the build")
 
 export type ChildState = "running" | "succeeded" | "failed";
+
+/** S3: the lane a `none` component belongs to, as the report says it — never guessed from a file name */
+export type Lane = "check" | "internal";
 
 export interface WhereComponent {
   id: string;
@@ -792,6 +799,12 @@ export interface WhereComponent {
   status?: string;
   /** a bound slug, "none" (the agent judged it outside the picture), or absent */
   feature_box?: string;
+  /** HOW-115/S3: for a `none` component, its lane — `check` (tests, stand-ins) or `internal` */
+  none_kind?: string;
+  /** the component's name, for the panel */
+  label?: string;
+  /** HOW IT'S BUILT bullets: where the 2c proof finds its files (`filesOf`) */
+  how?: string[];
 }
 
 export interface WhereChild {
@@ -805,49 +818,99 @@ export interface WhereChild {
 
 export type BoxMarker = "claimed" | "in-progress" | "not-built" | "not-built-run-failed" | "not-planned" | "off-slice";
 export type LinkMarker = "built" | "pending" | "drawn-not-built" | "link-unproven";
+/** S3 point 3: what touched a box — a building claim, a neighbour naming it (R8), or nothing */
+export type BoxTouch = "claimed" | "neighbour" | "untouched";
 
 export interface Claim { run: string; component: string }
+/** an `outside the picture` claim, with the lane the report gave it (null: an older report gave none) */
+export interface OutsideClaim extends Claim { lane: Lane | null }
+
+/** S3 point 1: one change's untagged share, counted in components from the tags as given */
+export interface UntaggedShare {
+  run: string;
+  /** components this change builds (new or changed) */
+  building: number;
+  /** of those, tagged `none` (outside the picture) */
+  none: number;
+  /** of those, with no tag or a slug no revision ever had */
+  unassigned: number;
+}
+
+export interface WhereBox {
+  markers: BoxMarker[];
+  claims: Claim[];
+  touch: BoxTouch;
+  /** FCD-3: a mark that a still-running child gave, drawn in the outlined form */
+  provisional: boolean;
+}
 
 export interface WhereResult {
-  boxes: Record<string, { markers: BoxMarker[]; claims: Claim[] }>;
+  boxes: Record<string, WhereBox>;
   links: Array<LinkRef & { marker: LinkMarker }>;
   builtNotDrawn: Array<{ from: string; to: string; run: string }>;
+  /**
+   * S3 point 4 / R8: a change_map link with a NEIGHBOUR (reused/external) end joining two boxes
+   * that no bound link joins. The map names a neighbour; it does not prove a drawn link exists.
+   */
+  unprovenLinks: Array<{ from: string; to: string; run: string }>;
   /** R7: claims on a slug an earlier revision had and the latest does not */
   removedAfterBuild: Array<{ slug: string; claims: Claim[] }>;
-  outsidePicture: Claim[];
-  /** a missing tag, or a slug no revision ever had */
+  outsidePicture: OutsideClaim[];
+  /** a missing tag, or a slug no revision ever had — a gap, never filed into a lane */
   unassigned: Claim[];
+  /** S3 point 1: per change with a change_map */
+  untagged: UntaggedShare[];
+  /** finished children with no change_map: FCD-3's "Map this change" */
+  unmapped: Array<{ run: string; state: ChildState }>;
+  /** children not yet terminal: "N runs still building" */
+  stillBuilding: number;
 }
 
 const builds = (c: WhereComponent) => c.status !== "reused" && c.status !== "external";
+const laneOf = (c: WhereComponent): Lane | null => (c.none_kind === "check" || c.none_kind === "internal" ? c.none_kind : null);
+
+export function emptyWhere(): WhereResult {
+  return { boxes: {}, links: [], builtNotDrawn: [], unprovenLinks: [], removedAfterBuild: [], outsidePicture: [], unassigned: [], untagged: [], unmapped: [], stillBuilding: 0 };
+}
 
 /**
  * FC-6, row by row, against the LATEST approved revision. `children` are the runs that build
  * slices (the plan run is not one). Pure; an empty revision list judges nothing.
+ *
+ * Box status comes ONLY from the tags as given (FC-5): nothing here matches a component to a box
+ * by its name.
  */
 export function whereFold(revisions: readonly Pick<Revision, "boxes" | "links">[], children: readonly WhereChild[]): WhereResult {
   const latest = revisions[revisions.length - 1];
-  const result: WhereResult = { boxes: {}, links: [], builtNotDrawn: [], removedAfterBuild: [], outsidePicture: [], unassigned: [] };
+  const result = emptyWhere();
   if (!latest) return result;
   const slugs = new Set(latest.boxes.map((b) => b.slug));
   const everHad = new Set(revisions.flatMap((r) => r.boxes.map((b) => b.slug)));
   const terminal = (c: WhereChild) => c.state !== "running";
+  result.stillBuilding = children.filter((c) => !terminal(c)).length;
 
   // every component's claim, sorted into its row
   const claimsOn = new Map<string, Array<Claim & { child: WhereChild }>>();
+  const neighbourOf = new Set<string>();
   const removed = new Map<string, Claim[]>();
   for (const child of children) {
-    for (const comp of child.map?.components ?? []) {
+    if (!child.map) { if (terminal(child)) result.unmapped.push({ run: child.run, state: child.state }); continue; }
+    const share: UntaggedShare = { run: child.run, building: 0, none: 0, unassigned: 0 };
+    for (const comp of child.map.components) {
       const claim = { run: child.run, component: comp.id };
       const tag = comp.feature_box;
-      if (tag === "none") { if (builds(comp)) result.outsidePicture.push(claim); continue; }
-      if (tag === undefined || tag === "") { if (builds(comp)) result.unassigned.push(claim); continue; }
+      const building = builds(comp);
+      if (building) share.building++;
+      if (tag === "none") { if (building) { share.none++; result.outsidePicture.push({ ...claim, lane: laneOf(comp) }); } continue; }
+      if (tag === undefined || tag === "") { if (building) { share.unassigned++; result.unassigned.push(claim); } continue; }
       if (slugs.has(tag)) {
-        if (builds(comp)) claimsOn.set(tag, [...(claimsOn.get(tag) ?? []), { ...claim, child }]);
+        if (building) claimsOn.set(tag, [...(claimsOn.get(tag) ?? []), { ...claim, child }]);
+        else neighbourOf.add(tag);
       } else if (everHad.has(tag)) {
-        if (builds(comp)) removed.set(tag, [...(removed.get(tag) ?? []), claim]);
-      } else if (builds(comp)) result.unassigned.push(claim);
+        if (building) removed.set(tag, [...(removed.get(tag) ?? []), claim]);
+      } else if (building) { share.unassigned++; result.unassigned.push(claim); }
     }
+    result.untagged.push(share);
   }
   result.removedAfterBuild = [...removed].map(([slug, claims]) => ({ slug, claims }));
 
@@ -865,26 +928,31 @@ export function whereFold(revisions: readonly Pick<Revision, "boxes" | "links">[
       else if (naming.some((c) => c.state === "succeeded")) markers.push("not-built");
       else markers.push("not-built-run-failed");
     }
-    result.boxes[b.slug] = { markers, claims: claims.map(({ run, component }) => ({ run, component })) };
+    const touch: BoxTouch = claims.length > 0 ? "claimed" : neighbourOf.has(b.slug) ? "neighbour" : "untouched";
+    result.boxes[b.slug] = { markers, claims: claims.map(({ run, component }) => ({ run, component })), touch, provisional: claims.some((c) => !terminal(c.child)) };
   }
 
   // links: a change_map link joins two components; each end's box is that component's tag
-  const tagOf = (child: WhereChild, id: string) => {
-    const t = child.map?.components.find((c) => c.id === id)?.feature_box;
-    return t && slugs.has(t) ? t : null;
+  const endOf = (child: WhereChild, id: string): { slug: string; building: boolean } | null => {
+    const c = child.map?.components.find((x) => x.id === id);
+    const t = c?.feature_box;
+    return c && t && slugs.has(t) ? { slug: t, building: builds(c) } : null;
   };
   const shown: Array<{ from: string; to: string; run: string }> = [];
+  const viaNeighbour: Array<{ from: string; to: string; run: string }> = [];
   for (const child of children) {
     for (const l of child.map?.links ?? []) {
-      const from = tagOf(child, l.from), to = tagOf(child, l.to);
-      if (from && to && from !== to) shown.push({ from, to, run: child.run });
+      const from = endOf(child, l.from), to = endOf(child, l.to);
+      if (!from || !to || from.slug === to.slug) continue;
+      (from.building && to.building ? shown : viaNeighbour).push({ from: from.slug, to: to.slug, run: child.run });
     }
   }
   const joins = (a: string, b: string) => (s: { from: string; to: string }) => (s.from === a && s.to === b) || (s.from === b && s.to === a);
   const buildersOf = (slug: string) => new Set((claimsOn.get(slug) ?? []).map((c) => c.run));
   for (const link of latest.links) {
     let marker: LinkMarker;
-    if (shown.some(joins(link.from, link.to))) marker = "built";
+    // R8 (A): a neighbour named across a BOUND link proves that link from one map
+    if (shown.some(joins(link.from, link.to)) || viaNeighbour.some(joins(link.from, link.to))) marker = "built";
     else if (children.some((c) => (c.boxes.includes(link.from) || c.boxes.includes(link.to)) && !terminal(c))) marker = "pending";
     else {
       const a = buildersOf(link.from), b = buildersOf(link.to);
@@ -898,5 +966,98 @@ export function whereFold(revisions: readonly Pick<Revision, "boxes" | "links">[
   for (const s of shown) {
     if (!latest.links.some(joins(s.from, s.to)) && !result.builtNotDrawn.some(joins(s.from, s.to))) result.builtNotDrawn.push(s);
   }
+  // S3 point 4: a neighbour-only link with no bound link is "link unproven", never a drawn link
+  for (const s of viaNeighbour) {
+    if (latest.links.some(joins(s.from, s.to)) || result.builtNotDrawn.some(joins(s.from, s.to)) || result.unprovenLinks.some(joins(s.from, s.to))) continue;
+    result.unprovenLinks.push(s);
+  }
   return result;
+}
+
+/** S3 point 1: the figure a change's band line says, e.g. "4 of 9 parts of this change have no box (44%)" */
+export function untaggedLine(s: UntaggedShare): string {
+  const n = s.none + s.unassigned;
+  if (s.building === 0) return "This change builds no parts of its own";
+  const pct = Math.round((n / s.building) * 100);
+  if (n === 0) return `Every part of this change has a box (${s.building} of ${s.building})`;
+  return `${n} of ${s.building} part${s.building === 1 ? "" : "s"} of this change ${n === 1 ? "has" : "have"} no box (${pct}%)`;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * FCD-1's Review summary sentence: "6 of 7 boxes built · 1 drawn link missing · 2 unassigned".
+ * Only what is true is said; a part with nothing to report is left out.
+ */
+export function whereSummary(w: WhereResult): string {
+  const boxes = Object.values(w.boxes);
+  const parts: string[] = [];
+  if (boxes.length > 0) parts.push(`${boxes.filter((b) => b.markers.includes("claimed")).length} of ${plural(boxes.length, "box", "boxes")} built`);
+  const missing = w.links.filter((l) => l.marker === "drawn-not-built").length;
+  if (missing > 0) parts.push(`${plural(missing, "drawn link")} missing`);
+  if (w.builtNotDrawn.length > 0) parts.push(`${plural(w.builtNotDrawn.length, "link")} not drawn`);
+  const unproven = w.links.filter((l) => l.marker === "link-unproven").length + w.unprovenLinks.length;
+  if (unproven > 0) parts.push(`${plural(unproven, "link")} unproven`);
+  if (w.removedAfterBuild.length > 0) parts.push(`${plural(w.removedAfterBuild.length, "removed box", "removed boxes")} built`);
+  if (w.unassigned.length > 0) parts.push(`${w.unassigned.length} unassigned`);
+  if (w.stillBuilding > 0) parts.push(`${plural(w.stillBuilding, "run")} still building`);
+  return parts.join(" · ");
+}
+
+/**
+ * FCD-2's neutral drift count on the Features list: everything the lens flags as not matching
+ * the picture — drawn links missing, links not drawn, boxes not built (either kind), removed
+ * boxes that were built, and unassigned work. Unproven is not drift: nothing contradicts it.
+ */
+export function driftCount(w: WhereResult): number {
+  const notBuilt = Object.values(w.boxes).filter((b) => b.markers.includes("not-built") || b.markers.includes("not-built-run-failed")).length;
+  return w.links.filter((l) => l.marker === "drawn-not-built").length + w.builtNotDrawn.length + notBuilt + w.removedAfterBuild.length + w.unassigned.length;
+}
+
+/**
+ * FC-6 phase 2c: the repo-relative files a component's HOW IT'S BUILT bullets name. Structural
+ * and never fuzzy: a backticked token that looks like a path (has a `/` or a file extension),
+ * never an absolute path or one that climbs out with `..`. `:line` suffixes are dropped.
+ */
+export function filesOf(c: Pick<WhereComponent, "how">): string[] {
+  const out = new Set<string>();
+  for (const line of c.how ?? []) {
+    for (const m of line.matchAll(/`([^`\s]+)`/g)) {
+      let t = m[1]!.replace(/[),.;]+$/, "").replace(/:\d+(?:[-:]\d+)?$/, "");
+      if (t.startsWith("./")) t = t.slice(2);
+      if (t.startsWith("/") || t.startsWith("~") || t.split("/").includes("..") || /^[a-z]+:\/\//i.test(t)) continue;
+      const base = t.split("/").pop() ?? "";
+      const ext = base.match(/\.([a-z0-9]{1,6})$/i)?.[1]?.toLowerCase();
+      // a path has a file extension, and either a directory or an extension code is written in
+      if (!ext || /[()]/.test(t) || (!t.includes("/") && !CODE_EXT.has(ext))) continue;
+      out.add(t);
+    }
+  }
+  return [...out];
+}
+
+const CODE_EXT = new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "kt", "kts", "java", "py", "go", "rs", "rb", "css", "md", "json", "yml", "yaml", "toml", "sql", "sh", "html", "gradle", "swift"]);
+
+/** SM-D4's tier order, strongest first (map/types.ts `Tier`; repeated here so this file stays node-free) */
+export const TIER_ORDER = ["observed", "resolved", "syntactic", "evidence-checked", "unresolved"] as const;
+export type MapTier = (typeof TIER_ORDER)[number];
+
+/** each tier in the map's own words, printed verbatim under a claim — never upgraded */
+export const TIER_WORDS: Record<MapTier, string> = {
+  observed: "observed: seen running",
+  resolved: "resolved: proven by a compiler index",
+  syntactic: "syntactic: parsed, not run",
+  "evidence-checked": "evidence-checked: matched against its evidence",
+  unresolved: "unresolved: not proven",
+};
+
+/** the weakest of several tiers (a claim is only as strong as its weakest entity); null for none */
+export function weakestTier(tiers: readonly string[]): MapTier | null {
+  let worst = -1;
+  for (const t of tiers) {
+    const i = TIER_ORDER.indexOf(t as MapTier);
+    // a tier this file does not know is treated as the weakest: never upgrade what is not understood
+    worst = Math.max(worst, i < 0 ? TIER_ORDER.length - 1 : i);
+  }
+  return worst < 0 ? null : TIER_ORDER[worst]!;
 }

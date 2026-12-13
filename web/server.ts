@@ -365,6 +365,8 @@ export function createHowdahServer(opts: ServerOpts) {
     // HOW-115: the plan's launch (claimAndLaunchPlan) goes through the same spawn as every run
     repoNames: () => Object.keys(loadConfig(home).repos),
     spawnRun: (argv) => spawnCli(argv),
+    // HOW-116 (R16): which workspace a child worked in, so its map proof is grouped per repo
+    workspacePaths: () => { const c = loadConfig(home); return Object.fromEntries([...Object.entries(c.repos), ...Object.entries(c.folders)].map(([n, w]) => [n, w.path])); },
   };
   /**
    * HOW-122: a run's feature NAME, filled in from the feature's own log. The run's feature itself
