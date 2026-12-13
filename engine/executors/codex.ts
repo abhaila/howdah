@@ -41,6 +41,16 @@
  * check and was reported as an output contract violation — blaming the model. It is now a
  * `turn error` carrying codex's own message, gets no repair turn, and when codex says the
  * context window filled (`contextWindowExceeded`) it fails `context-exhausted` instead.
+ *
+ * HOW-97: an error RESPONSE to one of our own requests REJECTS it (`CodexRpcError`). It used to
+ * resolve with the error object, so a `turn/start` codex refused (a model it does not accept,
+ * an exhausted quota) was ignored and the executor waited for a `turn/completed` that never
+ * comes — the run said "running" forever. Now the attempt fails at once with `turn error:
+ * <codex's message>`; a quota message there still reads as rate-limited (RATE_LIMIT_TEXT), so
+ * the engine's allowance hop applies as before. And no codex turn waits forever any more: it
+ * gets a default ceiling (DEFAULT_TURN_TIMEOUT_MS) when its node sets none, and an idle
+ * watchdog (DEFAULT_IDLE_TIMEOUT_MS of no app-server event, not counting a tool call in flight
+ * or an operator ask). Both kill the group and park `turn-timeout`, which never hops harnesses.
  */
 import { agentEnvironment, environmentFiles } from "./agent-env";
 import { writeFileSync } from "node:fs";
@@ -64,7 +74,18 @@ import { isAllowReply } from "./reply";
 import { effectiveCwd } from "./worktree";
 import { readWorktreeRecord } from "./worktree-record";
 import { endGroup, killGroup, writeFrame } from "./shell";
-import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
+import {
+  DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_TURN_TIMEOUT_MS, IdleWatch, ToolWatch, TurnCeiling,
+  idleTimeoutReason, stuckReason, turnTimeoutReason, type StuckThresholds,
+} from "./stuck";
+
+/** HOW-97: codex answered one of our requests with a JSON-RPC error — codex's own words */
+export class CodexRpcError extends Error {
+  constructor(readonly method: string, readonly codexMessage: string) {
+    super(`${method}: ${codexMessage}`);
+    this.name = "CodexRpcError";
+  }
+}
 
 export interface CodexExecutorOpts {
   /** HOW-56 T5: copies → text, so the outputs check can judge a `graph.draft` (outputs.ts) */
@@ -92,6 +113,10 @@ export interface CodexExecutorOpts {
   stuck?: StuckThresholds;
   /** HOW-98: grace between SIGTERM and SIGKILL to the app-server's process group (default 2000ms) */
   killGraceMs?: number;
+  /** HOW-97: the turn ceiling when the node sets no `turnTimeoutMs` (default DEFAULT_TURN_TIMEOUT_MS) */
+  turnTimeoutMs?: number;
+  /** HOW-97: silence from the app-server before a turn is stopped (default DEFAULT_IDLE_TIMEOUT_MS) */
+  idleTimeoutMs?: number;
 }
 
 /**
@@ -179,14 +204,15 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     })();
 
     let rpcId = 0;
-    const pending = new Map<number, (result: any) => void>();
+    const pending = new Map<number, { resolve: (result: any) => void; reject: (err: Error) => void; method: string }>();
     const request = (method: string, params: unknown): Promise<any> => {
       const id = ++rpcId;
       // HOW-98: a guarded write; a request that never reached the pipe fails now rather than
       // waiting for a reply that cannot come
       if (!writeFrame(proc.stdin, JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"))
         return Promise.reject(new Error(`the harness exited before ${method} could be sent`));
-      return new Promise((resolve) => pending.set(id, resolve));
+      idle.start(); // HOW-97: from the first request on, silence is counted
+      return new Promise((resolve, reject) => pending.set(id, { resolve, reject, method }));
     };
 
     let index = 0;
@@ -210,6 +236,8 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     let rpcFault: string | undefined;
     let notice: string | undefined;
     let turnCompleted = false;
+    /** HOW-97: codex's message when it answered one of our requests with an error (the attempt's end) */
+    let refused: string | undefined;
     /** HOW-14: codex's own message for a turn that completed with status "failed" */
     let turnFailed: string | undefined;
     /** HOW-14: codex said the context window filled (on the failed turn, or an error notice) */
@@ -228,8 +256,16 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       });
     // HOW-38: stuck detection (warn + stop; codex gets no mid-turn reminder) and the ceiling
     const watch = new ToolWatch({ harness: "codex", log, node: nodeId, visit, thresholds: opts.stuck, note: (t) => chunk("text", t), enabled: agentConfig?.stuckDetection !== false });
-    const ceiling = new TurnCeiling(agentConfig?.turnTimeoutMs, () => killGroup(proc.pid));
+    // HOW-97: a codex turn always has a ceiling — the node's, else the default
+    const ceilingMs = agentConfig?.turnTimeoutMs ?? opts.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+    const ceiling = new TurnCeiling(ceilingMs, () => killGroup(proc.pid));
     ceiling.start();
+    const idleMs = opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    const idle = new IdleWatch(idleMs, () => killGroup(proc.pid));
+    /** HOW-97: tool calls in flight (ours and sub-agents'); the idle watch holds while any is open */
+    const openTools = new Set<string>();
+    const toolOpened = (id: string) => { if (openTools.size === 0) idle.pause(); openTools.add(id); };
+    const toolClosed = (id: string) => { if (openTools.delete(id) && openTools.size === 0) idle.resume(); };
 
     let harnessGone = false;
     void proc.exited.then(() => { harnessGone = true; }, () => { harnessGone = true; });
@@ -248,6 +284,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       // durable BEFORE delivered (engine/attention.ts): the record outlives a kill -9
       const raised = log.append({ type: "attention-raised", node: nodeId, visit, reason, ask });
       ceiling.pause(); // a human's thinking time is not the agent's (HOW-38)
+      idle.pause(); // nor is it silence from the harness (HOW-97)
       await center.raise({ run: runId, node: nodeId, visit, reason }).catch(() => {});
       const deadline = opts.askTimeoutMs === undefined ? null : Date.now() + opts.askTimeoutMs;
       for (;;) {
@@ -255,6 +292,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
         const resolved = readLog(log.path).find((e) => e.type === "attention-resolved" && e.seq > raised.seq && e.node === nodeId && e.visit === visit); // HOW-73: a sibling branch may be asking too
         if (resolved && resolved.type === "attention-resolved") {
           ceiling.start();
+          idle.resume();
           return { ok: true, reply: (resolved.reply ?? "").trim(), answers: resolved.answers };
         }
         if (harnessGone) return { ok: false, reason: `the harness exited while it was waiting for you to answer: ${reason}` };
@@ -361,7 +399,9 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
         if (ev.type === "tool_call") {
           const summary = JSON.stringify(ev.input).slice(0, 400);
           chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
+          toolOpened(`${from}:${ev.id}`);
         } else if (ev.type === "tool_result") {
+          toolClosed(`${from}:${ev.id}`);
           chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
           if (watch.result(ev.id, ev.is_error === true, ev.content)?.kind === "stop") killGroup(proc.pid);
         } else if (ev.type === "error") {
@@ -376,12 +416,16 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
         for (const record of parser.push(bytes)) {
           if (!record.ok) continue;
           const raw = record.value as Record<string, any>;
+          idle.touch(); // HOW-97: the app-server said something
 
-          // RPC responses to our requests
+          // RPC responses to our requests; an error REJECTS (HOW-97), it is not a result
           if (raw.id !== undefined && raw.method === undefined) {
-            pending.get(Number(raw.id))?.(raw.result ?? raw.error);
+            const waiting = pending.get(Number(raw.id));
             pending.delete(Number(raw.id));
-            if (raw.error) rpcFault = String(raw.error.message ?? "codex rpc error");
+            if (raw.error) {
+              rpcFault = String(raw.error.message ?? "codex rpc error");
+              waiting?.reject(new CodexRpcError(waiting.method, rpcFault));
+            } else waiting?.resolve(raw.result);
             continue;
           }
           // a notification from a thread we did not open is a sub-agent's (header comment)
@@ -409,9 +453,11 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
                 const summary = JSON.stringify(ev.input).slice(0, 400);
                 chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
                 ran.call(ev.id, ev.name, ev.input);
+                toolOpened(ev.id);
                 break;
               }
               case "tool_result":
+                toolClosed(ev.id);
                 chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
                 ran.result(ev.id, ev.content);
                 if (watch.result(ev.id, ev.is_error === true, ev.content)?.kind === "stop") killGroup(proc.pid);
@@ -454,7 +500,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       }
       turnDone(); // stream closed
       // a killed app-server (HOW-38) answers nothing more: release every request still waiting
-      for (const resolve of pending.values()) resolve(undefined);
+      for (const { resolve } of pending.values()) resolve(undefined);
       pending.clear();
     })();
 
@@ -502,11 +548,15 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
         await runTurn(buildRepairInstruction(writeKeys, refused));
       }
     } catch (err) {
+      // HOW-97: codex REFUSED a request (turn/start with a model it does not take, a spent
+      // quota…): the attempt fails below with codex's own words, never by waiting
+      if (err instanceof CodexRpcError) refused = err.codexMessage;
       // HOW-38: an app-server WE killed fails whatever it was doing; that is the timeout or the
       // stuck streak speaking, reported below — anything else is a real fault
-      if (!ceiling.fired && !watch.stopped && !stopped) throw err;
+      else if (!ceiling.fired && !idle.fired && !watch.stopped && !stopped) throw err;
     } finally {
       ceiling.clear();
+      idle.clear();
       selfExit = proc.exitCode; // non-null here = it died before we asked it to
       // HOW-98: the app-server and everything it started (MCP servers, a dev server a command
       // left running) end with the attempt; a server that ignores SIGTERM is SIGKILLed, so the
@@ -524,7 +574,12 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       log.append({ type: "turn-finalized", node: nodeId, visit, turn: t, usage: turnUsages[t - 1] ?? (t === Math.max(turn, 1) ? usageDelta(totals, totalsBefore) : undefined) });
     // HOW-38: WE ended it — before the startup check, whose exit reading would be ours
     if (ceiling.fired) {
-      const reason = turnTimeoutReason(agentConfig!.turnTimeoutMs!);
+      const reason = turnTimeoutReason(ceilingMs);
+      chunk("text", `\n[${reason}]`);
+      return { status: "failed", writes: {}, reason, code: "turn-timeout" };
+    }
+    if (idle.fired) {
+      const reason = idleTimeoutReason(idleMs);
       chunk("text", `\n[${reason}]`);
       return { status: "failed", writes: {}, reason, code: "turn-timeout" };
     }
@@ -561,8 +616,9 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       chunk("text", `\n[turn error: ${turnFailed}]`);
       return { status: "failed", writes: {}, reason: `turn error: ${turnFailed}` };
     }
-    if (!turnCompleted) {
-      const why = rpcFault ?? notice ?? "app-server stream ended before turn/completed";
+    // HOW-97: a refused request ends the attempt even if a turn/completed raced in behind it
+    if (!turnCompleted || refused !== undefined) {
+      const why = refused ?? rpcFault ?? notice ?? "app-server stream ended before turn/completed";
       chunk("text", `\n[turn error: ${why}]`);
       return { status: "failed", writes: {}, reason: `turn error: ${why}` };
     }

@@ -966,4 +966,38 @@ describe("the prompt proof covers what is sent (system-map 0.1)", () => {
       for (const k of ["FAKE_CODEX_DROP_OUTPUTS", "FAKE_CODEX_RPC_FAULT"]) delete process.env[k];
     }
   }, 20000);
+
+  // HOW-97: codex REFUSING turn/start (an error response, then silence — the live shape) used
+  // to hang the run forever: the error resolved the request and the executor waited for a
+  // turn/completed that never comes. It must fail the attempt with codex's own words.
+  test("codex: an error answering turn/start fails the attempt with codex's words, at once (HOW-97)", async () => {
+    const said = "The 'gpt-x' model is not supported when using Codex with a ChatGPT account.";
+    process.env.FAKE_CODEX_TURN_START_ERROR = said;
+    try {
+      const { result, sent, events } = await runCapturing("codex");
+      expect(result).toMatchObject({ state: "parked", node: "draft" });
+      expect((result as { reason: string }).reason).toContain(`turn error: ${said}`);
+      const park = events.filter((e) => e.type === "attention-raised").at(-1);
+      expect(park).toMatchObject({ node: "draft" });
+      expect((park as { reason: string }).reason).toContain(`turn error: ${said}`);
+      expect(events.some((e) => e.type === "chunk" && e.content.includes(`[turn error: ${said}]`))).toBe(true);
+      expect(sent).toHaveLength(1); // no repair turn asked of a thread that refused us
+    } finally {
+      delete process.env.FAKE_CODEX_TURN_START_ERROR;
+    }
+  }, 15000);
+
+  test("codex: a quota refusal of turn/start still takes the allowance fallback (HOW-97)", async () => {
+    process.env.FAKE_CODEX_TURN_START_ERROR = "You've hit your usage limit. Upgrade to Pro or try again later.";
+    try {
+      const { result, renders } = await runCapturing("codex");
+      expect(result).toEqual({ state: "finished", outcome: "success" });
+      // the draft was re-run on another harness as a fresh visit, not parked on codex
+      const drafts = renders.filter((r) => r.node === "draft");
+      expect(drafts[0]).toMatchObject({ harness: "codex", visit: 1 });
+      expect(drafts.at(-1)!.harness).not.toBe("codex");
+    } finally {
+      delete process.env.FAKE_CODEX_TURN_START_ERROR;
+    }
+  }, 20000);
 });
