@@ -733,7 +733,9 @@ export function featureName(featuresDir: string, id: string): string | null {
 export function featureRuns(ctx: FeatureCtx, id: string): FeatureRunView[] {
   if (!existsSync(ctx.runsDir)) return [];
   const out: FeatureRunView[] = [];
-  for (const runId of readdirSync(ctx.runsDir)) {
+  // sorted: readdir order is the filesystem's (name order on APFS, hash order on ext4), and the
+  // Review tab and map proof list runs in this order, so it must not depend on the machine
+  for (const runId of readdirSync(ctx.runsDir).sort()) {
     const tag = runTag(ctx.runsDir, runId);
     if (!tag || tag.feature !== id) continue;
     const info = ctx.runInfo(runId);
