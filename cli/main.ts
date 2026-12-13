@@ -27,13 +27,14 @@
 import { userHookReport } from "../engine/executors/agent-env";
 import { softStop, steer } from "../engine/steer";
 import { waiveCriterion, waiveUnprovable } from "../engine/acceptance-decision";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, writeFileSync } from "node:fs";
 import { loadRunReport } from "../web/report";
 import { join } from "node:path";
 import { Engine, pinnedHarness } from "../engine/run";
 import { chooseGraph, resumeGraph, type GraphChoice } from "../engine/graph-pin";
 import { liveExecutors, stubExecutors } from "../engine/executors";
-import { EventLog, readLog } from "../log/write";
+import { CorruptLogError, EventLog, readLog } from "../log/write";
+import { crashBackoffUntil, guardRunner } from "../engine/runner-crash";
 import { AttentionCenter, notifierStatus, osNotifier, writeHeartbeat, type NotifierStatus } from "../engine/attention";
 import { replayState } from "../engine/replay";
 import { Reconciler, readsForgeFacts } from "../engine/reconcile";
@@ -49,7 +50,7 @@ import { loadTuning } from "../config/tuning";
 import { normalizeRunName } from "../core/run-name";
 import {
   readControl, writeControl, clearControl, interruptRunner, markPaused, resolveReply, runnerAlive, supervisorShouldResume, jumpMissingReads, jumpRefusal, forceReleaseRunner,
-  runnerHolder, raiseRunnerLock,
+  runnerHolder, raiseRunnerLock, raiseCorruptLog,
   approve, sendFeedback, pinComment, redesign, afterDecision, clearAsks, type DecisionResult,
   resolveEffect, EFFECT_VERDICTS, type EffectVerdict,
 } from "../engine/control";
@@ -127,8 +128,19 @@ function harnessSettings(): { default?: string; fallbackChain?: string[] } {
   return { default: config.defaultHarness, fallbackChain: config.fallbackChain };
 }
 
+/**
+ * Start a detached `resume <run>`. HOW-91: its stderr goes to `runs/<id>/resume.stderr.log`
+ * (appended) — a runner that crashes used to leave its message nowhere at all.
+ */
 function spawnResume(runId: string): void {
-  Bun.spawn(["bun", import.meta.path, "resume", runId], { env: { ...process.env }, stdout: "ignore", stderr: "ignore" }).unref();
+  const runDir = join(runsDir, runId);
+  let fd: number | "ignore" = "ignore";
+  try { if (existsSync(runDir)) fd = openSync(join(runDir, "resume.stderr.log"), "a"); } catch { /* still spawn */ }
+  try {
+    Bun.spawn(["bun", import.meta.path, "resume", runId], { env: { ...process.env }, stdout: "ignore", stderr: fd }).unref();
+  } finally {
+    if (typeof fd === "number") closeSync(fd);
+  }
 }
 
 /** HOW-12: lift `--verify <cmd>` out of a `workspace` argv; a flag with no value is an error. */
@@ -239,6 +251,51 @@ function raiseParkAttention(runId: string) {
   };
 }
 
+/** the body of a resume that can CRASH the runner — guarded by resumeCommand (HOW-91) */
+async function runResume(
+  runId: string,
+  runDir: string,
+  started: NonNullable<ReturnType<typeof replayState>["started"]>,
+  choice: GraphChoice | undefined,
+): Promise<{ result: import("../engine/run").RunState } | { refused: string }> {
+  const path = join(runDir, "run.jsonl");
+  const registry = await loadRegistry(base, ROOT);
+  const graph = registry.graphs[started.graph];
+  if (!graph) {
+    const broken = registry.problems.find((p) => p.name === started.graph);
+    throw new Error(
+      broken
+        ? `run ${runId} uses local graph "${broken.name}", which no longer loads: ${broken.error}`
+        : `run ${runId} uses unknown graph "${started.graph}"`,
+    );
+  }
+  // HOW-90: the operator's answer to a graph-changed park goes on the record first, and every
+  // resume after it — this one, `up`, a reply route, a jump — runs on the graph it chose
+  if (choice) {
+    const chosen = chooseGraph(runDir, choice, graph);
+    if (!chosen.ok) return { refused: chosen.message };
+  }
+  const runGraph = resumeGraph(runDir, readLog(path), graph);
+  const pinned = pinnedHarness(readLog(path));
+  const engine: Engine = new Engine(runGraph, {
+    dir: runDir,
+    executors: executors(),
+    promptsDir: promptSearchPath(base, ROOT),
+    cwd: started.cwd,
+    folderKind: started.folder_kind,
+    diagnosticsCommandFor: (repoPath) => diagnosticsCommandFor(loadConfig(base), repoPath), // HOW-39
+    // the launch overrides survive resume; a later harness-pinned event replaces the harness
+    overrides: { ...(started.overrides ?? {}), ...(pinned ? { harness: pinned } : {}) } as import("../core/graph").AgentConfig,
+    tuning: loadTuning(base)[started.graph],
+    harnesses: harnessSettings(),
+    control: () => readControl(runDir),
+    beforeNode: reconcilerHook(runDir, () => engine),
+    probe: async () => "unknown", // ambiguous side effects park for `howdah resolve-effect`
+    whileHeld: raiseParkAttention(runId),
+  });
+  return { result: await engine.resume() };
+}
+
 /**
  * `resume <run> [--force] [--graph pinned|current]`. When another runner holds the run: a genuine live runner owns it
  * (exit 0, nothing to do); a holder that is NOT this run's runner (a legacy lock naming some
@@ -258,41 +315,15 @@ export async function resumeCommand(runId: string, opts: { force?: boolean; grap
   const replayed = replayState(readLog(path));
   if (!replayed.started) throw new Error(`${runId}: empty log`);
   if (replayed.finished) return void console.log(`run ${runId} already finished: ${replayed.finished.outcome}`);
-  const registry = await loadRegistry(base, ROOT);
-  const graph = registry.graphs[replayed.started.graph];
-  if (!graph) {
-    const broken = registry.problems.find((p) => p.name === replayed.started!.graph);
-    throw new Error(
-      broken
-        ? `run ${runId} uses local graph "${broken.name}", which no longer loads: ${broken.error}`
-        : `run ${runId} uses unknown graph "${replayed.started!.graph}"`,
-    );
-  }
-  // HOW-90: the operator's answer to a graph-changed park goes on the record first, and every
-  // resume after it — this one, `up`, a reply route, a jump — runs on the graph it chose
-  if (opts.graph) {
-    const chosen = chooseGraph(runDir, opts.graph, graph);
-    if (!chosen.ok) throw new Error(chosen.message);
-  }
-  const runGraph = resumeGraph(runDir, readLog(path), graph);
-  const pinned = pinnedHarness(readLog(path));
-  const engine: Engine = new Engine(runGraph, {
-    dir: runDir,
-    executors: executors(),
-    promptsDir: promptSearchPath(base, ROOT),
-    cwd: replayed.started.cwd,
-    folderKind: replayed.started.folder_kind,
-    diagnosticsCommandFor: (repoPath) => diagnosticsCommandFor(loadConfig(base), repoPath), // HOW-39
-    // the launch overrides survive resume; a later harness-pinned event replaces the harness
-    overrides: { ...(replayed.started.overrides ?? {}), ...(pinned ? { harness: pinned } : {}) } as import("../core/graph").AgentConfig,
-    tuning: loadTuning(base)[replayed.started.graph],
-    harnesses: harnessSettings(),
-    control: () => readControl(runDir),
-    beforeNode: reconcilerHook(runDir, () => engine),
-    probe: async () => "unknown", // ambiguous side effects park for `howdah resolve-effect`
-    whileHeld: raiseParkAttention(runId),
-  });
-  const result = await engine.resume();
+  // HOW-91: from here on a throw is the RUNNER crashing (a graph that no longer loads, a lock
+  // timeout, a reconcile hook): it goes on the record, and the third in a row parks the run.
+  // An operator's refused `--graph` choice is input, not a crash, and stays outside the count.
+  const started = replayed.started;
+  const outcome = await guardRunner(runDir, { runId, attentionDir: join(base, "attention"), notifiers: [osNotifier] }, () =>
+    runResume(runId, runDir, started, opts.graph),
+  );
+  if ("refused" in outcome) throw new Error(outcome.refused);
+  const result = outcome.result;
   if (result.state === "busy") {
     // another live runner holds this run (`up`, a decision route and a resume can race): it owns it
     if (result.holder.genuine)
@@ -399,7 +430,8 @@ export async function upCommand(opts: { intervalMs?: number; once?: boolean } = 
     for (const id of ids) {
       const runDir = join(runsDir, id);
       try {
-        const replayed = replayState(readLog(join(runDir, "run.jsonl")));
+        const events = readLog(join(runDir, "run.jsonl"));
+        const replayed = replayState(events);
         if (runnerAlive(runDir)) {
           // a lock held by something that is not this run's runner never resolves by itself:
           // say so (once) instead of skipping the run silently every tick. HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106)
@@ -410,15 +442,17 @@ export async function upCommand(opts: { intervalMs?: number; once?: boolean } = 
         // parked = awaiting the human (the reply/decision flow resumes it); paused or a control
         // command = the operator holds it. A DECIDED awaiting-approval park is not parked (D17).
         if (!supervisorShouldResume(replayed, readControl(runDir))) continue;
+        // HOW-91: a runner that just crashed is retried with backoff, not every tick; the
+        // crash that exhausts the budget has already parked it (engine/runner-crash.ts)
+        const until = crashBackoffUntil(events);
+        if (until !== null && Date.now() < until) continue;
         console.log(`resuming dead run ${id}`);
-        const child = Bun.spawn(["bun", import.meta.path, "resume", id], {
-          env: { ...process.env },
-          stdout: "ignore",
-          stderr: "ignore",
-        });
-        child.unref();
-      } catch {
-        /* torn log mid-write — next tick */
+        spawnResume(id);
+      } catch (err) {
+        // readLog tolerates a torn tail, so a throw here is real: a log corrupt in its middle
+        // rings once (HOW-91); anything else is said, never swallowed
+        if (err instanceof CorruptLogError) await raiseCorruptLog(join(base, "attention"), [osNotifier], id, err);
+        else console.error(`howdah up: ${id}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
     if (opts.once) return;

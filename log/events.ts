@@ -104,7 +104,14 @@ export type ParkCode =
    * operator chooses `resume <run> --graph pinned` (continue on the pinned graph) or
    * `--graph current` (migrate), recorded as `graph-chosen`; or jumps / aborts.
    */
-  | "graph-changed";
+  | "graph-changed"
+  /**
+   * HOW-91: the RUNNER PROCESS itself threw — a broken graph, a lock timeout, a reconcile hook
+   * — `MAX_RUNNER_CRASHES` times in a row (engine/runner-crash.ts), so the supervisor stopped
+   * restarting it. Not a step's failure: nothing the agent did. A reply cannot fix it — a human
+   * fixes the cause the reason quotes, then resumes (a fresh crash budget) or aborts.
+   */
+  | "engine-error";
 
 export type ResolutionSource = "operator" | "resume";
 
@@ -345,6 +352,20 @@ export type RunEvent =
       retry: number;
       budget: number;
       head: string | null;
+    }
+  | {
+      /**
+       * HOW-91: a runner process (`resume`, spawned by `up`, a route or the CLI) threw outside
+       * the engine's own error handling and exited — appended by engine/runner-crash.ts before
+       * the process dies, so the crash is on the record instead of only on a stderr nobody
+       * reads. Consecutive ones (no `node-finished` between) are the supervisor's crash budget:
+       * it backs off between them and parks `engine-error` after the last. `node` is where the
+       * run stood, when replay knew.
+       */
+      type: "runner-crashed";
+      error: string;
+      stack?: string;
+      node?: string;
     }
   | {
       /**

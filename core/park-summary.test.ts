@@ -44,7 +44,7 @@ describe("parkSummary", () => {
   });
 
   test("every summary is short enough for a list row and ends its sentence", () => {
-    for (const code of ["attempt-failed", "harness-unauthenticated", "context-exhausted", "stuck", "turn-timeout", "tools-unsupported", "executor-threw", "max-visits", "no-edge", "max-steps", "ambiguous-effect", "awaiting-approval", "approval-missing", "stale-base", "paused-by-operator", "acceptance-unmet", "no-progress", "repair-stalled"]) {
+    for (const code of ["attempt-failed", "harness-unauthenticated", "context-exhausted", "stuck", "turn-timeout", "tools-unsupported", "executor-threw", "max-visits", "no-edge", "max-steps", "ambiguous-effect", "awaiting-approval", "approval-missing", "stale-base", "paused-by-operator", "acceptance-unmet", "no-progress", "repair-stalled", "graph-changed", "engine-error"]) {
       const s = parkSummary({ code, node: "delivery.address_reviews" });
       expect(s.label.length, code).toBeLessThanOrEqual(22);
       expect(s.title.endsWith("."), code).toBe(true);

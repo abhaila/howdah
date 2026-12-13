@@ -145,7 +145,8 @@ graphs/<name>.ts  ──▶ Engine (engine/run.ts) ──▶ executor per node k
 State lives on disk only — no database. `$HOWDAH_HOME/{config.json, tuning.json,
 heartbeat.json, attention/, repos/<repo>/worktrees/<run-id>/, runs/<run-id>/}`; a run dir holds `run.jsonl`
 (append-only event log), `prompts/` (prompts pinned at start), `worktree.json`,
-`control.json`, `runner.pid`.
+`control.json`, `runner.pid`, `resume.stderr.log` (HOW-91: the stderr of every detached
+resume — `up`, a decision route, the viewer — appended).
 
 ### The load-bearing invariants
 
@@ -384,6 +385,17 @@ Break one of these and the design stops working, so check them before changing t
 - **Nothing dead-ends silently.** A failed attempt, an exhausted condition set, `maxVisits`,
   or an ambiguous effect all *park* the run with a reason (`attention-raised`) and wait for a
   human. Parking is normal control flow, not an error path.
+- **A runner that crashes is on the record, and one that keeps crashing parks (HOW-91).** A
+  resume that throws outside the engine's own handling (a graph that no longer loads, a log-lock
+  timeout, a reconcile hook before `node-started`) is wrapped by `guardRunner`
+  (engine/runner-crash.ts): it appends `runner-crashed` with the error and rethrows, so exit 1
+  and the stderr message are unchanged. Consecutive crashes are counted FROM THE LOG (back to the
+  last `node-finished`, operator jump or `engine-error` park), `up` waits 30s then 2m between
+  them (`crashBackoffUntil`), and the third parks `engine-error` in the same locked write as its
+  crash — Temporal's workflow-task-failure rule. An operator's resume after that park starts a
+  fresh budget. `up` no longer swallows a read error: a log corrupt in its MIDDLE
+  (`CorruptLogError`; a torn tail is still legal) rings once as `<run>:log-corrupt:0`, and
+  anything else is printed.
 - **A harness that never started is not the agent's fault.** Agent executors read the CLI's
   own exit code: a process that died without speaking the protocol is classified by
   `engine/executors/harness-failure.ts`, not passed to the outputs check, or a logged-out CLI

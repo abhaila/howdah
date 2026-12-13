@@ -208,6 +208,18 @@ export class LogTail {
   }
 }
 
+/**
+ * HOW-91: a log with an unparseable line that is NOT its final one — never a torn write, so
+ * it will not heal by waiting. Typed so the supervisor can raise attention for it instead of
+ * skipping the run every tick forever; the message is unchanged.
+ */
+export class CorruptLogError extends Error {
+  constructor(readonly path: string, readonly line: number | null, message: string) {
+    super(message);
+    this.name = "CorruptLogError";
+  }
+}
+
 export function readLog(path: string): LoggedEvent[] {
   if (!existsSync(path)) return [];
   const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.length > 0);
@@ -217,7 +229,7 @@ export function readLog(path: string): LoggedEvent[] {
       events.push(JSON.parse(lines[i]!) as LoggedEvent);
     } catch (err) {
       if (i === lines.length - 1) break; // torn tail from a mid-write crash — legal
-      throw new Error(`${path}:${i + 1}: corrupt event line`);
+      throw new CorruptLogError(path, i + 1, `${path}:${i + 1}: corrupt event line`);
     }
   }
   return events;
@@ -267,7 +279,7 @@ function parseTail(buf: Buffer, start: number, path: string): Tail | undefined {
       if (seq !== undefined) {
         return { seq, truncateTo, unterminated: isFinal && !endsWithNewline };
       }
-      if (!isFinal) throw new Error(`${path}: corrupt event line before the tail (byte ${start + lineStart})`);
+      if (!isFinal) throw new CorruptLogError(path, null, `${path}: corrupt event line before the tail (byte ${start + lineStart})`);
       truncateTo = start + lineStart; // torn tail: cut it, never append after it
       isFinal = false;
     }

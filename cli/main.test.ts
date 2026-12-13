@@ -4,12 +4,12 @@
  * CLI-vs-web race on one proposal round.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { consumeAndRedraw, seedAwaitingRun } from "../engine/slice-decision.fixtures";
 import { claimRunner, releaseRunner } from "../engine/control";
-import { EventLog } from "../log/write";
+import { EventLog, readLog } from "../log/write";
 import { processStart } from "../log/lockfile";
 import { AttentionCenter } from "../engine/attention";
 import { notifierCheck, splitProposalFlag } from "./main";
@@ -298,4 +298,61 @@ describe("doctor: clickable notifications (HOW-68 D18)", () => {
     // doctor probes whatever CLIs this machine has; give a slow runner room (the row itself
     // names terminal-notifier whether or not it is installed, so PATH does not decide the test)
   }, 30_000);
+});
+
+describe("a crashing runner is seen, backed off and parked (HOW-91)", () => {
+  const seedMissingGraph = (runsDir: string, id: string) => {
+    const runDir = join(runsDir, id);
+    new EventLog(join(runDir, "run.jsonl")).append({ type: "run-started", graph: "no-such-graph", inputs: {}, pinned_prompts: {} });
+    return { runDir, events: () => readLog(join(runDir, "run.jsonl")) };
+  };
+
+  test("`resume` of a run whose graph is gone: exit 1 each time, recorded each time, parked engine-error on the third", async () => {
+    const { base, runsDir } = home();
+    const run = seedMissingGraph(runsDir, "gone");
+    for (let i = 1; i <= 3; i++) {
+      const r = await cli(base, "resume", "gone");
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain('uses unknown graph "no-such-graph"');
+      expect(run.events().filter((e) => e.type === "runner-crashed")).toHaveLength(i);
+    }
+    const park = run.events().findLast((e) => e.type === "attention-raised");
+    expect(park).toMatchObject({ code: "engine-error", reason: expect.stringContaining('unknown graph "no-such-graph"') });
+    expect(new AttentionCenter(join(base, "attention"), []).pending()).toHaveLength(1);
+  }, 60_000);
+
+  test("`up` writes the spawned resume's stderr into the run dir, then waits out the backoff instead of respawning", async () => {
+    const { base, runsDir } = home();
+    const run = seedMissingGraph(runsDir, "crashy");
+    const stderrLog = join(run.runDir, "resume.stderr.log");
+    expect((await cli(base, "up", "--once")).code).toBe(0);
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && !(existsSync(stderrLog) && readFileSync(stderrLog, "utf8").includes("unknown graph") && run.events().some((e) => e.type === "runner-crashed")))
+      await Bun.sleep(100);
+    expect(readFileSync(stderrLog, "utf8")).toContain('uses unknown graph "no-such-graph"');
+    expect(run.events().filter((e) => e.type === "runner-crashed")).toHaveLength(1);
+    // inside the 30s backoff: the next tick spawns nothing
+    const before = readFileSync(stderrLog, "utf8");
+    expect((await cli(base, "up", "--once")).stdout).not.toContain("resuming dead run crashy");
+    await Bun.sleep(1500);
+    expect(readFileSync(stderrLog, "utf8")).toBe(before);
+    expect(run.events().filter((e) => e.type === "runner-crashed")).toHaveLength(1);
+  }, 60_000);
+
+  test("`up` rings once for a log corrupt in its middle; a torn final line is still resumed", async () => {
+    const { base, runsDir } = home();
+    const bad = join(runsDir, "bad");
+    new EventLog(join(bad, "run.jsonl")).append({ type: "run-started", graph: "write-doc", inputs: { goal: "g", work: "w" }, pinned_prompts: {} });
+    const good = readFileSync(join(bad, "run.jsonl"), "utf8");
+    writeFileSync(join(bad, "run.jsonl"), `${good}{not json\n${good.replace('"seq":1', '"seq":2')}`);
+    const torn = join(runsDir, "torn");
+    new EventLog(join(torn, "run.jsonl")).append({ type: "run-started", graph: "write-doc", inputs: { goal: "g", work: "w" }, pinned_prompts: {} });
+    writeFileSync(join(torn, "run.jsonl"), `${readFileSync(join(torn, "run.jsonl"), "utf8")}{"seq":2,"ts":"2026`);
+    await cli(base, "up", "--once");
+    await cli(base, "up", "--once");
+    const pending = new AttentionCenter(join(base, "attention"), []).pending();
+    expect(pending).toEqual([expect.objectContaining({ id: "bad:log-corrupt:0", run: "bad", reason: expect.stringContaining("run.jsonl:2: corrupt event line") })]);
+    expect(existsSync(join(torn, "resume.stderr.log"))).toBe(true); // spawned: the torn tail is legal
+    expect(existsSync(join(bad, "resume.stderr.log"))).toBe(false);
+  }, 60_000);
 });

@@ -53,7 +53,7 @@
  * The port compared against is the BOUND one (server.port), so port 0 works and a port
  * change cannot lock the UI out of its own writes.
  */
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { timingSafeEqual } from "node:crypto";
@@ -280,10 +280,19 @@ export function createHowdahServer(opts: ServerOpts) {
       : loadRegistry(home, root);
   const launchResume =
     opts.resumeRun ??
-    ((id: string) =>
-      Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), "resume", id], {
-        stdout: "ignore", stderr: "ignore", env: { ...process.env },
-      }).unref());
+    ((id: string) => {
+      // HOW-91: the runner's stderr lands in the run dir (cli/main.ts spawnResume does the
+      // same; web does not import the CLI), so a crash says why somewhere a human can read
+      let fd: number | "ignore" = "ignore";
+      try { if (existsSync(join(opts.runsDir, id))) fd = openSync(join(opts.runsDir, id, "resume.stderr.log"), "a"); } catch { /* still spawn */ }
+      try {
+        Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), "resume", id], {
+          stdout: "ignore", stderr: fd, env: { ...process.env },
+        }).unref();
+      } finally {
+        if (typeof fd === "number") closeSync(fd);
+      }
+    });
   /**
    * HOW-49: the live worktree probe. Only a run with a step in flight AND a proven runner is a
    * target — a dead run's worktree is not "live", and the rail's reconciler reading already
