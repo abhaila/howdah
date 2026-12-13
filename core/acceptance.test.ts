@@ -194,3 +194,54 @@ describe("HOW-59: how each criterion is checked", () => {
     });
   });
 });
+
+describe("HOW-83: a weakened suite flips no tests row", () => {
+  const row = (id: string, check: string | undefined, extra: Record<string, unknown> = {}) =>
+    ({ id, text: `text of ${id}`, source: "plan", passes: false, evidence: null, ...(check ? { check } : {}), ...extra });
+  const skipped = { kind: "skipped-test", file: "a.test.ts", detail: "1 test newly skipped" };
+  // what verify:run publishes when the author skipped the failing test: green at HEAD, red at base
+  const weakened = { outcome: "pass", output_tail: "", base: { outcome: "fail", commit: "b" }, integrity: { checked: true, base_commit: "b", findings: [skipped] } };
+  const clean = { ...weakened, integrity: { checked: true, base_commit: "b", findings: [] } };
+  const previous = [row("t", "tests"), row("c", "command")];
+  const flip = (id: string, check: string, evidence: unknown) => [...previous.filter((r) => r.id !== id), row(id, check, { passes: true, evidence })];
+
+  test("a tests row citing verify.result is refused, naming the finding", () => {
+    const p = acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: weakened });
+    expect(p).toContain('criterion "t" cites verify.result, but the test-integrity check found the suite weakened (1 test newly skipped in a.test.ts)');
+    expect(p).toContain("the operator can waive it");
+  });
+
+  test("so is a tests row citing a command the evaluator ran itself", () => {
+    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "12 pass" }), { previous, verify: weakened });
+    expect(p).toContain('criterion "t" is a tests criterion, but the test-integrity check found the suite weakened');
+  });
+
+  test("a non-tests row may still flip on a command; a clean integrity check flips a tests row", () => {
+    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: weakened })).toBeNull();
+    expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: clean })).toBeNull();
+    // a verify result from before HOW-83 has no integrity at all: unchanged behaviour
+    expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: { outcome: "pass" } })).toBeNull();
+  });
+
+  test("the outputs check refuses the planted write, so the repair turn says the finding back", async () => {
+    const { checkWrites } = await import("../engine/executors/outputs");
+    const p = checkWrites({ acceptance: flip("t", "tests", { kind: "verify.result" }) }, { acceptance: previous, "verify.result": weakened });
+    expect(p).toContain("1 test newly skipped in a.test.ts");
+  });
+
+  test("the row is disclosed with the findings as its reason", () => {
+    const log = new FakeLog();
+    log.add({ type: "node-finished", node: "verify.run", visit: 1, status: "succeeded", writes: { "verify.result": weakened } } as never);
+    const sources = evidenceSources(log.events);
+    expect(sources.verify).toEqual({ outcome: "pass", integrity: "1 test newly skipped in a.test.ts" });
+    const rows = asAcceptance([row("t", "tests"), row("old", undefined), row("c", "command")])!;
+    expect(notProven(rows, new Set(), sources).map((r) => r.reason)).toEqual([
+      "the tests were weakened: 1 test newly skipped in a.test.ts",
+      "the tests were weakened: 1 test newly skipped in a.test.ts",
+      "the reviewer found no evidence for it",
+    ]);
+    // the waive flow is unchanged: a waived row is no longer disclosed, and --unprovable does not sweep it
+    expect(notProven(rows, new Set(["t", "old"]), sources).map((r) => r.id)).toEqual(["c"]);
+    expect(unprovable(rows[0]!, sources)).toBeNull();
+  });
+});
