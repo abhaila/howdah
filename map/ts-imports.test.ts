@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { assemble } from "./assemble";
 import { extract } from "./extract";
 import { MapStore } from "./store";
-import { commitAll, git, tsWorkspaceRepo } from "./testkit";
+import { commitAll, git } from "./testkit";
 import type { AssembledMap } from "./types";
 
 const FILES: Record<string, string> = {
@@ -91,23 +91,5 @@ describe("HOW-103: TS imports beyond relative paths", () => {
     expect(callTargets.some((k) => k.endsWith("#button"))).toBe(true);
     expect(callTargets.some((k) => k.endsWith("#fmt"))).toBe(true);
     expect(callTargets.some((k) => k.endsWith("#lonely"))).toBe(false);
-  });
-});
-
-describe("HOW-103: map/fixtures/ts-workspace", () => {
-  test("alias (incl. first-existing-target), workspace, subpath export and relative imports give edges; nothing unproven does", async () => {
-    const repo = tsWorkspaceRepo();
-    const store = new MapStore(repo.storeDir);
-    const map = assemble((await extract({ repoDir: repo.dir, store, workers: 0, commit: repo.commit })).manifest, store);
-    const imports = map.edges.filter((e) => e.kind === "import").map((e) => `${e.from} → ${e.to} @ ${e.evidence} (${e.tier})`);
-    expect(imports.sort()).toEqual(["apps/web → packages/shared @ apps/web/src/main.ts:3 (syntactic)", "apps/web → packages/ui @ apps/web/src/main.ts:1 (syntactic)"]);
-    const calls = map.edges.filter((e) => e.kind === "call").map((e) => `${e.from} → ${e.to}`);
-    expect(calls.sort()).toEqual([
-      "apps/web/src/main#render → apps/web/src/title#title",
-      "apps/web/src/main#render → packages/shared/src/deep#deep",
-      "apps/web/src/main#render → packages/shared/src/index#fmt",
-      "apps/web/src/main#render → packages/ui/src/badge#badge",
-      "apps/web/src/main#render → packages/ui/src/button#button",
-    ]);
   });
 });

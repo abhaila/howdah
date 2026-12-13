@@ -30,6 +30,9 @@
  * package.json manifests PROVE the target (an unreadable or package `extends`, a `baseUrl`, a
  * duplicate package name, an unmodelled `exports` shape → no edge). The same resolver feeds block
  * import edges and TS call resolution; `map/score.ts` measures it against the compiler in CI.
+ * An unproven NON-relative import is an `unresolvedImports` row carrying its evidence and the
+ * resolver's reason — never an edge and never silent (the map invariant). Calls resolved through
+ * the same import add no row: the import statement already carries the record.
  *
  * A missing/corrupt object or build-manifest blob never crashes assembly: the file is reported
  * `not-checked` with the reason.
@@ -42,7 +45,7 @@ import { familyOf } from "./languages";
 import { gradleBuilds, jvmModuleOf, projectInfos, tsPackageDirOf } from "./modules";
 import { manifestHash, type MapStore } from "./store";
 import { manifestTsResolver } from "./ts-resolve";
-import type { AssembledFile, AssembledMap, Block, DeclFact, Declaration, Edge, EdgeKind, Entity, FileCoverage, FileFacts, HandlerRef, Join, Manifest, MountFact, NotCheckedFile, OwnerRef, RefSite, RouteFact } from "./types";
+import type { AssembledFile, AssembledMap, Block, DeclFact, Declaration, Edge, EdgeKind, Entity, FileCoverage, FileFacts, HandlerRef, Join, Manifest, MountFact, NotCheckedFile, OwnerRef, RefSite, RouteFact, UnresolvedImport } from "./types";
 import { byPath, cmpStr } from "./util";
 
 interface FileCtx {
@@ -569,9 +572,12 @@ export function assemble(manifest: Manifest, store: MapStore): AssembledMap {
   // packages — read from the captured manifests, and only where proven (map/ts-resolve.ts).
   const resolver = manifestTsResolver(manifest, blob);
   const resolveTsImport = (from: string, source: string): string | null => {
-    const file = resolver.resolve(from, source);
-    return file === null ? null : tsModulePath(file);
+    const r = resolver.resolve(from, source);
+    return r.ok ? tsModulePath(r.path) : null;
   };
+  // HOW-103 / map invariant: a non-relative import nothing proves is a row naming why — never an
+  // edge, never dropped. Relative misses stay unrecorded, as before HOW-103.
+  const unresolvedImports = new Map<string, UnresolvedImport>();
 
   // ── files and blocks ──
   const ctxs: FileCtx[] = [];
@@ -811,9 +817,21 @@ export function assemble(manifest: Manifest, store: MapStore): AssembledMap {
     for (const imp of f.facts.imports) {
       if (f.file.module !== undefined) {
         if (imp.source === undefined) continue;
-        const target = resolveTsImport(path, imp.source);
-        const tf = target === null ? undefined : byModule.get(target);
+        const r = resolver.resolve(path, imp.source);
+        const tf = r.ok ? byModule.get(tsModulePath(r.path)) : undefined;
         if (tf !== undefined) addEdge(block, tf.file.block, "import", ev(path, imp.line));
+        else if (!imp.source.startsWith(".")) {
+          const key = `${path}\u0000${imp.line}\u0000${imp.source}`;
+          if (!unresolvedImports.has(key))
+            unresolvedImports.set(key, {
+              file: path,
+              line: imp.line,
+              specifier: imp.source,
+              ...(r.ok ? { reason: "entry-not-source" as const, detail: `${r.path} resolved but is not a mapped module` } : { reason: r.reason, detail: r.detail }),
+              tier: "unresolved",
+              evidence: ev(path, imp.line),
+            });
+        }
       } else if (imp.path !== undefined) {
         const segsOf = imp.path.split(".");
         for (let n = imp.wildcard === true ? segsOf.length : segsOf.length - 1; n >= 1; n--) {
@@ -924,5 +942,6 @@ export function assemble(manifest: Manifest, store: MapStore): AssembledMap {
     notChecked: notChecked.sort(byPath),
     adapters: adapterInfo(),
     declarations,
+    unresolvedImports: [...unresolvedImports.values()].sort((a, b) => cmpStr(a.file, b.file) || a.line - b.line || cmpStr(a.specifier, b.specifier)),
   };
 }

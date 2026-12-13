@@ -4,7 +4,10 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { exportsTarget, globToRegExp, parseJsonc, tsResolver } from "./ts-resolve";
+import { exportsTarget, globToRegExp, parseJsonc, tsResolver, type TsResolution } from "./ts-resolve";
+
+/** The refusal code, or null when the specifier resolved. */
+const why = (r: TsResolution) => (r.ok ? null : r.reason);
 
 interface Snap {
   sources?: string[];
@@ -33,10 +36,10 @@ describe("parseJsonc", () => {
 describe("relative specifiers (unchanged)", () => {
   test("extension and index tries; .js names .ts", () => {
     const r = resolver({ sources: ["src/a.ts", "src/b/index.tsx", "src/c.ts"] });
-    expect(r.resolve("src/x.ts", "./a")).toBe("src/a.ts");
-    expect(r.resolve("src/x.ts", "./b")).toBe("src/b/index.tsx");
-    expect(r.resolve("src/x.ts", "./c.js")).toBe("src/c.ts");
-    expect(r.resolve("src/x.ts", "./missing")).toBeNull();
+    expect(r.resolve("src/x.ts", "./a")).toEqual({ ok: true, path: "src/a.ts" });
+    expect(r.resolve("src/x.ts", "./b")).toEqual({ ok: true, path: "src/b/index.tsx" });
+    expect(r.resolve("src/x.ts", "./c.js")).toEqual({ ok: true, path: "src/c.ts" });
+    expect(why(r.resolve("src/x.ts", "./missing"))).toBe("relative-not-found");
   });
 });
 
@@ -46,9 +49,9 @@ describe("tsconfig paths", () => {
       sources: ["src/lib/util.ts", "src/env.ts", "app/main.ts"],
       manifests: { "tsconfig.json": tsconfig({ paths: { "@/*": ["./src/*"], env: ["./src/env.ts"] } }) },
     });
-    expect(r.resolve("app/main.ts", "@/lib/util")).toBe("src/lib/util.ts");
-    expect(r.resolve("app/main.ts", "@/lib/util.js")).toBe("src/lib/util.ts");
-    expect(r.resolve("app/main.ts", "env")).toBe("src/env.ts");
+    expect(r.resolve("app/main.ts", "@/lib/util")).toEqual({ ok: true, path: "src/lib/util.ts" });
+    expect(r.resolve("app/main.ts", "@/lib/util.js")).toEqual({ ok: true, path: "src/lib/util.ts" });
+    expect(r.resolve("app/main.ts", "env")).toEqual({ ok: true, path: "src/env.ts" });
   });
 
   test("the longest prefix wins", () => {
@@ -56,8 +59,8 @@ describe("tsconfig paths", () => {
       sources: ["a/x.ts", "b/x.ts", "m.ts"],
       manifests: { "tsconfig.json": tsconfig({ paths: { "@/*": ["./a/*"], "@/deep/*": ["./b/*"] } }) },
     });
-    expect(r.resolve("m.ts", "@/deep/x")).toBe("b/x.ts");
-    expect(r.resolve("m.ts", "@/x")).toBe("a/x.ts");
+    expect(r.resolve("m.ts", "@/deep/x")).toEqual({ ok: true, path: "b/x.ts" });
+    expect(r.resolve("m.ts", "@/x")).toEqual({ ok: true, path: "a/x.ts" });
   });
 
   test("the first target naming a known path wins — and a skipped one stops resolution", () => {
@@ -66,8 +69,8 @@ describe("tsconfig paths", () => {
       skipped: ["types/y.d.ts"],
       manifests: { "tsconfig.json": tsconfig({ paths: { "@m/*": ["./missing/*", "./real/*"], "@t/*": ["./types/*", "./real/*"] } }) },
     });
-    expect(r.resolve("m.ts", "@m/x")).toBe("real/x.ts");
-    expect(r.resolve("m.ts", "@t/y")).toBeNull();
+    expect(r.resolve("m.ts", "@m/x")).toEqual({ ok: true, path: "real/x.ts" });
+    expect(why(r.resolve("m.ts", "@t/y"))).toBe("alias-target-not-source");
   });
 
   test("inherited paths stay relative to the DECLARING config", () => {
@@ -78,7 +81,7 @@ describe("tsconfig paths", () => {
         "apps/web/tsconfig.json": { extends: "../../tsconfig.json", compilerOptions: { strict: true } },
       },
     });
-    expect(r.resolve("apps/web/src/m.ts", "@ui/b")).toBe("packages/ui/src/b.ts");
+    expect(r.resolve("apps/web/src/m.ts", "@ui/b")).toEqual({ ok: true, path: "packages/ui/src/b.ts" });
   });
 
   test("array extends: the later entry wins; extensionless extends gets .json", () => {
@@ -90,7 +93,7 @@ describe("tsconfig paths", () => {
         "tsconfig.json": { extends: ["./tsconfig.a.json", "./tsconfig.b"] },
       },
     });
-    expect(r.resolve("m.ts", "@/x")).toBe("two/x.ts");
+    expect(r.resolve("m.ts", "@/x")).toEqual({ ok: true, path: "two/x.ts" });
   });
 
   test("a baseUrl anywhere in the chain refuses non-relative resolution", () => {
@@ -101,8 +104,9 @@ describe("tsconfig paths", () => {
         "tsconfig.json": { extends: "./tsconfig.base.json", compilerOptions: { paths: { "@/*": ["./src/*"] } } },
       },
     });
-    expect(r.resolve("m.ts", "@/x")).toBeNull();
-    expect(r.resolve("m.ts", "./src/y")).toBe("src/y.ts");
+    expect(why(r.resolve("m.ts", "@/x"))).toBe("base-url");
+    expect(why(r.resolve("m.ts", "react"))).toBe("base-url"); // a bare name too: baseUrl may resolve it
+    expect(r.resolve("m.ts", "./src/y")).toEqual({ ok: true, path: "src/y.ts" });
   });
 
   test("a package or missing extends makes inherited paths unknown — unless the config declares its own", () => {
@@ -114,20 +118,20 @@ describe("tsconfig paths", () => {
         "tsconfig.json": { extends: "@tsconfig/strictest/tsconfig.json" },
       },
     });
-    expect(pkgExtends.resolve("m.ts", "@/x")).toBeNull();
-    expect(pkgExtends.resolve("m.ts", "@ws/s")).toBeNull(); // an alias might have matched first
+    expect(why(pkgExtends.resolve("m.ts", "@/x"))).toBe("extends-unknown");
+    expect(why(pkgExtends.resolve("m.ts", "@ws/s"))).toBe("extends-unknown"); // an alias might have matched first
     const missing = resolver({ sources: ["src/x.ts", "m.ts"], manifests: { "tsconfig.json": { extends: "./nope.json" } } });
-    expect(missing.resolve("m.ts", "@/x")).toBeNull();
+    expect(why(missing.resolve("m.ts", "@/x"))).toBe("extends-unknown");
     const own = resolver({
       sources: ["src/x.ts", "m.ts"],
       manifests: { "tsconfig.json": { extends: "@tsconfig/strictest/tsconfig.json", compilerOptions: { paths: { "@/*": ["./src/*"] } } } },
     });
-    expect(own.resolve("m.ts", "@/x")).toBe("src/x.ts");
+    expect(own.resolve("m.ts", "@/x")).toEqual({ ok: true, path: "src/x.ts" });
   });
 
   test("an unparseable tsconfig gives no alias resolution", () => {
     const r = resolver({ sources: ["src/x.ts", "m.ts"], manifests: { "tsconfig.json": '{ "compilerOptions": { "paths": ' } });
-    expect(r.resolve("m.ts", "@/x")).toBeNull();
+    expect(why(r.resolve("m.ts", "@/x"))).toBe("tsconfig-unreadable");
   });
 
   test("the nearest tsconfig governs", () => {
@@ -135,8 +139,8 @@ describe("tsconfig paths", () => {
       sources: ["src/x.ts", "sub/m.ts", "m.ts"],
       manifests: { "tsconfig.json": tsconfig({ paths: { "@/*": ["./src/*"] } }), "sub/tsconfig.json": tsconfig({ strict: true }) },
     });
-    expect(r.resolve("m.ts", "@/x")).toBe("src/x.ts");
-    expect(r.resolve("sub/m.ts", "@/x")).toBeNull();
+    expect(r.resolve("m.ts", "@/x")).toEqual({ ok: true, path: "src/x.ts" });
+    expect(why(r.resolve("sub/m.ts", "@/x"))).toBe("external");
   });
 });
 
@@ -156,10 +160,10 @@ describe("workspace packages", () => {
         "packages/c/package.json": { name: "@ws/c", exports: { "./*": "./src/*.ts" } },
       },
     });
-    expect(r.resolve("apps/web/m.ts", "@ws/a")).toBe("packages/a/src/index.ts");
-    expect(r.resolve("apps/web/m.ts", "@ws/b")).toBe("packages/b/src/main.ts");
-    expect(r.resolve("apps/web/m.ts", "@ws/c/x/y")).toBe("packages/c/src/x/y.ts");
-    expect(r.resolve("apps/web/m.ts", "@ws/a/sub")).toBeNull(); // not exported
+    expect(r.resolve("apps/web/m.ts", "@ws/a")).toEqual({ ok: true, path: "packages/a/src/index.ts" });
+    expect(r.resolve("apps/web/m.ts", "@ws/b")).toEqual({ ok: true, path: "packages/b/src/main.ts" });
+    expect(r.resolve("apps/web/m.ts", "@ws/c/x/y")).toEqual({ ok: true, path: "packages/c/src/x/y.ts" });
+    expect(why(r.resolve("apps/web/m.ts", "@ws/a/sub"))).toBe("exports-unmodelled"); // not exported
   });
 
   test("types, main and index fallbacks; a subpath without exports", () => {
@@ -172,10 +176,10 @@ describe("workspace packages", () => {
         "packages/i/package.json": { name: "i" },
       },
     });
-    expect(r.resolve("apps/web/m.ts", "t")).toBe("packages/t/src/t.ts");
-    expect(r.resolve("apps/web/m.ts", "m")).toBe("packages/m/lib.ts");
-    expect(r.resolve("apps/web/m.ts", "m/deep/x")).toBe("packages/m/deep/x.ts");
-    expect(r.resolve("apps/web/m.ts", "i")).toBe("packages/i/index.ts");
+    expect(r.resolve("apps/web/m.ts", "t")).toEqual({ ok: true, path: "packages/t/src/t.ts" });
+    expect(r.resolve("apps/web/m.ts", "m")).toEqual({ ok: true, path: "packages/m/lib.ts" });
+    expect(r.resolve("apps/web/m.ts", "m/deep/x")).toEqual({ ok: true, path: "packages/m/deep/x.ts" });
+    expect(r.resolve("apps/web/m.ts", "i")).toEqual({ ok: true, path: "packages/i/index.ts" });
   });
 
   test("an entry that is a skipped .d.ts is no edge", () => {
@@ -184,7 +188,7 @@ describe("workspace packages", () => {
       skipped: ["packages/d/dist/index.d.ts"],
       manifests: { ...base, "packages/d/package.json": { name: "d", types: "./dist/index.d.ts", main: "./src/index.ts" } },
     });
-    expect(r.resolve("apps/web/m.ts", "d")).toBeNull();
+    expect(why(r.resolve("apps/web/m.ts", "d"))).toBe("entry-not-source");
   });
 
   test("refusals: duplicate name, non-member, external, outside the workspace root, unreadable package.json", () => {
@@ -199,24 +203,28 @@ describe("workspace packages", () => {
         "tools/x/package.json": { name: "lonely", main: "./i.ts" },
       },
     });
-    expect(r.resolve("apps/web/m.ts", "dup")).toBeNull();
-    expect(r.resolve("apps/web/m.ts", "lonely")).toBeNull();
-    expect(r.resolve("apps/web/m.ts", "react")).toBeNull();
+    expect(why(r.resolve("apps/web/m.ts", "dup"))).toBe("duplicate-package-name");
+    expect(why(r.resolve("apps/web/m.ts", "lonely"))).toBe("not-workspace-member");
+    const lonely = r.resolve("apps/web/m.ts", "lonely");
+    expect(lonely.ok ? "" : lonely.detail).toContain("tools/x");
+    const dup = r.resolve("apps/web/m.ts", "dup");
+    expect(dup.ok ? "" : dup.detail).toContain("packages/a/package.json, packages/b/package.json");
+    expect(why(r.resolve("apps/web/m.ts", "react"))).toBe("external");
     const ok = resolver({
       sources: ["apps/web/m.ts", "packages/a/i.ts", "elsewhere/m.ts"],
       manifests: { ...base, "packages/a/package.json": { name: "a", main: "./i.ts" }, "elsewhere/package.json": { name: "e" } },
     });
-    expect(ok.resolve("apps/web/m.ts", "a")).toBe("packages/a/i.ts");
+    expect(ok.resolve("apps/web/m.ts", "a")).toEqual({ ok: true, path: "packages/a/i.ts" });
     const outside = resolver({
       sources: ["apps/web/m.ts", "packages/a/i.ts", "other/m.ts"],
       manifests: { "apps/package.json": { name: "r", workspaces: ["web"] }, "packages/a/package.json": { name: "a", main: "./i.ts" } },
     });
-    expect(outside.resolve("apps/web/m.ts", "a")).toBeNull();
+    expect(why(outside.resolve("apps/web/m.ts", "a"))).toBe("not-workspace-member");
     const unreadable = resolver({
       sources: ["apps/web/m.ts", "packages/a/i.ts"],
       manifests: { ...base, "packages/a/package.json": { name: "a", main: "./i.ts" }, "packages/z/package.json": null },
     });
-    expect(unreadable.resolve("apps/web/m.ts", "a")).toBeNull();
+    expect(why(unreadable.resolve("apps/web/m.ts", "a"))).toBe("package-json-unreadable");
   });
 
   test("an alias that matches but resolves nothing falls through to the workspace", () => {
@@ -224,7 +232,12 @@ describe("workspace packages", () => {
       sources: ["apps/web/m.ts", "packages/s/i.ts"],
       manifests: { ...base, "tsconfig.json": tsconfig({ paths: { "@ws/*": ["./nowhere/*"] } }), "packages/s/package.json": { name: "@ws/s", main: "./i.ts" } },
     });
-    expect(r.resolve("apps/web/m.ts", "@ws/s")).toBe("packages/s/i.ts");
+    expect(r.resolve("apps/web/m.ts", "@ws/s")).toEqual({ ok: true, path: "packages/s/i.ts" });
+    // ...and when the workspace fails too, the refusal says both
+    const miss = r.resolve("apps/web/m.ts", "@ws/none");
+    expect(why(miss)).toBe("alias-no-target");
+    expect(miss.ok ? "" : miss.detail).toContain('alias "@ws/*" matched');
+    expect(miss.ok ? "" : miss.detail).toContain('declares "@ws/none"');
   });
 
   test("{ packages: [...] } and ** globs", () => {
@@ -232,7 +245,7 @@ describe("workspace packages", () => {
       sources: ["m.ts", "libs/a/b/i.ts"],
       manifests: { "package.json": { name: "r", workspaces: { packages: ["libs/**"] } }, "libs/a/b/package.json": { name: "deep", main: "./i.ts" } },
     });
-    expect(r.resolve("m.ts", "deep")).toBe("libs/a/b/i.ts");
+    expect(r.resolve("m.ts", "deep")).toEqual({ ok: true, path: "libs/a/b/i.ts" });
   });
 });
 

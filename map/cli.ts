@@ -5,7 +5,8 @@
  *                             [--manifest-out <dir>] [--json]
  *
  * Extracts a snapshot (working tree, or `--commit` from git objects), assembles it, and prints
- * counts per entity kind, blocks, edges, joins, skips, unparsed regions, not-checked files and
+ * counts per entity kind, blocks, edges, joins, skips, unparsed regions, not-checked files,
+ * unresolved non-relative TS imports by reason (HOW-103) and
  * adapter coverage. `--json` prints the assembled map instead. The `howdah map` verb in
  * cli/main.ts (1c) will call the same `extract` + `assemble`.
  */
@@ -75,6 +76,8 @@ export function summarise(map: AssembledMap): string {
   lines.push(`casts       ${map.casts.length}  (${countBy(map.casts, (c) => c.kind)})   names ${map.names.length}`);
   lines.push(`skipped     ${map.skipped.length}  (${countBy(map.skipped, (s) => s.reason.replace(/ \(\d+ bytes.*$/, ""))})`);
   lines.push(`not-checked ${map.notChecked.length}${map.notChecked.length > 0 ? "  (" + countBy(map.notChecked, (n) => n.reason.split(":")[0] ?? n.reason) + ")" : ""}`);
+  const unresolved = map.unresolvedImports ?? [];
+  lines.push(`unresolved-imports ${unresolved.length}${unresolved.length > 0 ? "  (" + countBy(unresolved, (u) => u.reason) + ")" : ""}`);
   lines.push(`unparsed    ${map.unparsed.length} regions in ${new Set(map.unparsed.map((u) => u.file)).size} files`);
   for (const a of map.adapters) {
     const cov = map.coverage.filter((c) => c.adapter === a.name);

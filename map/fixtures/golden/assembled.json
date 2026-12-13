@@ -1676,6 +1676,17 @@
       "evidence": "web/src/legacy.ts:1"
     }
   ],
+  "unresolvedImports": [
+    {
+      "file": "web/src/Users.tsx",
+      "line": 1,
+      "specifier": "@tanstack/react-query",
+      "reason": "external",
+      "detail": "no alias matched and no package.json in the snapshot declares \"@tanstack/react-query\"",
+      "tier": "unresolved",
+      "evidence": "web/src/Users.tsx:1"
+    }
+  ],
   "files": [
     {
       "path": "api/src/main/kotlin/com/example/api/App.kt",

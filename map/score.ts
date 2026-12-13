@@ -137,7 +137,8 @@ export function syntacticImports(manifest: Manifest, store: MapStore): { file: s
     if (obj === null) continue;
     for (const imp of obj.facts.imports) {
       if (imp.source === undefined) continue;
-      out.push({ file, line: imp.line, source: imp.source, resolved: resolver.resolve(file, imp.source) });
+      const r = resolver.resolve(file, imp.source);
+      out.push({ file, line: imp.line, source: imp.source, resolved: r.ok ? r.path : null });
     }
   }
   return out;
