@@ -12,12 +12,13 @@ shape parts (A*), decisions (D*/OV-*), and the task list (T1–T22). Source comm
 reference those IDs — when a comment says "OV-1" or "T18", `shaping.md` explains why.
 
 Runtime: **Bun** (TypeScript, ESM, no build step for server/CLI code). No framework beyond
-React + Tailwind for the viewer, with FOUR deliberate exceptions. Three are admitted on the
+React + Tailwind for the viewer, with FIVE deliberate exceptions. Three are admitted on the
 same test — each buys a part that is expensive to own and cheap to borrow, its whole
 dependency tree is small enough to name in a sentence, and it is confined to the files that
 need it. The fourth, `@base-ui/react`, is the primitive layer's foundation and is a larger
 commitment made on purpose; see the components section below for what moved onto it, what
-deliberately did not, and why.
+deliberately did not, and why. The fifth, `@excalidraw/excalidraw`, is admitted the same way
+as the fourth; its paragraph is below.
 
 `@xyflow/react` (HOW-24) draws the graph builder's canvas. It is the library the ticket named
 by reference, and it buys drag-to-connect with a live preview wire, edge hit-testing, pan/zoom
@@ -46,6 +47,33 @@ the vendored shadcn layer does not carry, and retargets two `Button` defaults on
 variant vocabulary). `components.json` therefore names a `base-*` style, and `cn` comes with
 them: `web/app/lib/utils.ts` keeps clsx+tailwind-merge for the twenty older primitives, and
 consolidating onto `cn` belongs with the rest of that migration.
+
+`@excalidraw/excalidraw` (HOW-110, HOW-114, the Feature Canvas) draws the feature picture. It
+is admitted the way `@base-ui/react` was: as a larger commitment made on purpose. Its tree is
+264 packages and 231 MB, most of it Mermaid, reachable only through the "More tools" menu
+Howdah hides. It buys what React Flow cannot: freeform sketching, hand-drawn rendering, and
+arrows that bind to shapes. Its limits are held by tests. It is imported ONLY by
+`web/app/feature/excalidraw-host.tsx` (`css-contract.test.ts`), which is not part of the app
+bundle: `buildApp` builds it as a separate bundle under `web/public/canvas/`, loaded by URL
+from the Feature page (`web/app/feature/canvas-loader.tsx`), and shares the app's React
+through a build-time shim (the loader publishes React on `globalThis.__howdahHost`; the app's
+primitives arrive as a prop). So Excalidraw and the Radix it carries are confined to that
+bundle, and app.js gains only the loader (`web/bundle-split.test.ts` compares it with a build
+where the loader is a stub). Code splitting is deliberately not used: it hoisted shared modules
+into the entry. Its stylesheet is never imported from JavaScript, because Bun would merge it
+into app.css. `buildApp` copies it to `web/public/excalidraw/` with every font directory, and
+the loader links it on mount, followed by Howdah's restyle `web/public/feature-canvas.css`.
+Like React Flow's sheet, both stay outside the three scanned sheets, and the restyle paints
+only with tokens. Its asset path (`window.EXCALIDRAW_ASSET_PATH`) points at that copy, so its
+CDN font fallback never fires, and `tools/visual` fails any request that leaves 127.0.0.1.
+Single keys belong to the canvas while it has focus (`data-keys="canvas"`,
+`SUSPENDS_SINGLE_KEYS`). Howdah's chords still win (`isBoundChord`), and so does `b` (Bind as
+box), which 0.18.1 binds to nothing. Esc unwinds one step per press before Howdah's layers
+(FCD-12). Version 0.18.1 is pinned exactly, because the trim and the no-amber rules match its
+markup. The status glyphs on Build are an HTML overlay positioned over the canvas, never scene
+elements (`web/app/feature/overlay.test.tsx` proves the scene hash does not move), and the
+props handed to `<Excalidraw>` must keep their identity across renders: it re-renders on a new
+`UIOptions` object and raises `onChange` from every re-render, which looped through autosave.
 
 `web/app/vendor/shadcn-tailwind.css` is shadcn's own Tailwind layer (`@utility`,
 `@custom-variant`) that those two are written against — vendored rather than depended on,
@@ -84,6 +112,9 @@ bun cli/main.ts run <graph> -i goal=... -i work=... --workspace <name> [--name <
 bun cli/main.ts run plan-feature -i goal=... -i work=... -i child_graph=<local graph> --workspace <name>
                                              # child_graph: runs:launch starts that graph per slice, and its
                                              # derived <name>-stacked form for a slice with dependencies
+bun cli/main.ts feature new <name> --workspace <w> [--workspace <w2>] --goal <text>
+                                             # HOW-114: a Feature (a drawing that plans work across
+                                             # one or more workspaces); prints its id and viewer URL
 bun cli/main.ts setup                        # create $HOWDAH_HOME's layout (config.json, runs/, repos/, attention/)
 bun cli/main.ts runs | graphs | doctor
 bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes if the runner died
@@ -752,20 +783,34 @@ Break one of these and the design stops working, so check them before changing t
   harness, needs no hosted artifact, and nothing is stored: screenshots are embedded as data:
   URIs, the page loads nothing, and `asChangeMap` drops malformed rows rather than throwing.
 
+- **A Feature is a second log, and a binding lives ONLY there (HOW-114, `docs/designs/feature-canvas.md`).**
+  `$HOWDAH_HOME/features/<id>/feature.jsonl` is an `EventLog<FeatureEvent>` — the same writer as a
+  run's, over a disjoint union (`log/feature-events.ts`), so a feature event cannot be appended to
+  a run log (a compile error, pinned in `log/log.test.ts`). The drawing is Excalidraw's, saved as
+  `scenes/<sha256>.json.gz` (canonical JSON, deleted elements and `customData.howdah` dropped) with
+  images stored once under `files/<sha>.bin`, blob first, then `scene-saved` inside `appendIf`,
+  which refuses a stale `base_hash` (409, "This drawing changed in another tab"). Which shape is
+  which box is `box-bound` / `link-bound` in the log, NEVER data in the scene — `link-bound`
+  carries only the arrow's element id, and its ends are read from the scene each time
+  (`core/feature.ts` `resolvePicture`), so Approve can refuse a broken picture by naming each
+  problem. Approve stops at `feature-approved`; launching a plan from it is HOW-115. A feature's
+  runs are found from `run-started.feature` (else `inputs.feature`) on each run's first line —
+  lineage, never control, like `run-spawned`.
+
 ### Module map
 
 | Path | Role |
 |---|---|
-| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), generated `prompt-ids.ts` |
+| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold), generated `prompt-ids.ts` |
 | `graphs/` | the runnable graphs + `index.ts` registry, `local.ts` (the operator's own, from `$HOWDAH_HOME`), `registry.ts` (merged catalog), `typecheck.ts` (tsc gate), `builder.ts` (HOW-22: renders a GraphSpec into a module and saves it transactionally over the graph AND its prompts); `implement-ticket`, `implement-slice` (design on the map → approve → build → drift), `plan-feature` (HOW-23: decompose → approve → ticket each → launch a run each) with its pure `slice-plan.ts` contract, `implement-stacked` (HOW-57: `stackedFrom(implement-ticket)` for a slice with dependencies), `improve-codebase`, `review-teammate-pr`, `write-doc`, `research`, `quick-task`; `delivery.ts` shared publish/repair half |
 | `map/` | the code-derived system map (syntactic tier): tree-sitter extraction (`extract.ts`, `facts.ts`, `adapters.ts` + `queries/`), content-addressed store, `assemble.ts` (identity keys, MountResolver), `ghosts.ts` (GhostSet validator), `drift.ts`, `neighbourhood.ts` |
 | `prompts/` | one `.md` per prompt (front-matter `id`/`version`), codegen, `store.ts` (load/list/accept with stale-base + undeclared-read guards), `proposals.ts` (lifecycle + review view), `library.ts` (read model: consumers, feedback, outcome join, render reconstruction) |
-| `log/` | event union (`events.ts`), durable JSONL writer, view-time `coalesce.ts` |
+| `log/` | event union (`events.ts`), the Feature log's own disjoint union (`feature-events.ts`, HOW-114), durable JSONL writer (`EventLog<E>`, default `RunEvent`), view-time `coalesce.ts` |
 | `adapter/` | pure harness → `AgentEvent` mappers (`claude.ts`, `codex.ts`, `cursor.ts`, `opencode.ts`), chunk-safe `parse.ts`, `capabilities.ts` matrix |
 | `engine/` | `run.ts` (loop, routing, pinning, effects, attribution), `replay.ts`, `reconcile.ts` (git probes + worktree fingerprint), `attention.ts`, `control.ts` (replies, decisions, runner lock), `slice-decision.ts`, `slice-map.ts`, `executors/` (HOW-57 adds `await.ts` `runs:await`, `restack.ts` `git:restack` and the leaf `git.ts`) |
 | `cli/` | `main.ts` verbs, `new-graph.ts` scaffolder (writes into `$HOWDAH_HOME`) |
 | `config/` | `config.json` workspaces + settings, `tuning.json` overlay, GitHub repo registration |
-| `web/` | Bun server (read model + reply/launch/control writes, SSE), `derive.ts` read model, `draft.ts` (HOW-65: a draft-graph run's draft, its Save, and the builder's provenance rule), React app in `app/`: `main.tsx` is the shell/nav/router only, screens in `app/screens/` (HOW-65 adds `draft-review.tsx`, `/runs/:id/draft`), run-detail panes in `app/run/` (`draft.tsx` is the draft card and the list the review page shares; Chat is the default: `run/chat.tsx` folds the run into one conversation and carries the standing ask inline, HOW-25; HOW-27 made it ONE scrolling transcript with the composer permanently at its foot — the Transcript/Ask tab split is gone, not moved, and the composer asks the read-only route and never replies to the agent, because one box that silently changes target on whether the run is parked is a box that sends the wrong one), builder in `app/builder/` (HOW-24: `canvas.tsx` + `node-card.tsx` + `edge.tsx` + `palette.tsx` + `properties.tsx`, with `step-form.tsx`/`branching.tsx`/`fields.tsx` as the panel bodies and `routing.ts` choosing each wire's sides, lanes and caption), the read-only graph in `app/graph-dag.tsx` (HOW-68: a React Flow viewport over cards and wires it draws itself — the run's Graph tab, the Graphs screen, the draft review) laid out by `app/lib/dag-layout.ts` (dagre, the only file that imports it), primitives in `app/components/ui/`, helpers in `app/lib/` (`layout.ts` is the builder's placement, `timeline.ts` the poll fold) |
+| `web/` | Bun server (read model + reply/launch/control writes, SSE), `derive.ts` read model, `draft.ts` (HOW-65: a draft-graph run's draft, its Save, and the builder's provenance rule), `feature.ts` (HOW-114: `$HOWDAH_HOME/features/<id>/` — the feature log, gzipped scenes and images stored once by hash, every decided write under the log lock, and `/api/features`), Features screens in `app/screens/features.tsx` + `feature.tsx` with their parts in `app/feature/` (the canvas host and its loader, autosave, the glyph overlay, the Plan and Build panels), React app in `app/`: `main.tsx` is the shell/nav/router only, screens in `app/screens/` (HOW-65 adds `draft-review.tsx`, `/runs/:id/draft`), run-detail panes in `app/run/` (`draft.tsx` is the draft card and the list the review page shares; Chat is the default: `run/chat.tsx` folds the run into one conversation and carries the standing ask inline, HOW-25; HOW-27 made it ONE scrolling transcript with the composer permanently at its foot — the Transcript/Ask tab split is gone, not moved, and the composer asks the read-only route and never replies to the agent, because one box that silently changes target on whether the run is parked is a box that sends the wrong one), builder in `app/builder/` (HOW-24: `canvas.tsx` + `node-card.tsx` + `edge.tsx` + `palette.tsx` + `properties.tsx`, with `step-form.tsx`/`branching.tsx`/`fields.tsx` as the panel bodies and `routing.ts` choosing each wire's sides, lanes and caption), the read-only graph in `app/graph-dag.tsx` (HOW-68: a React Flow viewport over cards and wires it draws itself — the run's Graph tab, the Graphs screen, the draft review) laid out by `app/lib/dag-layout.ts` (dagre, the only file that imports it), primitives in `app/components/ui/`, helpers in `app/lib/` (`layout.ts` is the builder's placement, `timeline.ts` the poll fold) |
 | `reviser/` | GEPA-method revision script, eval case, generated proposals |
 | `watchdog/` | out-of-process heartbeat/attention checker + launchd plist |
 | `tools/` | `tools/visual/` — the viewer's capture harness (HOW-68): `seed.ts`/`lib.ts`/`content.ts` build a demo home by driving the real engine with scripted executors, `live.ts` holds genuinely live runs, `serve.sh` serves it (and an empty home on the next port), `shoot.mjs` captures and measures every screen, `analyze.py` is the standards gate. Outside `tsconfig.json`'s `include` on purpose |

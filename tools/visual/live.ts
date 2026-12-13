@@ -93,4 +93,7 @@ const stacked = new Engine(implementStacked, {
 void stacked.start({ goal: "Deleted accounts appear in the audit-log export", work: "HOW-444: the CSV export should carry soft-deleted accounts with their deletion date.", deps: JSON.stringify(deps) }).catch((e: unknown) => console.error(WAITING, e));
 
 console.log("live run:", ID, "pid", process.pid);
-await engine.start({ goal: "Add idempotency keys to outgoing webhooks so a retried delivery is never processed twice", work: "HOW-436: receivers report duplicate events after our retries. Send an Idempotency-Key header, persist it, and refuse a replay." });
+await engine.start({ goal: "Add idempotency keys to outgoing webhooks so a retried delivery is never processed twice", work: "HOW-436: receivers report duplicate events after our retries. Send an Idempotency-Key header, persist it, and refuse a replay.",
+  // HOW-114: this live run also sits on a box of the seed's "Checkout redesign" feature, so its Build
+  // tab has a genuinely running run beside a finished one on the same box (FCD-10's ×N)
+  feature: { id: "checkout-redesign-fc0006", boxes: ["api"] } });

@@ -7,6 +7,7 @@ import { processStart } from "./lockfile";
 import { applyLiveEvent, coalesce, outcomesByHash, type CoalescedTurn } from "./coalesce";
 import { mapClaudeEvent } from "../adapter/claude";
 import type { LoggedEvent } from "./events";
+import type { FeatureEvent, LoggedFeatureEvent } from "./feature-events";
 
 const dir = () => mkdtempSync(join(tmpdir(), "howdah-log-"));
 
@@ -551,5 +552,35 @@ describe("EventLog.appendAllIf (system-map 1a)", () => {
     const log = new EventLog(path);
     expect(() => log.appendAllIf(() => [log.append(jump("x")) as never])).toThrow(/re-entrant/);
     expect(readLog(path)).toHaveLength(0);
+  });
+});
+
+describe("EventLog<E>: one log implementation, two disjoint unions (HOW-114, FC-1)", () => {
+  test("a FeatureEvent log stamps seqs, refuses through appendIf and tolerates a torn tail", () => {
+    const path = join(dir(), "feature.jsonl");
+    const log = new EventLog<FeatureEvent>(path, fixedClock());
+    log.append({ type: "feature-created", name: "Billing", workspaces: ["api"], goal: "g" });
+    const saved = log.appendIf((events) => (events.some((e) => e.type === "scene-saved") ? null : { type: "scene-saved", scene_hash: "h1", base_hash: null, files: [] }));
+    expect(saved?.seq).toBe(2);
+    // a stale base: the build sees the latest scene and declines
+    const stale = log.appendIf((events) => {
+      const latest = events.filter((e) => e.type === "scene-saved").at(-1);
+      return latest?.type === "scene-saved" && latest.scene_hash === "h0" ? { type: "scene-saved", scene_hash: "h2", base_hash: "h0", files: [] } : null;
+    });
+    expect(stale).toBeNull();
+    appendFileSync(path, '{"type":"box-bo'); // a writer killed mid-line
+    const reread: LoggedFeatureEvent[] = readLog<FeatureEvent>(path);
+    expect(reread.map((e) => e.type)).toEqual(["feature-created", "scene-saved"]);
+    expect(log.append({ type: "feature-closed" }).seq).toBe(3);
+    expect(log.read().map((e) => e.seq)).toEqual([1, 2, 3]);
+  });
+
+  test("the default is still RunEvent: a feature event does not type-check on a run log", () => {
+    const runLog = new EventLog(join(dir(), "run.jsonl"), fixedClock());
+    // @ts-expect-error — a FeatureEvent is not a RunEvent, so run readers can never be handed one
+    const bad: Parameters<typeof runLog.append>[0] = { type: "feature-created", name: "x", workspaces: [], goal: "g" };
+    void bad;
+    const events: LoggedEvent[] = runLog.read();
+    expect(events).toEqual([]);
   });
 });

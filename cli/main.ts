@@ -860,6 +860,28 @@ if (import.meta.main) {
         console.log(JSON.stringify({ repos: config.repos, folders: config.folders }, null, 2));
       } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>"] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
     }
+    else if (verb === "feature") {
+      // HOW-114 (FC-1, R16): a Feature is born here or from the viewer's New feature, through
+      // the same createFeature(). `feature launch` arrives with HOW-115.
+      const [sub, ...args] = rest;
+      if (sub !== "new") throw new Error("usage: howdah feature new <name> --workspace <w> [--workspace <w2>] --goal <text>");
+      const { createFeature, featuresDirOf } = await import("../web/feature");
+      const { resolveViewerBase } = await import("../engine/attention");
+      const workspaces: string[] = [];
+      let goal: string | undefined;
+      const words: string[] = [];
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "--workspace") { const w = args[++i]; if (w === undefined) throw new Error("--workspace needs a name"); workspaces.push(w); }
+        else if (a === "--goal") { goal = args[++i]; if (goal === undefined) throw new Error("--goal needs text"); }
+        else words.push(a);
+      }
+      const config = loadConfig(base);
+      const r = createFeature(featuresDirOf(base), { name: words.join(" "), goal, workspaces }, [...Object.keys(config.repos), ...Object.keys(config.folders)]);
+      if (!r.ok) throw new Error(r.error);
+      console.log(r.id);
+      console.log(`${resolveViewerBase(base)}/features/${r.id}`);
+    }
     else if (verb === "new-graph") {
       const { newGraph } = await import("./new-graph");
       const kind = (rest[rest.indexOf("--kind") + 1] ?? "custom") as import("./new-graph").GraphKind;
@@ -867,7 +889,7 @@ if (import.meta.main) {
       console.log(`scaffolded ${path} — edit it, then: howdah run ${rest[0]}`);
     }
     else {
-      console.error("usage: howdah setup|run|resume|pause|stop|abort|jump|steer|waive|reply|resolve-effect|approve|comment|send-feedback|redesign|map|metrics|runs|graphs|new-graph|workspace|up|doctor");
+      console.error("usage: howdah setup|run|resume|pause|stop|abort|jump|steer|waive|reply|resolve-effect|approve|comment|send-feedback|redesign|map|metrics|runs|graphs|new-graph|workspace|feature|up|doctor");
       process.exit(1);
     }
   } catch (err) {

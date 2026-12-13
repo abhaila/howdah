@@ -58,9 +58,10 @@ import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readd
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { timingSafeEqual } from "node:crypto";
-import { LogTail, readLog } from "../log/write";
+import { LogTail, readLog, type RunLogEvents } from "../log/write";
 import { API_TOKEN_HEADER, ensureApiToken } from "./api-token";
 import { loadRunReport } from "./report";
+import { featuresDirOf, handleFeatureRoute, type FeatureCtx } from "./feature";
 import { deriveDetail, deriveSummary, deriveTimeline, runDigest, snapshotIndex, sortRuns, type RunSummary, type SnapshotIndex } from "./derive";
 import { LiveGitHub, liveTargetOf, type LiveTarget } from "./live-git";
 import { softStop, steer } from "../engine/steer";
@@ -165,6 +166,8 @@ export interface ServerOpts {
    * run will (default readyHarnesses(), cached for a minute; nothing under HOWDAH_STUB)
    */
   readyHarnesses?: () => readonly HarnessName[];
+  /** HOW-114: where features live (default `$HOWDAH_HOME/features`, beside runs/) */
+  featuresDir?: string;
 }
 
 /** A prompt id as the library names files (`prompts/<id>.md`) — no separators, no traversal. */
@@ -263,7 +266,7 @@ function listRunIds(runsDir: string): string[] {
   return readdirSync(runsDir).filter((d) => existsSync(logPath(runsDir, d)));
 }
 
-function withRunnerLiveness<T extends { status: RunSummary["status"] }>(summary: T, events: ReturnType<typeof readLog>, runDir: string): T {
+function withRunnerLiveness<T extends { status: RunSummary["status"] }>(summary: T, events: RunLogEvents, runDir: string): T {
   if (summary.status !== "running") return summary;
   const hasOpenNode = deriveTimeline(events).some((row) => row.status === "running");
   return hasOpenNode && !runnerAlive(runDir) ? { ...summary, status: "harness-dead" } : summary;
@@ -336,6 +339,23 @@ export function createHowdahServer(opts: ServerOpts) {
     },
   });
   const board = new BoardCache();
+  /**
+   * HOW-114: the Feature routes. A feature's runs are found by their first line (web/feature.ts);
+   * their status comes from the board's incremental fold, so a Feature page costs no extra
+   * parse of a run log the Runs list has already folded.
+   */
+  const featureCtx: FeatureCtx = {
+    featuresDir: opts.featuresDir ?? featuresDirOf(home),
+    runsDir: opts.runsDir,
+    workspaceNames: () => { const c = loadConfig(home); return [...Object.keys(c.repos), ...Object.keys(c.folders)]; },
+    runInfo: (rid) => {
+      const p = logPath(opts.runsDir, rid);
+      if (!existsSync(p)) return null;
+      const events = board.fold(p).events;
+      const summary = withRunnerLiveness(deriveSummary(rid, events), events, join(opts.runsDir, rid));
+      return { status: summary.status, graph: summary.graph, name: summary.name, goal: summary.goal };
+    },
+  };
   /** one incremental fold per run log: shell, transcript and log pages all read it */
   const runViews = new RunViewCache();
   /**
@@ -665,6 +685,11 @@ export function createHowdahServer(opts: ServerOpts) {
        * by being looked at — and it filters through the same `stillNeedsHuman` the watchdog
        * rings by, so the screen's count and the banner's count cannot drift apart.
        */
+      if (url.pathname.startsWith("/api/features")) {
+        const r = await handleFeatureRoute(req, url, featureCtx);
+        if (r) return r;
+      }
+
       if (url.pathname === "/api/attention" && req.method === "GET")
         return json(inboxItems({ runsDir: opts.runsDir, attentionDir: opts.attentionDir, readRunEvents: board.eventsWithoutChunks }));
       /**
@@ -1439,7 +1464,7 @@ function allowedStore(dir: string): boolean {
   return dir === resolve(defaultStoreDir()) || dir.startsWith(home + sep);
 }
 
-export function baseIndex(runDir: string, events: ReturnType<typeof readLog>, now: () => number = Date.now): SnapshotIndex | null {
+export function baseIndex(runDir: string, events: RunLogEvents, now: () => number = Date.now): SnapshotIndex | null {
   const manifest = currentProposal(events)?.manifest_hash;
   if (!manifest || !MANIFEST_HASH.test(manifest)) return null;
   const extracted = events.findLast((e) => e.type === "map-extracted" && e.manifest_hash === manifest);
@@ -1478,7 +1503,8 @@ export function baseIndex(runDir: string, events: ReturnType<typeof readLog>, no
  * gains only the route stub (`web/bundle-split.test.ts` compares module sets against a build
  * without it).
  *
- * The host is `app/feature/excalidraw-host.tsx`, loaded by URL from `screens/canvas-spike.tsx`.
+ * The host is `app/feature/excalidraw-host.tsx`, loaded by URL from `feature/canvas-loader.tsx`
+ * (HOW-114: the Feature page; S1's `/dev/canvas` route is retired).
  * Its build has `splitting` on for Excalidraw's OWN on-demand chunks (locales, Mermaid) and the
  * `hostReact` plugin: `react`, `react-dom` and the JSX runtimes resolve to a shim that reads
  * the app's copies off `globalThis.__howdahHost`, which the route stub fills. Two Reacts break
@@ -1526,7 +1552,7 @@ export async function buildApp(
 }
 
 /**
- * The specifiers the canvas host takes from the APP (screens/canvas-spike.tsx `publishShared`
+ * The specifiers the canvas host takes from the APP (feature/canvas-loader.tsx `publishShared`
  * publishes exactly these). Anything else the host's tree asks for of React fails the build.
  */
 export const HOST_SHARED = ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"] as const;

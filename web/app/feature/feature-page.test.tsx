@@ -1,0 +1,256 @@
+/**
+ * The Features list and the Feature page (HOW-114, T7; FCD-1–FCD-4, FCD-11, FCD-12, R9, R17).
+ *
+ * The browser talks to the REAL route handler: `fetch` is pointed at `handleFeatureRoute` over a
+ * temp features dir built with web/feature.ts's own writes, so what the page shows is what the
+ * server derived from a real feature log. The drawing is a stand-in (`Canvas` prop) that reports
+ * the scene it was handed and an api that records select/scrollTo — the real Excalidraw host is
+ * pinned in overlay.test.tsx and tools/visual.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { allShortcuts, resetShortcutsForTest } from "@/lib/shortcuts";
+import { approve, bindBox, bindLink, createFeature, handleFeatureRoute, saveScene, type FeatureCtx, type RunInfo } from "../../feature";
+import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "./excalidraw-host";
+import { ConflictNotice, FeaturePage, openingTab, tabKey } from "../screens/feature";
+import { FeaturesList } from "../screens/features";
+import type { FeatureRunStatus } from "../../../core/feature";
+
+let dir = "";
+let ctx: FeatureCtx;
+const runInfo = new Map<string, RunInfo>();
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+const realFetch = globalThis.fetch;
+const realWidth = window.innerWidth;
+let failList = false;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "howdah-feature-page-"));
+  ctx = { featuresDir: join(dir, "features"), runsDir: join(dir, "runs"), workspaceNames: () => ["app", "api"], runInfo: (id) => runInfo.get(id) ?? null };
+  runInfo.clear();
+  failList = false;
+  // happy-dom's window is 1024 wide, under FCD-11's 1100: the side panel needs a desktop window
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+  resetShortcutsForTest();
+  try { sessionStorage.clear(); localStorage.clear(); } catch { /* none */ }
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(new URL(String(input), "http://127.0.0.1:4711"), init);
+    const url = new URL(req.url);
+    if (failList && url.pathname === "/api/features") return new Response(JSON.stringify({ error: "disk on fire" }), { status: 500 });
+    return (await handleFeatureRoute(req, url, ctx)) ?? new Response("[]", { headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+});
+afterEach(() => {
+  if (root) act(() => root!.unmount());
+  host?.remove();
+  root = host = null;
+  globalThis.fetch = realFetch;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: realWidth });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function mount(node: React.ReactNode): Promise<HTMLElement> {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root!.render(node); });
+  for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
+  return host;
+}
+
+const rect = (id: string, x = 0) => ({ id, type: "rectangle", x, y: 0, width: 100, height: 60, version: 1, versionNonce: 1 });
+const arrow = (id: string, from: string | null, to: string | null) => ({ id, type: "arrow", x: 0, y: 0, width: 50, height: 0, version: 1, versionNonce: 1, startBinding: from ? { elementId: from } : null, endBinding: to ? { elementId: to } : null });
+
+function feature(name: string): string {
+  const r = createFeature(ctx.featuresDir, { name, goal: `Build ${name}`, workspaces: ["app"] }, ctx.workspaceNames());
+  if (!r.ok) throw new Error(r.error);
+  return r.id;
+}
+async function drawn(id: string, elements: Record<string, unknown>[], base: string | null = null): Promise<string> {
+  const r = await saveScene(ctx.featuresDir, id, { base_hash: base, elements, files: {} });
+  if (r.status !== 200) throw new Error(JSON.stringify(r.body));
+  return (r.body as { scene_hash: string }).scene_hash;
+}
+function addRun(runId: string, featureId: string, boxes: string[], status: FeatureRunStatus) {
+  mkdirSync(join(ctx.runsDir, runId), { recursive: true });
+  writeFileSync(join(ctx.runsDir, runId, "run.jsonl"), JSON.stringify({ seq: 1, ts: "2026-12-01T00:00:00Z", type: "run-started", graph: "implement-ticket", inputs: { feature: { id: featureId, boxes } } }) + "\n");
+  runInfo.set(runId, { status, graph: "implement-ticket", name: runId, goal: runId });
+}
+
+/** a feature approved at revision 1 with API → DB, so Build has a picture */
+async function approvedFeature(name: string): Promise<string> {
+  const id = feature(name);
+  const hash = await drawn(id, [rect("e-api"), rect("e-db", 300), arrow("e-ar", "e-api", "e-db")]);
+  bindBox(ctx.featuresDir, id, { element_id: "e-api", name: "API" });
+  bindBox(ctx.featuresDir, id, { element_id: "e-db", name: "DB" });
+  bindLink(ctx.featuresDir, id, { element_id: "e-ar" });
+  const a = approve(ctx.featuresDir, id, { scene_hash: hash });
+  if (a.status !== 200) throw new Error(JSON.stringify(a.body));
+  return id;
+}
+
+/** the stand-in drawing: records what it was handed, and an api that records what was asked */
+function fakeCanvas() {
+  const calls: string[] = [];
+  const seen: Array<Omit<FeatureCanvasProps, "host">> = [];
+  function Canvas(props: Omit<FeatureCanvasProps, "host">) {
+    seen.push(props);
+    const api: CanvasApi = {
+      select: (id) => calls.push(`select ${id}`),
+      scrollTo: (id) => calls.push(`scrollTo ${id}`),
+      getScene: () => props.initialScene,
+    };
+    // once, the way the real host hands its api over
+    if (seen.length === 1) queueMicrotask(() => props.onReady?.(api));
+    return <div data-slot="fake-canvas" data-readonly={props.readOnly ? "true" : "false"} data-elements={props.initialScene.elements.map((e) => e.id).join(",")} />;
+  }
+  return { Canvas, calls, seen };
+}
+
+describe("the Features list (FCD-2)", () => {
+  test("waiting on you first, then the latest update; closed features fold away", async () => {
+    const quiet = feature("Quiet");
+    const waiting = await approvedFeature("Waiting");
+    addRun("run-w", waiting, ["api"], "needs-input");
+    const shut = feature("Shut");
+    await act(async () => { await handleFeatureRoute(new Request(`http://x/api/features/${shut}/close`, { method: "POST", body: "{}" }), new URL(`http://x/api/features/${shut}/close`), ctx); });
+    const el = await mount(<FeaturesList />);
+    const rows = [...el.querySelectorAll('[role="list"][aria-label="Features"] a')].map((a) => a.getAttribute("href"));
+    expect(rows).toEqual([`/features/${waiting}`, `/features/${quiet}`]);
+    expect(el.textContent).toContain("Closed");
+    expect(el.querySelector(`a[href="/features/${shut}"]`)).toBeNull(); // folded until opened
+  });
+
+  test("no features: the first-visit sentence and a way to make one", async () => {
+    const el = await mount(<FeaturesList />);
+    expect(el.textContent).toContain("Draw a feature before you build it.");
+    expect([...el.querySelectorAll("button")].some((b) => b.textContent!.includes("New feature"))).toBe(true);
+  });
+
+  test("a failed load says so in the server's words and offers Retry", async () => {
+    failList = true;
+    const el = await mount(<FeaturesList />);
+    expect(el.querySelector('[data-slot="features-error"]')!.textContent).toBe("disk on fire");
+    failList = false;
+    const retry = [...el.querySelectorAll("button")].find((b) => b.textContent === "Retry")!;
+    await act(async () => { retry.click(); await Bun.sleep(20); });
+    expect(el.querySelector('[data-slot="features-error"]')).toBeNull();
+  });
+});
+
+describe("the Feature page (FCD-1)", () => {
+  test("the opening tab follows the phase, and the last tab visited in the session wins", () => {
+    const none = { getItem: () => null };
+    expect(openingTab("f", "drawing", none)).toBe("plan");
+    expect(openingTab("f", "approved", none)).toBe("plan");
+    expect(openingTab("f", "building", none)).toBe("build");
+    expect(openingTab("f", "ready", none)).toBe("build");
+    expect(openingTab("f", "building", { getItem: (k: string) => (k === tabKey("f") ? "plan" : null) })).toBe("plan");
+  });
+
+  test("Approve is disabled while the picture is broken, and each problem is named (R17)", async () => {
+    const id = feature("Broken");
+    const h = await drawn(id, [rect("e-api"), rect("e-db", 300), arrow("e-ar", "e-api", "e-db")]);
+    bindBox(ctx.featuresDir, id, { element_id: "e-api", name: "API" });
+    bindBox(ctx.featuresDir, id, { element_id: "e-db", name: "DB" });
+    // then DB is deleted from the drawing, which leaves the arrow's far end loose
+    expect(bindLink(ctx.featuresDir, id, { element_id: "e-ar" }).status).toBe(200);
+    await drawn(id, [rect("e-api"), arrow("e-ar", "e-api", null)], h);
+    const { Canvas } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-tab")).toBe("plan");
+    const approveButton = el.querySelector<HTMLButtonElement>('[data-slot="approve"]')!;
+    expect(approveButton.textContent).toContain("Approve revision 1");
+    expect(approveButton.disabled || approveButton.getAttribute("aria-disabled") === "true").toBe(true);
+    const problems = el.querySelector('[data-slot="approval-problems"]')!.textContent!;
+    expect(problems).toContain("DB");
+    expect(el.querySelectorAll('[data-slot="approval-problems"] li').length).toBe(2); // the missing box, the loose arrow
+  });
+
+  test("a bound box in the panel selects and scrolls to its shape on the canvas (FC-2)", async () => {
+    const id = feature("Selectable");
+    await drawn(id, [rect("e-api")]);
+    bindBox(ctx.featuresDir, id, { element_id: "e-api", name: "API" });
+    const { Canvas, calls } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-elements")).toBe("e-api");
+    const row = el.querySelector<HTMLElement>('[data-testid="box-api"]')!;
+    await act(async () => { row.click(); });
+    expect(calls).toEqual(["select e-api", "scrollTo e-api"]);
+  });
+
+  test("Build: the approved picture read-only, and a run waiting on you opens at its ask (FCD-4)", async () => {
+    const id = await approvedFeature("Building");
+    addRun("run-a", id, ["api"], "running");
+    addRun("run-b", id, ["api"], "needs-input");
+    addRun("run-c", id, ["db"], "done");
+    const { Canvas, seen } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-tab")).toBe("build");
+    expect(el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-readonly")).toBe("true");
+    expect(seen.at(-1)!.overlay!.map((o) => o.elementId).sort()).toEqual(["e-api", "e-db"]);
+    const waiting = el.querySelector('[data-slot="build-waiting"]')!;
+    expect(waiting.querySelector("a")!.getAttribute("href")).toBe("/run/run-b#needs-input");
+    // the header keeps the ask in view, so a closed drawer never hides it (FCD-11)
+    expect(el.querySelector('[data-slot="feature-waiting"]')!.getAttribute("href")).toBe("/run/run-b#needs-input");
+  });
+
+  test("under 1100px of pane the panel is the drawer; at 1440 it stands beside the canvas (FCD-11)", async () => {
+    const id = feature("Narrow");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    const { Canvas } = fakeCanvas();
+    let el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-panel")).toBe("drawer");
+    expect(el.querySelector('[data-slot="feature-panel"]')).toBeNull();
+    act(() => root!.unmount()); host!.remove(); root = null;
+    resetShortcutsForTest();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-panel")).toBe("side");
+    expect(el.querySelector('[data-slot="feature-panel"]')).not.toBeNull();
+  });
+
+  test("the ? sheet says what Esc, Tab and B do inside the drawing (FCD-12)", async () => {
+    const id = feature("Keys");
+    await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const rows = allShortcuts().filter((s) => s.scope === "Feature drawing");
+    expect(rows.map((r) => r.keys)).toEqual(["mod+k", "escape", "tab", "b"]);
+    expect(rows.find((r) => r.keys === "escape")!.label).toBe("Step out: text editing, then selection, then tool, then the drawing");
+  });
+
+  test("an unknown feature is said in words, with the way back", async () => {
+    const el = await mount(<FeaturePage id="no-such-feature" Canvas={fakeCanvas().Canvas} />);
+    expect(el.textContent).toContain("There is no feature with this id.");
+    expect(el.querySelector('a[href="/features"]')).not.toBeNull();
+  });
+});
+
+describe("a save refused because another tab saved first (R9)", () => {
+  test("the line says so, offers Reload, and this tab's copy as a .excalidraw download", async () => {
+    const reloads: number[] = [];
+    const created: Blob[] = [];
+    const realCreate = URL.createObjectURL;
+    URL.createObjectURL = ((b: Blob) => { created.push(b); return "blob:howdah/copy"; }) as typeof URL.createObjectURL;
+    try {
+      const drawing = { elements: [rect("e-1")], files: {} } as unknown as CanvasScene;
+      const el = await mount(<ConflictNotice drawing={drawing} featureName="Checkout" onReload={() => reloads.push(1)} />);
+      expect(el.textContent).toContain("This drawing changed in another tab");
+      const dl = el.querySelector<HTMLAnchorElement>('[data-slot="download-copy"]')!;
+      expect(dl.getAttribute("href")).toBe("blob:howdah/copy");
+      expect(dl.getAttribute("download")).toBe("Checkout.excalidraw");
+      const file = JSON.parse(await created[0]!.text()) as { type: string; elements: Array<{ id: string }> };
+      expect(file.type).toBe("excalidraw");
+      expect(file.elements.map((e) => e.id)).toEqual(["e-1"]);
+      const reload = [...el.querySelectorAll("button")].find((b) => b.textContent!.includes("Reload"))!;
+      await act(async () => { reload.click(); });
+      expect(reloads).toEqual([1]);
+    } finally {
+      URL.createObjectURL = realCreate;
+    }
+  });
+});

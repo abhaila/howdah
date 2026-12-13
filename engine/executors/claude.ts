@@ -56,7 +56,7 @@ import type { MaterialiseBodies } from "../../core/graph-spec";
 import type { AgentConfig } from "../../core/graph";
 import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
-import { readLog } from "../../log/write";
+import { readLog, type RunLogEvents } from "../../log/write";
 import { effectiveCwd } from "./worktree";
 import { endGroup, killGroup, writeFrame } from "./shell";
 import { diagnosticsSettings } from "../hooks/diagnostics";
@@ -354,7 +354,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
     const toolsInFlight = new Set<string>();
     let lastToolResultId: string | undefined;
     const pollSteers = () => {
-      let events: ReturnType<typeof readLog>;
+      let events: RunLogEvents;
       try { events = readLog(log.path); } catch { return; } // a torn tail mid-write: next tick
       const delivered = new Set(events.flatMap((e) => (e.type === "steer-delivered" ? [e.steer_seq] : [])));
       if (!stop.requested && events.some((e) => e.type === "soft-stop-requested" && e.node === nodeId && e.visit === visit)) stop.requested = true;
