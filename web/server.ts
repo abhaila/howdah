@@ -54,7 +54,7 @@
  * The port compared against is the BOUND one (server.port), so port 0 works and a port
  * change cannot lock the UI out of its own writes.
  */
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { timingSafeEqual } from "node:crypto";
@@ -1464,17 +1464,105 @@ export function baseIndex(runDir: string, events: ReturnType<typeof readLog>, no
   }
 }
 
-/** bundle the React app (with Tailwind) to public/app.js + public/app.css artifacts */
-export async function buildApp(): Promise<void> {
+/**
+ * Bundle the React app (with Tailwind) to public/app.js + public/app.css — exactly as before
+ * HOW-110, one file each and no code splitting — and, BESIDE it, the Excalidraw canvas host as
+ * a second, separate bundle under public/canvas/.
+ *
+ * HOW-110 (FC-2: no other screen pays for the canvas). Code splitting was tried first and
+ * measured (docs/designs/feature-canvas-s1.md): with `splitting: true` Bun hoists every module
+ * the entry SHARES with the lazy chunk (@floating-ui, used by Base UI and by Excalidraw's Radix;
+ * React interop) into a shared chunk the entry imports statically, tree-shaking keeps the UNION
+ * of what both sides use, and the chunks need import/export glue — the entry grew 33 KB raw /
+ * 9.6 KB gzip for one dev screen. Two builds cannot share anything INTO the entry, so the app
+ * gains only the route stub (`web/bundle-split.test.ts` compares module sets against a build
+ * without it).
+ *
+ * The host is `app/feature/excalidraw-host.tsx`, loaded by URL from `screens/canvas-spike.tsx`.
+ * Its build has `splitting` on for Excalidraw's OWN on-demand chunks (locales, Mermaid) and the
+ * `hostReact` plugin: `react`, `react-dom` and the JSX runtimes resolve to a shim that reads
+ * the app's copies off `globalThis.__howdahHost`, which the route stub fills. Two Reacts break
+ * every hook; a React specifier the app does not publish fails the BUILD rather than the page.
+ *
+ * Two things are deliberately NOT done through the bundler:
+ *
+ *   - Excalidraw's stylesheet. A CSS file imported from a lazily loaded module is MERGED into
+ *     the ENTRY's css by Bun (measured: app.css grew from ~120 KB to ~266 KB), so every screen
+ *     would pay for it. It is copied as a static file and linked only by the screen that
+ *     mounts the canvas, outside the three sheets `css-contract.test.ts` scans (like React
+ *     Flow's sheet).
+ *   - Excalidraw's fonts. Its loader reads `window.EXCALIDRAW_ASSET_PATH` and, when a local
+ *     font fails, falls back to a CDN (esm.sh). EVERY font directory is copied — Xiaolai (CJK,
+ *     12 MB) included — so no glyph can trigger a request off 127.0.0.1.
+ *
+ * public/canvas/ is cleared first: its chunk names are content-hashed, so without that every
+ * rebuild would leave the previous ones behind. `appPlugins` exists for that test's baseline.
+ */
+export async function buildApp(
+  outdir: string = join(import.meta.dir, "public"),
+  opts: { appPlugins?: import("bun").BunPlugin[] } = {},
+): Promise<void> {
   const tailwind = (await import("bun-plugin-tailwind")).default;
+  // leftovers from the splitting build this replaced
+  for (const d of ["chunks", "assets", "canvas"]) rmSync(join(outdir, d), { recursive: true, force: true });
   const result = await Bun.build({
     entrypoints: [join(import.meta.dir, "app", "main.tsx")],
-    outdir: join(import.meta.dir, "public"),
+    outdir,
     naming: "app.[ext]",
-    plugins: [tailwind],
+    plugins: [...(opts.appPlugins ?? []), tailwind],
     minify: false,
   });
   if (!result.success) throw new Error("app bundle failed: " + result.logs.join("\n"));
+  const host = await Bun.build({
+    entrypoints: [join(import.meta.dir, "app", "feature", "excalidraw-host.tsx")],
+    outdir: join(outdir, "canvas"),
+    splitting: true,
+    naming: { entry: "[name].[ext]", chunk: "chunks/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
+    plugins: [hostReact],
+    minify: false,
+  });
+  if (!host.success) throw new Error("canvas host bundle failed: " + host.logs.join("\n"));
+  copyExcalidrawAssets(join(outdir, "excalidraw"));
+}
+
+/**
+ * The specifiers the canvas host takes from the APP (screens/canvas-spike.tsx `publishShared`
+ * publishes exactly these). Anything else the host's tree asks for of React fails the build.
+ */
+export const HOST_SHARED = ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"] as const;
+
+/** HOW-110: resolve React in the canvas host to the app's own copy (see buildApp) */
+const hostReact: import("bun").BunPlugin = {
+  name: "howdah-host-react",
+  setup(build) {
+    build.onResolve({ filter: /^react(-dom)?(\/client|\/jsx-runtime|\/jsx-dev-runtime)?$/ }, (args) => {
+      if (!(HOST_SHARED as readonly string[]).includes(args.path)) {
+        throw new Error(`canvas host imports ${args.path}, which the app does not publish (HOST_SHARED)`);
+      }
+      return { path: args.path, namespace: "howdah-host" };
+    });
+    build.onLoad({ filter: /.*/, namespace: "howdah-host" }, (args) => {
+      // CommonJS, as React itself ships: ESM consumers get `__toESM` interop (default = the
+      // module, names by property), CJS consumers (use-sync-external-store) get the module. An
+      // ESM shim was tried and broke: once any CJS file `require`s it, Bun wraps it in
+      // `__commonJS` and drops its `export`s, so `React.memo` read undefined at run time.
+      const contents = [
+        `var m = globalThis.__howdahHost && globalThis.__howdahHost[${JSON.stringify(args.path)}];`,
+        `if (!m) throw new Error(${JSON.stringify(`the app did not publish ${args.path} for the canvas host`)});`,
+        "module.exports = m.default ?? m;",
+      ].join("\n");
+      return { contents, loader: "js" };
+    });
+  },
+};
+
+/** HOW-110: Excalidraw's stylesheet and every font it can ask for, self-hosted (see buildApp) */
+export function copyExcalidrawAssets(dest: string): void {
+  const prod = join(dirname(require.resolve("@excalidraw/excalidraw/package.json")), "dist", "prod");
+  rmSync(dest, { recursive: true, force: true });
+  mkdirSync(dest, { recursive: true });
+  cpSync(join(prod, "index.css"), join(dest, "index.css"));
+  cpSync(join(prod, "fonts"), join(dest, "fonts"), { recursive: true });
 }
 
 if (import.meta.main) {

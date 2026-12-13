@@ -86,6 +86,19 @@ P('\n## FOCUS STOP COUNTS');
 for k,v in sorted(A.items()):
     if v.get('focus'): P(f"- {k}: {v['focus']['stops']} stops in 40 tabs, {len(v['focus']['unringed'])} unringed")
 
+# ---- HOW-110: the Excalidraw spike (/dev/canvas) and the network ----------------------------
+try: C=json.load(open('shots/canvas.json'))
+except Exception: C={}
+off=C.pop('offHost',[]) if C else []
+P('\n## FEATURE CANVAS (/dev/canvas, HOW-110)')
+for k,v in sorted(C.items()):
+    P(f"- {k}: overlay drift max {v.get('driftPanMax')}px panning, {v.get('driftZoomMax')}px zooming (to {v.get('zoomAfter')}); "
+      f"amber swatches {v.get('amberSwatches')}; theme {v.get('themeAtLoad')} -> {v.get('themeAfterToggle')}; "
+      f"single key stayed {v.get('singleKeyStayed')}; palette over canvas {v.get('paletteOverCanvas')}; "
+      f"Esc {[r.get('step') for r in v.get('escTool',[])+v.get('escSelection',[])]}")
+P('\n## REQUESTS THAT LEFT 127.0.0.1')
+P('- none' if not off else '\n'.join(f'- {u}' for u in off[:20]))
+
 # ---- the gate -------------------------------------------------------------------------------
 SIZES={'12px','13px','14px','16px','20px','28px'}
 FAMILIES={'DM Sans','DM Mono'}
@@ -107,6 +120,7 @@ checks=[
  ('focus stops with no ring', tally(lambda v: len(v['focus']['unringed']) if v.get('focus') else 0)),
  ('clipped or unreachable content, or a scrolling document', tally(lambda v: len(v['clipped'])+len(v['unreachable'])+doc_over(v))),
  ('contrast failures on live (non-disabled) text', tally(lambda v: sum(max(0,d['count']-d.get('disabled',0)) for d in v['contrast'].values()))),
+ ('requests that left 127.0.0.1', (len(off), off[:3])),
  ('capture steps that failed', (len(step_failures), step_failures[:6])),
 ]
 ok=all(n==0 for _,(n,_) in checks)

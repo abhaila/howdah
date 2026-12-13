@@ -27,7 +27,7 @@ delete process.env.HOWDAH_STUB;
 // ---- 0. clean slate ---------------------------------------------------------------------
 for (const d of [HOME, ROOT, WORK]) rmSync(d, { recursive: true, force: true });
 mkdirSync(RUNS, { recursive: true });
-cpSync(REPO, ROOT, { recursive: true, filter: (src) => !/\/(node_modules|\.git|\.gstack)(\/|$)/.test(src) && !/web\/public\/app\.(js|css)$/.test(src) });
+cpSync(REPO, ROOT, { recursive: true, filter: (src) => !/\/(node_modules|\.git|\.gstack)(\/|$)/.test(src) && !/web\/public\/(app\.(js|css)$|canvas|excalidraw)/.test(src) });
 symlinkSync(join(REPO, "node_modules"), join(ROOT, "node_modules"));
 
 const { Engine } = await import("../../engine/run");
@@ -984,7 +984,7 @@ server.stop(true);
   mkdirSync(join(EMPTY_HOME, "runs"), { recursive: true });
   mkdirSync(join(EMPTY_HOME, "attention"), { recursive: true });
   saveConfig({ repos: {}, folders: {}, viewerBase: `http://localhost:${PORT + 1}` } as any, EMPTY_HOME);
-  cpSync(ROOT, EMPTY_ROOT, { recursive: true, filter: (src) => !/\/node_modules(\/|$)/.test(src) && !/web\/public\/app\.(js|css)$/.test(src) && !/\/reviser\/proposals\/.+/.test(src) && !/\/feedback\/.+/.test(src) });
+  cpSync(ROOT, EMPTY_ROOT, { recursive: true, filter: (src) => !/\/node_modules(\/|$)/.test(src) && !/web\/public\/(app\.(js|css)$|canvas|excalidraw)/.test(src) && !/\/reviser\/proposals\/.+/.test(src) && !/\/feedback\/.+/.test(src) });
   symlinkSync(join(REPO, "node_modules"), join(EMPTY_ROOT, "node_modules"));
   note("empty home", `${EMPTY_HOME} (viewer on :${PORT + 1})`);
 }

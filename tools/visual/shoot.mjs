@@ -76,6 +76,10 @@ const R = {
 const EMPTY = process.env.HOWDAH_EMPTY_BASE ?? `http://localhost:${Number(process.env.HOWDAH_VISUAL_PORT ?? 4799) + 1}`;
 
 const audits = {};
+/** HOW-110: what the /dev/canvas step measured — overlay drift, the Esc order, the palette, the theme */
+const canvas = {};
+/** HOW-110: every request that left the loopback host, from any page of the session */
+const offHost = [];
 const dialogs = [];
 const failures = [];
 const made = [];
@@ -231,6 +235,16 @@ const browser = await chromium.launch();
 async function withPage(theme, vp, fn) {
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, reducedMotion: "reduce", permissions: ["clipboard-read", "clipboard-write"] });
   await ctx.addInitScript((t) => { try { sessionStorage.setItem("howdah-splash", "1"); for (const k of Object.keys(localStorage)) localStorage.removeItem(k); localStorage.setItem("howdah-theme", t); } catch {} }, theme);
+  // HOW-110: nothing may leave 127.0.0.1 — a font, a library, an embed, a CDN fallback. Every
+  // request of every page and worker in the context is checked; one off-host is a failed step.
+  ctx.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.protocol === "data:" || u.protocol === "blob:") return;
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) {
+      offHost.push(r.url());
+      failures.push(`off-host request: ${r.url().slice(0, 160)}`);
+    }
+  });
   const page = await ctx.newPage();
   page.setDefaultTimeout(3500);
   page.on("pageerror", (e) => failures.push(`pageerror: ${e.message.slice(0, 200)}`));
@@ -269,6 +283,90 @@ function mk(page, theme, suffix = "") {
   return { go, snap, step, tab, dialog };
 }
 
+/**
+ * HOW-110: the Excalidraw spike at /dev/canvas (docs/designs/feature-canvas-s1.md). Shoots the
+ * trimmed canvas, then measures what the note reports: the overlay glyph's drift through a pan
+ * and a zoom (FCD-7), the colour picker with no amber in it (FCD-8), the theme following the
+ * viewer's (FCD-8), single keys staying with the canvas and ⌘K still opening the palette (FC-2),
+ * and Esc unwinding one step per press (FCD-12). A broken promise is a failed step.
+ */
+async function canvasStep(page, { go, snap, step }, theme, suffix, aud) {
+  const key = `${theme}-dev-canvas${suffix}`;
+  await step("dev-canvas", async () => {
+    const m = (canvas[key] = {});
+    await go("/dev/canvas");
+    await page.waitForSelector("[data-slot=feature-canvas] .excalidraw", { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelector("[data-slot=feature-canvas]")?.dataset.driftMax !== undefined, null, { timeout: 8000 });
+    await snap("dev-canvas", { ...aud, wait: 600 });
+    const frame = page.locator("[data-slot=feature-canvas]");
+    const fb = await frame.boundingBox();
+    const empty = { x: fb.x + fb.width * 0.75, y: fb.y + fb.height * 0.7 };
+    const esc = async () => { await page.keyboard.press("Escape"); await page.waitForTimeout(120); return page.evaluate(() => ({ step: document.querySelector("[data-slot=esc-step]")?.textContent, level: document.querySelector("[data-slot=feature-canvas]")?.dataset.escLevel, onFrame: document.activeElement?.getAttribute("data-slot") === "feature-canvas" })); };
+
+    // FC-2: a single key belongs to the canvas; Howdah's "c" (New run) must not fire
+    await page.mouse.click(empty.x, empty.y);
+    await page.keyboard.press("c");
+    await page.waitForTimeout(200);
+    m.singleKeyStayed = new URL(page.url()).pathname === "/dev/canvas";
+    if (!m.singleKeyStayed) { failures.push(`${key}: "c" over the canvas navigated to ${page.url()}`); await go("/dev/canvas"); await page.waitForSelector("[data-slot=feature-canvas] .excalidraw"); }
+    // …and ⌘K still opens the palette over it
+    await page.mouse.click(empty.x, empty.y);
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.waitForTimeout(250);
+    m.paletteOverCanvas = await page.evaluate(() => !!document.querySelector("dialog[open][data-slot=command-palette]"));
+    if (!m.paletteOverCanvas) failures.push(`${key}: ⌘K over the canvas did not open the palette`);
+    await page.keyboard.press("Escape");
+
+    // FCD-12: tool → select → frame, then selection → frame, one step per press
+    await page.mouse.click(empty.x, empty.y);
+    await page.keyboard.press("r");
+    m.escTool = [await esc(), await esc()];
+    const glyph = await page.locator("[data-slot=overlay-glyph]").boundingBox();
+    const corner = { x: glyph.x + glyph.width / 2 - 16, y: glyph.y + glyph.height / 2 + 16 };
+    await page.mouse.click(empty.x, empty.y);
+    await page.mouse.click(corner.x - 80, corner.y);
+    await page.waitForTimeout(150);
+    m.selectedLevel = await page.evaluate(() => document.querySelector("[data-slot=feature-canvas]")?.dataset.escLevel);
+    // FCD-8: the stroke picker, with the box selected — no yellow, orange or bronze swatch
+    await page.getByTitle("Show stroke color picker").click();
+    await page.waitForTimeout(300);
+    await snap("dev-canvas-colour-picker", { audit: true, wait: 200 });
+    m.amberSwatches = await page.evaluate(() => [...document.querySelectorAll(".excalidraw .color-picker__button")].filter((e) => e.getBoundingClientRect().width > 0 && /yellow|orange|bronze|#f08c00|#ffec99/i.test(`${e.getAttribute("title")} ${e.getAttribute("aria-label")}`)).map((e) => e.getAttribute("title")));
+    if (m.amberSwatches.length) failures.push(`${key}: amber swatches visible: ${m.amberSwatches.join(", ")}`);
+    m.escSelection = [await esc(), await esc(), await esc()];
+    const want = ["tool back to select", "focus out to the frame", "popup closed", "selection cleared", "focus out to the frame"];
+    const got = [...m.escTool, ...m.escSelection].map((r) => r.step);
+    if (JSON.stringify(got) !== JSON.stringify(want)) failures.push(`${key}: Esc order ${JSON.stringify(got)}`);
+    await snap("dev-canvas-esc-on-frame");
+
+    // FCD-7: the glyph follows the box through a pan and a zoom
+    await frame.evaluate((f) => { f.dataset.driftMax = "0"; });
+    await page.mouse.move(empty.x, empty.y);
+    for (let i = 0; i < 30; i++) { await page.mouse.wheel(-12, -8); await page.waitForTimeout(16); } // right and down: the box stays in view at 1024
+    m.driftPanMax = Number(await frame.getAttribute("data-drift-max"));
+    await frame.evaluate((f) => { f.dataset.driftMax = "0"; });
+    await page.keyboard.down("Control");
+    for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, i < 10 ? -40 : 60); await page.waitForTimeout(16); }
+    await page.keyboard.up("Control");
+    await page.waitForTimeout(200);
+    m.driftZoomMax = Number(await frame.getAttribute("data-drift-max"));
+    m.zoomAfter = (await page.locator(".excalidraw .reset-zoom-button").textContent())?.trim();
+    await snap("dev-canvas-panned-zoomed");
+    if (!(m.driftPanMax <= 2 && m.driftZoomMax <= 2)) failures.push(`${key}: overlay drift pan ${m.driftPanMax}px zoom ${m.driftZoomMax}px (over 2px)`);
+
+    // FCD-8: the canvas follows the viewer's theme, both ways
+    const other = theme === "dark" ? "light" : "dark";
+    const themeOf = () => page.evaluate(() => document.querySelector(".excalidraw")?.classList.contains("theme--dark") ? "dark" : "light");
+    m.themeAtLoad = await themeOf();
+    await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, other);
+    await page.waitForTimeout(300);
+    m.themeAfterToggle = await themeOf();
+    await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+    await page.waitForTimeout(300);
+    if (m.themeAtLoad !== theme || m.themeAfterToggle !== other || (await themeOf()) !== theme) failures.push(`${key}: canvas theme ${m.themeAtLoad} → ${m.themeAfterToggle}, viewer ${theme} → ${other}`);
+  });
+}
+
 async function fullPass(theme) {
   const A = theme === "dark"; // audits are taken once, on dark (light adds contrast only)
   await withPage(theme, { width: 1440, height: 900 }, async (page) => {
@@ -281,7 +379,7 @@ async function fullPass(theme) {
     await step("runs-row-hover", async () => { await go("/"); await page.locator("a[data-nav-row]").nth(9).hover(); await snap("runs-list-hover-long-name"); });
     // HOW-68: the list's keyboard — J/K move a visible selection, `/` focuses the filter
     await step("runs-list-keyboard", async () => { await go("/"); await page.keyboard.press("j"); await page.keyboard.press("j"); await page.keyboard.press("j"); await snap("runs-list-keyboard-selection"); });
-    await step("runs-list-filter", async () => { await go("/"); await page.keyboard.press("/"); await page.keyboard.type("failed"); await snap("runs-list-filtered"); await page.keyboard.press("Control+a"); await page.keyboard.type("zzzz-nothing"); await snap("runs-list-filter-no-match"); });
+    await step("runs-list-filter", async () => { await go("/"); await page.keyboard.press("/"); await page.keyboard.type("failed"); await snap("runs-list-filtered"); await page.keyboard.press("ControlOrMeta+a"); await page.keyboard.type("zzzz-nothing"); await snap("runs-list-filter-no-match"); });
     await step("runs-list-about", async () => { await go("/"); await page.getByRole("button", { name: /About this home/ }).click(); await snap("runs-list-about-home"); await page.keyboard.press("Escape"); });
     await step("nav-rail", async () => { await go("/"); await page.getByRole("button", { name: /sidebar/i }).first().click(); await snap("runs-list-nav-collapsed"); await page.getByRole("button", { name: /sidebar/i }).first().click(); });
     await step("attention", async () => { await go("/attention"); await snap("attention-inbox", aud); });
@@ -303,11 +401,12 @@ async function fullPass(theme) {
       await page.keyboard.press("Escape");
       await page.locator('[data-gallery^="Truncate"]').scrollIntoViewIfNeeded();
       await page.locator('[data-gallery^="Truncate"] [data-truncated]').first().focus(); await snap("components-gallery-truncate-focused");
-      await page.keyboard.press("Control+k"); await page.keyboard.type("go"); await snap("components-gallery-palette");
+      await page.keyboard.press("ControlOrMeta+k"); await page.keyboard.type("go"); await snap("components-gallery-palette");
       await page.keyboard.press("Escape");
       await page.locator("main").click({ position: { x: 400, y: 20 } }); await page.keyboard.press("?"); await snap("components-gallery-shortcut-sheet");
       await page.keyboard.press("Escape");
     });
+    await canvasStep(page, { go, snap, step }, theme, "", aud);
     await step("not-found", async () => { await go("/no/such/screen"); await snap("not-found", aud); });
     await step("new-run", async () => { await go("/new"); await snap("new-run-empty", aud); });
     await step("new-run-ticket", async () => { await go("/new"); await page.locator("main select").first().selectOption("implement-ticket"); await snap("new-run-implement-ticket", { audit: true }); });
@@ -367,7 +466,7 @@ async function fullPass(theme) {
         for (const sub of ["Ask", "Prompt & context", "Output"]) { await page.getByRole("tab", { name: sub, exact: true }).click(); await snap(`${key}-steps-step-selected-${sub.toLowerCase().replace(/[^a-z]+/g, "-")}`, { audit: sub !== "Ask", wait: 800 }); }
         await page.getByRole("tab", { name: "Run", exact: true }).click().catch(() => {}); await snap(`${key}-steps-run-scope`);
       });
-      await step(`${key}-steps-fullwidth`, async () => { await page.getByRole("tab", { name: "Step", exact: true }).click().catch(() => {}); /* full width exists only while the split is side by side: under 1100px of pane (the Details drawer open at 1440) the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("Control+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-detail-full-width`); await go(`/run/${id}`); });
+      await step(`${key}-steps-fullwidth`, async () => { await page.getByRole("tab", { name: "Step", exact: true }).click().catch(() => {}); /* full width exists only while the split is side by side: under 1100px of pane (the Details drawer open at 1440) the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("ControlOrMeta+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-detail-full-width`); await go(`/run/${id}`); });
       await step(`${key}-context`, async () => { await tab("Context"); await snap(`${key}-context`, aud); });
       await step(`${key}-context-selected`, async () => { const row = page.getByRole("button", { name: /^context key implementation_plan/ }).first(); await row.click(); await snap(`${key}-context-key-selected`, { audit: true }); });
       await step(`${key}-logs`, async () => { await tab("Logs"); await snap(`${key}-logs`, aud); });
@@ -424,7 +523,7 @@ async function fullPass(theme) {
           await loc.first().click(); await snap(`${key}-steps-approve-${t.toLowerCase().replace(/[^a-z]+/g, "-")}`, { audit: A && /Approval|Map|Drift/.test(t), wait: 900 });
         }
       });
-      await step(`${key}-steps-approval-wide`, async () => { await openApproval(); /* full width exists only while the split is side by side: with the Details drawer open at 1440 the pane is under 1100px and the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("Control+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-approval-full-width`, { audit: A }); await page.evaluate(() => { for (const e of document.querySelectorAll("main *")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4 && e.getBoundingClientRect().left < innerWidth * 0.6) e.scrollTop = e.scrollHeight; }); await snap(`${key}-steps-approval-full-width-bottom`); });
+      await step(`${key}-steps-approval-wide`, async () => { await openApproval(); /* full width exists only while the split is side by side: with the Details drawer open at 1440 the pane is under 1100px and the detail already replaces the list */ if (await page.getByRole("button", { name: /^Close run details/i }).count()) await page.keyboard.press("ControlOrMeta+i"); await page.getByRole("button", { name: /expand the detail panel/i }).click(); await snap(`${key}-steps-approval-full-width`, { audit: A }); await page.evaluate(() => { for (const e of document.querySelectorAll("main *")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4 && e.getBoundingClientRect().left < innerWidth * 0.6) e.scrollTop = e.scrollHeight; }); await snap(`${key}-steps-approval-full-width-bottom`); });
       await step(`${key}-steps-approval-pin`, async () => { await openApproval(); await page.getByRole("button", { name: /^pin a comment on/ }).first().click(); await snap(`${key}-steps-approval-pin-comment-open`); });
       await dialog(`${key.replace("run-", "")}-approve-confirm`, async () => { await openApproval(); await page.getByRole("button", { name: "Approve", exact: true }).click(); });
       await dialog(`${key.replace("run-", "")}-send-feedback-confirm`, async () => { await openApproval(); await page.getByRole("button", { name: "Send feedback", exact: true }).click(); });
@@ -503,7 +602,8 @@ async function fullPass(theme) {
     });
     // Details: the pull request first, the poll folded, and the drawer resized by mouse and keys.
     await step("feedback-details", async () => {
-      await go(`/run/${R.paused}`); await snap("feedback-details-pr-first-poll-folded", { audit: true });
+      // R.polled: the paused run's log no longer repeats a poll, so it has no fold to open
+      await go(`/run/${R.polled}`); await snap("feedback-details-pr-first-poll-folded", { audit: true });
       await page.locator("[data-fold]").click(); await snap("feedback-details-poll-unfolded");
       const sep = page.locator("[data-slot='drawer-resize']"); const box = await sep.boundingBox();
       await page.mouse.move(box.x + 6, box.y + 300); await page.mouse.down(); await page.mouse.move(box.x - 194, box.y + 300, { steps: 8 }); await page.mouse.up();
@@ -517,7 +617,7 @@ async function fullPass(theme) {
     // ---- HOW-68: the empty home (the second viewer). Every screen with nothing in it.
     for (const [name, path] of [["runs-list", "/"], ["attention-inbox", "/attention"], ["new-run", "/new"], ["graphs-list", "/graphs"], ["prompts-list", "/prompts"], ["proposals", "/proposals"], ["settings", "/settings"]])
       await step(`empty-${name}`, async () => { await page.goto(EMPTY + path, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(900); await snap(`empty-home-${name}`, { audit: true, focus: A && name === "runs-list" ? 40 : false }); });
-    await step("empty-palette", async () => { await page.goto(EMPTY + "/", { waitUntil: "domcontentloaded" }); await page.waitForTimeout(700); await page.keyboard.press("Control+k"); await snap("empty-home-palette"); await page.keyboard.press("Escape"); });
+    await step("empty-palette", async () => { await page.goto(EMPTY + "/", { waitUntil: "domcontentloaded" }); await page.waitForTimeout(700); await page.keyboard.press("ControlOrMeta+k"); await snap("empty-home-palette"); await page.keyboard.press("Escape"); });
 
     await step("unknown-run", async () => { await go("/run/does-not-exist"); await snap("run-unknown-id"); });
     // HOW-68: after the launch grace (10s) the skeleton gives way to a real not-found state
@@ -550,6 +650,7 @@ async function narrowPass() {
     await step("runs-list", async () => { await go("/"); await snap("runs-list", aud); });
     await step("attention", async () => { await go("/attention"); await snap("attention-inbox", aud); });
     await step("components-gallery", async () => { await go("/dev/components"); await snap("components-gallery", aud); });
+    await canvasStep(page, { go, snap, step }, "dark", "-1024x700", aud);
     for (const [key, id] of [["run-done", R.done], ["run-needs-input-prose", R.prose], ["run-needs-input-long-id-name", R.long], ["run-needs-input-question", R.question]]) {
       await step(key, async () => { await go(`/run/${id}`); await snap(`${key}-build-chat`, { ...aud, wait: 900 }); });
       for (const t of ["Plan", "Report", "Steps", "Context", "Logs", "Graph"]) await step(`${key}-${t}`, async () => { await tab(t); await snap(`${key}-${t.toLowerCase()}`, { ...aud, wait: 700 }); });
@@ -579,7 +680,7 @@ async function narrowPass() {
       await page.getByRole("button", { name: "More run actions" }).click(); await snap("run-live-more-menu", { wait: 250 });
       await page.getByRole("menuitem", { name: /^Abort/ }).click(); await page.waitForSelector("dialog[open]", { timeout: 3000 }); await snap("dialog-run-abort-confirm", aud);
       await page.keyboard.press("Escape");
-      await page.keyboard.press("Control+k"); await page.keyboard.type("go"); await snap("command-palette", aud); await page.keyboard.press("Escape");
+      await page.keyboard.press("ControlOrMeta+k"); await page.keyboard.type("go"); await snap("command-palette", aud); await page.keyboard.press("Escape");
       await page.locator("main").click({ position: { x: 300, y: 12 } }); await page.keyboard.press("?"); await snap("shortcut-sheet", aud); await page.keyboard.press("Escape");
       await go(`/run/${R.done}`); await page.getByRole("button", { name: "More run actions" }).click(); await page.getByRole("menuitem", { name: /Copy resume command/ }).click(); await snap("run-done-toast-copied", { wait: 250 });
     });
@@ -602,7 +703,7 @@ async function narrowPass() {
     await step("feedback-narrow", async () => {
       await go(`/run/${R.done}`); await tab("Plan"); await snap("feedback-plan", aud);
       await tab("Graph"); await page.waitForSelector(".dag-card"); await snap("feedback-run-graph-opened", { ...aud, wait: 600 });
-      await page.keyboard.press("Control+i").catch(() => {}); await page.waitForTimeout(200);
+      await page.keyboard.press("ControlOrMeta+i").catch(() => {}); await page.waitForTimeout(200);
       if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click();
       await page.locator("[data-slot='drawer-resize']").focus(); await page.keyboard.press("Home"); await snap("feedback-details-widest-is-half-the-room", aud);
       await page.keyboard.press("Enter");
@@ -624,6 +725,7 @@ await browser.close();
 const prior = (f, d) => { try { return JSON.parse(readFileSync(join(OUT, f), "utf8")); } catch { return d; } };
 const partial = !!(only || stepRe);
 writeFileSync(join(OUT, "audit.json"), JSON.stringify(partial ? { ...prior("audit.json", {}), ...audits } : audits, null, 1));
+writeFileSync(join(OUT, "canvas.json"), JSON.stringify({ ...(partial ? prior("canvas.json", {}) : {}), ...canvas, offHost: partial ? [...new Set([...(prior("canvas.json", {}).offHost ?? []), ...offHost])] : offHost }, null, 1));
 writeFileSync(join(OUT, "dialogs.json"), JSON.stringify(partial ? [...prior("dialogs.json", []).filter((d) => !dialogs.some((x) => x.name === d.name)), ...dialogs] : dialogs, null, 1));
 writeFileSync(join(OUT, partial ? "failures-partial.json" : "failures.json"), JSON.stringify(failures, null, 1));
 if (!partial) writeFileSync(join(OUT, "index.txt"), made.join("\n") + "\n");

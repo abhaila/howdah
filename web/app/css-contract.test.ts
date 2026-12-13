@@ -306,6 +306,34 @@ describe("tokens.css is the single source of colour and type (P3.12)", () => {
 });
 
 /**
+ * HOW-110 (FC-2, FCD-6): Excalidraw's stylesheet, and Howdah's restyle of it, live OUTSIDE the
+ * three scanned sheets, as React Flow's does — their selectors are Excalidraw's classes, which
+ * no .tsx emits, so "every rule has a consumer" cannot see them. Two things are held instead:
+ * none of Excalidraw's rules leaks into the scanned sheets, and the restyle sheet keeps the
+ * same colour and type rules by hand (tokens only: no hex value, no `font-size: Npx`).
+ */
+describe("the Excalidraw restyle stays outside the scanned sheets (HOW-110)", () => {
+  const RESTYLE = join(REPO, "web/public/feature-canvas.css");
+
+  test("no scanned sheet carries an Excalidraw rule", () => {
+    for (const f of SHEETS) expect(readFileSync(f, "utf8").includes(".excalidraw"), f).toBe(false);
+  });
+
+  test("feature-canvas.css paints only with tokens: no hex value, no px font size", () => {
+    // attribute selectors may NAME a swatch's value (`[title="#f08c00"]`) — that is matching
+    // Excalidraw's markup, not painting with a colour — so they are dropped before the check
+    const css = readFileSync(RESTYLE, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\[[^\]]*\]/g, "[]");
+    expect(css.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).toEqual([]);
+    expect(css.match(/font-size:\s*[\d.]+px/g) ?? []).toEqual([]);
+  });
+
+  test("only the canvas module imports Excalidraw (FC-2)", () => {
+    const importers = SOURCES.filter((f) => /from\s*["']@excalidraw\//.test(readFileSync(f, "utf8")));
+    expect(importers.map((f) => f.slice(APP.length + 1))).toEqual(["feature/excalidraw-host.tsx"]);
+  });
+});
+
+/**
  * HOW-68, DESIGN.md rule 5: "nothing is cut without a way to read it … raw `text-overflow:
  * ellipsis` in CSS is a test failure". The audit found the same defect in a dozen places — a
  * span that ends in "…" with no tooltip, or with one that only a mouse could open — and the
