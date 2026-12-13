@@ -34,6 +34,7 @@ import type { Executor } from "../run";
 import { JsonlChunkParser } from "../../adapter/parse";
 import { cursorArgs, mapCursorEvent } from "../../adapter/cursor";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
+import { RanCommands } from "./ran-commands";
 import type { MaterialiseBodies } from "../../core/graph-spec";
 import { classifyHarnessExit } from "./harness-failure";
 import { harnessSpec } from "../../core/harnesses";
@@ -82,7 +83,9 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
   return async ({ nodeId, def, visit, cwd, log, renderedPrompt, agentConfig, reads }) => {
     if (def.kind !== "agent") throw new Error("cursorExecutor on non-agent node");
     const writeKeys = Object.keys(def.writes ?? {});
-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
+    // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
+    const ran = new RanCommands("cursor");
+    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list() }); // HOW-51, HOW-56 T5, HOW-86
     // HOW-55: cursor has no switch for the operator's own config, so what it reads regardless is
     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
     // HOW-80: an allowlist, never the runner's whole environment; the names (not values) are recorded
@@ -158,10 +161,12 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
               case "tool_call": {
                 const summary = JSON.stringify(ev.input).slice(0, 400);
                 chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
+                ran.call(ev.id, ev.name, ev.input);
                 break;
               }
               case "tool_result":
                 chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
+                ran.result(ev.id, ev.content);
                 if (watch.result(ev.id, ev.is_error === true, ev.content)?.kind === "stop") killGroup(proc.pid);
                 break;
               case "rate_limit":

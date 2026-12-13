@@ -9,7 +9,8 @@ import { FakeLog } from "../web/slice.fixtures";
 
 const row = (id: string, over: Partial<AcceptanceRow> = {}): AcceptanceRow => ({ id, text: `criterion ${id}`, source: "ticket", passes: false, evidence: null, ...over });
 const SHOT = "evidence/implementation.evidence@1/01-index.png";
-const ctx = { verify: { outcome: "pass" }, evidenceFiles: [SHOT] };
+const RAN = [{ command: "bun test x", output: "bun test v1\n3 pass\n0 fail" }, { command: "curl x", output: "HTTP 200" }];
+const ctx = { verify: { outcome: "pass" }, evidenceFiles: [SHOT], commands: RAN };
 
 describe("the first list (the criteria step)", () => {
   test("all failing with no evidence is accepted", () => {
@@ -47,6 +48,31 @@ describe("a flip (the evaluator)", () => {
   test("on a command only with the command AND the output it gave", () => {
     expect(flip({ kind: "command", command: "bun test x", output: "3 pass" })).toBeNull();
     expect(flip({ kind: "command", command: "bun test x", output: " " })).toMatch(/both the command and the output/);
+  });
+  describe("HOW-86: a command row must match a tool call this attempt made", () => {
+    test("an output that is not in what the command printed is refused", () => {
+      expect(flip({ kind: "command", command: "bun test x", output: "7 pass" })).toMatch(/cites output that is not in what "bun test x" printed — quote it verbatim/);
+    });
+    test("a command that was never run is refused", () => {
+      expect(flip({ kind: "command", command: "bun test y", output: "3 pass" })).toMatch(/cites command "bun test y", which you did not run in this step/);
+    });
+    test("with no record of the step's tool calls it fails closed", () => {
+      expect(flip({ kind: "command", command: "bun test x", output: "3 pass" }, { verify: ctx.verify })).toMatch(/cannot be checked: this step's tool calls were not available/);
+    });
+    test("an exact excerpt passes; whitespace may re-flow but no word may change", () => {
+      expect(flip({ kind: "command", command: "bun test x", output: "3 pass 0 fail" })).toBeNull();
+      expect(flip({ kind: "command", command: "  bun   test x ", output: "3 pass\n  0 fail" })).toBeNull();
+      expect(flip({ kind: "command", command: "bun test x", output: "3 pass 1 fail" })).toMatch(/not in what/);
+    });
+    test("the output must come from THAT command, not another one", () => {
+      expect(flip({ kind: "command", command: "bun test x", output: "HTTP 200" })).toMatch(/not in what/);
+    });
+    test("codex's `/bin/zsh -lc '…'` wrapper matches the command it ran, both ways", () => {
+      const codex = { ...ctx, commands: [{ command: "/bin/zsh -lc 'grep -n foo x.ts'", output: "3: foo" }] };
+      expect(flip({ kind: "command", command: "grep -n foo x.ts", output: "3: foo" }, codex)).toBeNull();
+      expect(flip({ kind: "command", command: "bash -lc \"grep -n foo x.ts\"", output: "3: foo" }, codex)).toBeNull();
+      expect(flip({ kind: "command", command: "grep -n foo x.ts", output: "7: bar" }, codex)).toMatch(/not in what/);
+    });
   });
   test("on an unknown kind of evidence is refused", () => {
     expect(flip({ kind: "vibes" } as never)).toMatch(/unknown kind "vibes"/);
@@ -212,12 +238,12 @@ describe("HOW-83: a weakened suite flips no tests row", () => {
   });
 
   test("so is a tests row citing a command the evaluator ran itself", () => {
-    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "12 pass" }), { previous, verify: weakened });
+    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "12 pass" }), { previous, verify: weakened, commands: [{ command: "bun test", output: "12 pass" }] });
     expect(p).toContain('criterion "t" is a tests criterion, but the test-integrity check found the suite weakened');
   });
 
   test("a non-tests row may still flip on a command; a clean integrity check flips a tests row", () => {
-    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: weakened })).toBeNull();
+    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: weakened, commands: [{ command: "curl x", output: "HTTP 200" }] })).toBeNull();
     expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: clean })).toBeNull();
     // a verify result from before HOW-83 has no integrity at all: unchanged behaviour
     expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: { outcome: "pass" } })).toBeNull();
@@ -265,7 +291,7 @@ describe("HOW-85: on a bug ticket a tests row cites only the reproduction pair",
   });
 
   test("a command citation on a tests row is refused even when the pair held", () => {
-    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "ok" }), { previous, verify: held });
+    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "ok" }), { previous, verify: held, commands: [{ command: "bun test", output: "ok" }] });
     expect(p).toContain("may cite only verify.result");
   });
 
@@ -274,13 +300,13 @@ describe("HOW-85: on a bug ticket a tests row cites only the reproduction pair",
   });
 
   test("command and screenshot rows are unaffected", () => {
-    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: notHeld })).toBeNull();
+    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: notHeld, commands: [{ command: "curl x", output: "HTTP 200" }] })).toBeNull();
     expect(acceptanceProblem(flip("s", "screenshot", { kind: "screenshot", file: "e/1.png" }), { previous, verify: notHeld, evidenceFiles: ["e/1.png"] })).toBeNull();
   });
 
   test("no reproduction required (absent, or required:false never published): behaviour unchanged", () => {
     expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: { outcome: "pass" } })).toBeNull();
-    expect(acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "ok" }), { previous, verify: { outcome: "pass" } })).toBeNull();
+    expect(acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "ok" }), { previous, verify: { outcome: "pass" }, commands: [{ command: "bun test", output: "ok" }] })).toBeNull();
     expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: { outcome: "pass", repro: { required: false } } })).toBeNull();
   });
 

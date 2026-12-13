@@ -512,6 +512,14 @@ Break one of these and the design stops working, so check them before changing t
   declares one — Claude always runs in `auto`, Codex in a `workspace-write` sandbox (HOW-80), cursor with
   `--force`. `readOnly: true` is applied last and beats everything, the fallback included:
   `plan` for Claude, a read-only sandbox for Codex, no auto-approve flag for cursor.
+  HOW-86: a REVIEWER step (`isReviewerNode`: read-only, writes `review_verdict` — local_review
+  and delivery.review_repairs) is moved off the author's harness onto the first OTHER harness in
+  fallback-chain order that is logged in (`readyHarnesses`, the harnesses' own auth probes;
+  `HOWDAH_READY_HARNESSES` declares it instead, which the test preload sets to none), not spent
+  in this run, and not internal (`independentHarness`). The run override and the allowance
+  fallback count as the author's; a harness the step itself declares (graph or node tuning)
+  wins. config.json `independentReviewers: false` turns it off; with one harness set up it
+  changes nothing. The layers are re-resolved for the new harness, before the readOnly clamp.
 - **No agent merges a pull request; the harness enables auto-merge (HOW-82).** Every claude-binary
   agent (claude, opencode) is spawned with `core/harnesses.ts` `MERGE_DENY` in
   `--disallowedTools` — `gh pr merge` in any form, `gh api` on the REST merge endpoint, and the
@@ -595,7 +603,12 @@ Break one of these and the design stops working, so check them before changing t
   violation; its last words brief the next visit (suffix v7). docs/designs/steer.md has the spike.
 - **"Done" is a contract for the agents, disclosed to the operator — not a gate on them (HOW-51,
   HOW-72).** `acceptance` rows start failing; only a READ-ONLY node may write them (validate), and
-  a flip must cite evidence real in this run (outputs check, core/acceptance.ts). The pressure to
+  a flip must cite evidence real in this run (outputs check, core/acceptance.ts). HOW-86: a
+  `command` row must match a shell call the evaluator made IN THIS ATTEMPT — its command, and an
+  excerpt of what that call printed — recorded in full from the harness's events
+  (engine/executors/ran-commands.ts, never the log's 400-char clip); with no record it fails
+  closed. And implement-ticket opens the criteria from the TICKET, before the plan exists
+  (`ticket.criteria`), so the author's plan never writes its own contract. The pressure to
   meet a row is the review → repair loop's: an unmet, provable row is a legitimate reason for the
   reviewer to reject. HOW-59: every row also says how it is checked (`check`: tests | screenshot |
   command | human | after-publish), chosen from what the run CAN produce (`worktree.verify_command`,

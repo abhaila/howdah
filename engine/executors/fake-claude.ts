@@ -35,7 +35,9 @@
  * ran, across the one-process-per-turn spawns), and the last matching turn repeats once the
  * others are used. `edits` ({path, content} | {path, delete: true}) are applied relative to the
  * cwd — the run's worktree — and `commit` commits everything with that message. Keys the turn
- * does not set get the usual fake values.
+ * does not set get the usual fake values. HOW-86: `bash` ([{command, output}]) emits a Bash
+ * tool_use + tool_result pair per entry before the turn's text, so the evidence check has a
+ * real recorded command to compare a cited one against.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -369,6 +371,9 @@ interface ScriptTurn {
   outputs?: Record<string, unknown>;
   edits?: Array<{ path: string; content?: string; delete?: boolean }>;
   commit?: string;
+  /** HOW-86: Bash calls this turn makes — a tool_use + tool_result pair each, content as given
+   *  (a string, or claude's array of text blocks) */
+  bash?: Array<{ command: string; output: unknown }>;
 }
 const scriptPath = process.env.FAKE_CLAUDE_SCRIPT;
 if (scriptPath) {
@@ -392,6 +397,11 @@ if (scriptPath) {
       const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=fake", "-c", "user.email=fake@fake", "-c", "commit.gpgsign=false", ...args], { cwd: process.cwd() });
       git("add", "-A");
       git("commit", "-q", "-m", turn.commit);
+    }
+    for (const [n, b] of (turn.bash ?? []).entries()) {
+      const id = `toolu_fake_bash_${i}_${n}`;
+      out({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: b.command } }] } });
+      out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: b.output, is_error: false }] } });
     }
     Object.assign(outputs, turn.outputs ?? {});
   }

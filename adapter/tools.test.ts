@@ -4,7 +4,7 @@
  * cut could overturn is `unclassified`, never a guess.
  */
 import { describe, expect, test } from "bun:test";
-import { classifyCall, classifyShell, LOGGED_INPUT_CHARS } from "./tools";
+import { classifyCall, classifyShell, LOGGED_INPUT_CHARS, shellCommandOf } from "./tools";
 
 const logged = (input: unknown) => JSON.stringify(input).slice(0, LOGGED_INPUT_CHARS);
 
@@ -89,5 +89,20 @@ describe("the clip (400 chars) and the shell's honest limits", () => {
     expect(classifyShell("cd web && bun test").cls).toBe("verify");
     expect(classifyShell("echo done | tee -a notes.md")).toEqual({ cls: "edit", path: "notes.md" });
     expect(classifyShell("git apply fix.patch").cls).toBe("edit");
+  });
+});
+
+describe("HOW-86: shellCommandOf — which command a call ran, from its FULL input", () => {
+  test("claude Bash, codex commandExecution (string and argv), cursor shellToolCall", () => {
+    const long = `grep -n foo ${"a/".repeat(300)}x.ts`;
+    expect(shellCommandOf("claude", "Bash", { command: long, description: "find foo" })).toBe(long);
+    expect(shellCommandOf("opencode", "Bash", { command: "ls" })).toBe("ls");
+    expect(shellCommandOf("codex", "commandExecution", { id: "i1", status: "completed", command: "/bin/zsh -lc 'bun test'", cwd: "/w", aggregatedOutput: "x" })).toBe("/bin/zsh -lc 'bun test'");
+    expect(shellCommandOf("codex", "commandExecution", { id: "i1", command: ["bash", "-lc", "bun test"] })).toBe("bun test");
+    expect(shellCommandOf("cursor", "shellToolCall", { shellToolCall: { args: { command: "pytest -q" } } })).toBe("pytest -q");
+  });
+  test("a tool that is not a shell is not a command", () => {
+    expect(shellCommandOf("claude", "Read", { file_path: "x" })).toBeUndefined();
+    expect(shellCommandOf("codex", "fileChange", { changes: [] })).toBeUndefined();
   });
 });

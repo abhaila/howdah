@@ -269,7 +269,7 @@ describe("HOW-83: verify at base and HEAD, and the integrity check", () => {
     const { checkWrites } = await import("./outputs");
     const prev = [{ id: "t", text: "fixed", source: "plan", passes: false, evidence: null, check: "tests" }];
     for (const evidence of [{ kind: "verify.result" }, { kind: "command", command: "bun test", output: "0 fail" }]) {
-      const p = checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence }] }, { acceptance: prev, "verify.result": v });
+      const p = checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence }] }, { acceptance: prev, "verify.result": v }, { ranCommands: [{ command: "bun test", output: "0 fail" }] });
       expect(p).toContain("test-integrity check found the suite weakened");
     }
   });
@@ -378,7 +378,7 @@ describe("HOW-85: the reproduction test runs at base and at HEAD", () => {
     const prev = [{ id: "t", text: "fixed", source: "plan", passes: false, evidence: null, check: "tests" }];
     expect(checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence: { kind: "verify.result" } }] }, { acceptance: prev, "verify.result": v })).toBeNull();
     expect(
-      checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence: { kind: "command", command: "sh tests/repro.sh", output: "ok" } }] }, { acceptance: prev, "verify.result": v }),
+      checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence: { kind: "command", command: "sh tests/repro.sh", output: "ok" } }] }, { acceptance: prev, "verify.result": v }, { ranCommands: [{ command: "sh tests/repro.sh", output: "ok" }] }),
     ).toContain("may cite only verify.result");
   });
 

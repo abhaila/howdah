@@ -43,6 +43,7 @@ export type PromptId =
   | "stacked.publish"
   | "stacked.resolve_restack"
   | "ticket.acceptance"
+  | "ticket.criteria"
   | "ticket.local_review";
 
 export const PROMPT_IDS = [
@@ -89,5 +90,6 @@ export const PROMPT_IDS = [
   "stacked.publish",
   "stacked.resolve_restack",
   "ticket.acceptance",
+  "ticket.criteria",
   "ticket.local_review",
 ] as const;

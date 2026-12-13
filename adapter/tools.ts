@@ -254,3 +254,18 @@ export function classifyShell(command: string, opts: { verifyCommand?: string; t
   })) return { cls: "inspect" };
   return { cls: "other" };
 }
+
+// ---- HOW-86: which shell command a call ran ------------------------------------------------
+
+/**
+ * The shell command a tool call ran, from its FULL input — or undefined when the call is not a
+ * shell tool. Identification only (the same `TOOL_TABLES[h].shell` field the classifier reads);
+ * the evidence check (core/acceptance.ts) compares a cited command against it, so this must be
+ * fed the event's own input, never the log's 400-character clip.
+ */
+export function shellCommandOf(harness: string, name: string, input: unknown): string | undefined {
+  const shellField = tableFor(harness).shell[name];
+  if (shellField === undefined) return undefined;
+  const found = field(JSON.stringify(toolArguments(harness, name, input)) ?? "", shellField);
+  return found && !found.truncated ? found.value : undefined;
+}

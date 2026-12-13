@@ -5,3 +5,11 @@
  * A test that sets the variable itself still wins (`??=`).
  */
 process.env.HOWDAH_AGENT_ENV_EXTRA ??= "FAKE_*";
+
+/**
+ * HOW-86: reviewer independence asks which harnesses are logged in (a real `claude auth status`,
+ * `codex login status`). The suite must neither spawn those nor depend on what THIS machine has
+ * set up, so it declares none — reviewers stay on the author's harness unless a test says
+ * otherwise (engine/executors/harness-failure.ts readyHarnesses reads this first).
+ */
+process.env.HOWDAH_READY_HARNESSES ??= "";
