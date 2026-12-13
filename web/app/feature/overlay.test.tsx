@@ -16,7 +16,8 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { isBoundChord, isTextEntry } from "@/lib/shortcuts";
 import { StatusGlyph } from "../status";
-import { glyphPoint } from "./overlay-place";
+import { glyphPoint, outlineRect } from "./overlay-place";
+import { proposalOutlines } from "../screens/feature";
 import { buildOverlay } from "./overlay";
 import type { FeatureRunView } from "../../feature";
 
@@ -144,5 +145,51 @@ describe("the Build overlay never changes the scene", () => {
     await act(async () => { await Bun.sleep(5); });
     expect(el.querySelector<HTMLElement>('[data-overlay-for="not-in-scene"]')!.hidden).toBe(true);
     expect(el.querySelector('[data-overlay-for="box-db"]')).toBeNull();
+  });
+});
+
+describe("HOW-115 (FCD-4): the proposal's rings are overlay too", () => {
+  test("ringed from the element's bounds through scroll and zoom; the scene hash never moves", async () => {
+    state = { scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
+    const proposal = { run_id: "plan", slices: [{ id: "s1", title: "Billing endpoint", boxes: ["api"], neighbours: ["db"] }, { id: "s2", title: "Wiring", boxes: [], neighbours: [] }] };
+    const boxes = [{ slug: "api", name: "API", element_id: "box-api" }, { slug: "db", name: "Database", element_id: "box-db" }];
+    const outlines = proposalOutlines(proposal, boxes, "s1");
+    // a neighbour is read, not changed: only the API box is ringed, solid because s1 is selected
+    expect(outlines.map((o) => [o.elementId, o.strong])).toEqual([["box-api", true]]);
+    expect(outlines[0]!.label).toBe("API, proposed to change by Billing endpoint");
+    const before = await hashNow();
+    const sceneChanges: unknown[] = [];
+    el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => {
+      root!.render(<FeatureCanvas host={{ Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry }} initialScene={{ elements: elements as unknown as Record<string, unknown>[], files: {} }} readOnly outlines={outlines} onSceneChange={(x) => sceneChanges.push(x)} />);
+    });
+    await act(async () => { await Bun.sleep(5); });
+    const ring = el.querySelector<HTMLElement>('[data-outline-for="box-api"]')!;
+    expect(ring.hidden).toBe(false);
+    expect(ring.dataset.strong).toBe("true");
+    expect(ring.getAttribute("aria-label")).toBe("API, proposed to change by Billing endpoint");
+    const expectRect = () => {
+      const r = outlineRect(elements[0] as never, state)!;
+      return [`translate(${Math.round(r.x)}px, ${Math.round(r.y)}px)`, `${Math.round(r.width)}px`, `${Math.round(r.height)}px`];
+    };
+    expect([ring.style.transform, ring.style.width, ring.style.height]).toEqual(expectRect());
+    for (const [x, y, z] of [[-50, 20, 1.5], [200, -10, 0.5]] as const) {
+      state = { ...state, scrollX: x, scrollY: y, zoom: { value: z } };
+      await act(async () => { for (const f of scrolls) f(x, y, { value: z }); });
+      expect([ring.style.transform, ring.style.width, ring.style.height]).toEqual(expectRect());
+    }
+    // the ring is pointer-transparent (inside the pointer-events-none layer, with no auto of its own)
+    expect(ring.className).not.toContain("pointer-events-auto");
+    expect(sceneChanges).toEqual([]);
+    expect(await hashNow()).toBe(before);
+    expect(el.querySelector('[data-fake="excalidraw"] [data-outline-for]')).toBeNull();
+  });
+
+  test("no open proposal, or a slice on no box: no rings", () => {
+    const boxes = [{ slug: "api", name: "API", element_id: "box-api" }];
+    expect(proposalOutlines(null, boxes, null)).toEqual([]);
+    expect(proposalOutlines({ run_id: "p", slices: [{ id: "s", title: "Wiring", boxes: [], neighbours: [] }] }, boxes, "s")).toEqual([]);
   });
 });

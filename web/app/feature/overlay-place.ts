@@ -48,3 +48,19 @@ export function readingOrder<T extends { elementId: string }>(items: readonly T[
     return ra - rb || (ea?.x ?? 0) - (eb?.x ?? 0);
   });
 }
+
+/**
+ * HOW-115 (FCD-4): the outline around a box a proposed slice names — the element's screen
+ * rectangle grown by `pad` px on every side, so the ring sits just outside the operator's ink.
+ * null when the element is not drawn.
+ */
+export function outlineRect(el: Box | undefined, view: ViewState, pad = 6): { x: number; y: number; width: number; height: number } | null {
+  if (!el || el.isDeleted === true) return null;
+  const z = view.zoom.value;
+  return {
+    x: ((el.x ?? 0) + view.scrollX) * z - pad,
+    y: ((el.y ?? 0) + view.scrollY) * z - pad,
+    width: Math.max(0, el.width ?? 0) * z + 2 * pad,
+    height: Math.max(0, el.height ?? 0) * z + 2 * pad,
+  };
+}

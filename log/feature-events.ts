@@ -20,9 +20,16 @@
  *   R12 the scene is stored gzipped and content-addressed next to the log, and each image once
  *       by its own hash; `files` lists those hashes so the log alone says what a scene needs.
  *
- * `plan-launch-claimed` / `plan-launched` (FC-4) are NOT here yet: HOW-115 adds them together
- * with the launch they record. `feature-reopened` is added beside `feature-closed` so FCD-3's
- * Closed row can offer Reopen without editing history.
+ *   R6  `plan-launch-claimed {revision, run_id}` / `plan-launched {revision, run_id}` (FC-4,
+ *       HOW-115) record the ONE launch of a feature's plan: the claim is appended under the log
+ *       lock BEFORE the spawn (web/feature.ts claimAndLaunchPlan), and only one claim is ever
+ *       accepted, so a double Approve cannot start two plans; `plan-launched` is the proof after
+ *       it, or the read-repair once the run's own log is seen. A later revision does not claim a
+ *       second plan. `run_id` is deterministic (`feature--<id>--r<revision>`), and plan-feature's
+ *       first step (`feature:check-claim`) reads this log for a claim naming its own id.
+ *
+ * `feature-reopened` is added beside `feature-closed` so FCD-3's Closed row can offer Reopen
+ * without editing history.
  */
 import type { Stamped } from "./events";
 
@@ -54,6 +61,8 @@ export type FeatureEvent =
   | { type: "flow-saved"; id: string; name: string; links: string[]; steps: string[] }
   | { type: "flow-removed"; id: string }
   | { type: "feature-approved"; revision: number; scene_hash: string; boxes: BoxRef[]; links: LinkRef[] }
+  | { type: "plan-launch-claimed"; revision: number; run_id: string }
+  | { type: "plan-launched"; revision: number; run_id: string }
   | { type: "feature-closed" }
   | { type: "feature-reopened" };
 

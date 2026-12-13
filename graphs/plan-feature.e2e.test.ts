@@ -200,7 +200,7 @@ describe("plan-feature E2E (fake-claude, real map, real worktree, real decisions
 
     const events = run.events();
     expect(startedNodes(events).filter((n) => n !== "plan.approve")).toEqual([
-      "create_worktree", "map.extract", "plan.propose", "plan.propose", "tickets.create", "runs.launch", "cleanup",
+      "feature.check_claim", "create_worktree", "map.extract", "plan.propose", "plan.propose", "tickets.create", "runs.launch", "cleanup",
     ]);
 
     // three children, dependencies first, each an implement-ticket run naming this run as parent

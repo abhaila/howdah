@@ -92,6 +92,7 @@ function planRun(script: Script = {}) {
       workspaces: script.workspaces ?? { repoNames: () => ["api", "web"], nameFor: (p) => (p === repo ? "api" : p === "/elsewhere/web" ? "web" : null) },
       spawn: (argv) => void spawned.push(argv),
     },
+    featureClaim: { featuresDir: join(home, "features") },
   });
   const worktree: Executor = async ({ nodeId }) =>
     ok(nodeId === "cleanup" ? { "worktree.clean": !script.dirtyWorktree } : {});
@@ -107,6 +108,54 @@ const INPUTS = { goal: SLICE_GOAL, work: SLICE_WORK };
 const started = (events: LoggedEvent[]) => events.flatMap((e) => (e.type === "node-started" ? [e.node] : []));
 const visitsOf = (events: LoggedEvent[], node: string) => events.flatMap((e) => (e.type === "node-started" && e.node === node ? [e.visit] : []));
 const flag = (argv: string[], name: string) => argv[argv.indexOf(name) + 1];
+
+describe("HOW-115 (R18): a plan given a feature runs only if the feature claimed it", () => {
+  /** a feature on disk whose log holds `extra` after its creation */
+  function featureWith(home: string, extra: object[] = []) {
+    const log = new EventLog<any>(join(home, "features", "billing-abc123", "feature.jsonl"));
+    log.append({ type: "feature-created", name: "Billing", workspaces: ["api"], goal: "Bill monthly" });
+    for (const e of extra) log.append(e);
+    return JSON.stringify({ id: "billing-abc123", revision: 1, name: "Billing", goal: "g", workspaces: ["api"], boxes: [{ slug: "api", name: "API" }], links: [], decisions: [], flows: [] });
+  }
+
+  test("a raw launch with a feature parks at feature.check_claim before anything is planned, naming `feature launch`", async () => {
+    const run = planRun();
+    const feature = featureWith(run.home);
+    const result = await run.engine().start({ ...INPUTS, feature });
+    expect(result).toMatchObject({ state: "parked", node: "feature.check_claim", code: "feature-unclaimed" });
+    expect(result.state === "parked" && result.reason).toContain("bun cli/main.ts feature launch billing-abc123");
+    expect(started(run.events())).toEqual(["feature.check_claim"]);
+    expect(run.prompts).toEqual([]);
+  });
+
+  test("a claim naming another run still parks; a claim naming this run goes on to plan", async () => {
+    const other = planRun();
+    const feature = featureWith(other.home, [{ type: "plan-launch-claimed", revision: 1, run_id: "feature--billing-abc123--r1" }]);
+    const parked = await other.engine().start({ ...INPUTS, feature });
+    expect(parked).toMatchObject({ state: "parked", node: "feature.check_claim", code: "feature-unclaimed" });
+    expect(parked.state === "parked" && parked.reason).toContain("feature--billing-abc123--r1");
+
+    // a plan for the feature names its boxes and workspace (validatePlanProposal reads the feature)
+    const FEATURE_PLAN = { ...PLAN, slices: PLAN.slices.map((sl) => ({ ...sl, workspace: "api", boxes: ["api"], neighbours: [] })) };
+    const run = planRun({ proposals: [FEATURE_PLAN] });
+    const mine = featureWith(run.home, [{ type: "plan-launch-claimed", revision: 1, run_id: "plan-run" }]);
+    expect(await run.engine().start({ ...INPUTS, feature: mine })).toMatchObject({ state: "parked", node: "plan.approve", code: "awaiting-approval" });
+    expect(started(run.events()).slice(0, 2)).toEqual(["feature.check_claim", "create_worktree"]);
+    // the proposer was shown the feature, inside the block a plan without one never renders
+    const propose = run.prompts.find((p) => p.node === "plan.propose")!.prompt;
+    expect(propose).toContain("## This plan is for a feature the operator drew");
+    expect(propose).toContain('"slug":"api"');
+  });
+
+  test("the graph's entry is the check, and it reads only `feature` and publishes nothing", () => {
+    expect(planFeature.def.entry).toBe("feature.check_claim");
+    const node = planFeature.def.nodes["feature.check_claim"];
+    expect(node?.kind === "command" && node.run).toBe("feature:check-claim");
+    expect(node?.kind === "command" && node.reads).toEqual(["feature"]);
+    expect(planFeature.writesOf("feature.check_claim")).toEqual({});
+    expect(planFeature.def.optionalInputs).toEqual({ feature: "" });
+  });
+});
 
 describe("the graph itself", () => {
   test("plan-feature is registered and passes structure + the MUST-analysis", () => {
@@ -158,7 +207,8 @@ describe("the approved path: one ticket per slice, one run per ticket", () => {
 
     const events = run.events();
     expect(started(events)).toEqual([
-      "create_worktree", "map.extract", "plan.propose", "plan.approve", "plan.approve", "tickets.create", "runs.launch", "cleanup",
+      // HOW-115: the claim check runs first; with no feature it publishes nothing and routes on
+      "feature.check_claim", "create_worktree", "map.extract", "plan.propose", "plan.approve", "plan.approve", "tickets.create", "runs.launch", "cleanup",
     ]);
     expect(events.find((e) => e.type === "run-finished")).toMatchObject({ outcome: "success" });
 
@@ -240,7 +290,7 @@ describe("the operator steers the decomposition before anything is built", () =>
     });
     await run.engine().start(INPUTS);
     const order = started(run.events());
-    expect(order.slice(0, 5)).toEqual(["create_worktree", "map.extract", "plan.propose", "plan.approve", "map.extract"]);
+    expect(order.slice(0, 6)).toEqual(["feature.check_claim", "create_worktree", "map.extract", "plan.propose", "plan.approve", "map.extract"]);
     expect(run.events().some((e) => e.type === "edge-taken" && e.from === "plan.approve" && e.to === "map.extract")).toBe(true);
   }, 60000);
 

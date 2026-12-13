@@ -435,6 +435,34 @@ export async function waiveCommand(runId: string, criterionId: string, reason: s
   }
 }
 
+/**
+ * HOW-115 (FC-4, R6): `feature launch <id> [--retry]` — the CLI half of the ONE launcher. It
+ * claims the feature's latest approved revision and starts its plan, or reports the launch
+ * already claimed; `--retry` spawns again only while the plan run still has no log ("Launch did
+ * not start"). Refusals (nothing approved, closed, no repo workspace) throw with the reason.
+ */
+export async function featureLaunchCommand(argv: string[], opts: { home?: string; spawnRun?: (argv: string[]) => void } = {}): Promise<string> {
+  const home = opts.home ?? base;
+  const id = argv.find((a) => !a.startsWith("--"));
+  if (!id) throw new Error("usage: howdah feature launch <id> [--retry]");
+  const { claimAndLaunchPlan, featureExists, featuresDirOf } = await import("../web/feature");
+  const featuresDir = featuresDirOf(home);
+  if (!featureExists(featuresDir, id)) throw new Error(`no feature "${id}" in ${featuresDir}`);
+  const r = claimAndLaunchPlan(
+    { featuresDir, runsDir: join(home, "runs"), repoNames: () => Object.keys(loadConfig(home).repos), ...(opts.spawnRun ? { spawnRun: opts.spawnRun } : {}) },
+    id,
+    { retry: argv.includes("--retry") },
+  );
+  const body = r.body as { error?: string; spawned?: boolean; launch?: { run_id: string; state: string } | null };
+  if (r.status !== 200) throw new Error(body.error ?? `could not launch feature ${id}'s plan`);
+  const launch = body.launch;
+  if (!launch) throw new Error(`feature ${id}'s plan was not claimed`);
+  if (body.spawned) return `started plan ${launch.run_id}`;
+  if (launch.state === "unknown")
+    return `plan ${launch.run_id} was claimed but has not started — run \`bun cli/main.ts feature launch ${id} --retry\` to start it`;
+  return `plan ${launch.run_id} already launched (${launch.state}) — nothing started`;
+}
+
 export async function upCommand(opts: { intervalMs?: number; once?: boolean } = {}): Promise<void> {
   const interval = opts.intervalMs ?? 5000;
   console.log(`howdah up: supervising ${runsDir}`);
@@ -862,25 +890,29 @@ if (import.meta.main) {
     }
     else if (verb === "feature") {
       // HOW-114 (FC-1, R16): a Feature is born here or from the viewer's New feature, through
-      // the same createFeature(). `feature launch` arrives with HOW-115.
+      // the same createFeature(). HOW-115: `feature launch` starts its plan through the same
+      // claimAndLaunchPlan() the viewer's Approve calls.
       const [sub, ...args] = rest;
-      if (sub !== "new") throw new Error("usage: howdah feature new <name> --workspace <w> [--workspace <w2>] --goal <text>");
-      const { createFeature, featuresDirOf } = await import("../web/feature");
-      const { resolveViewerBase } = await import("../engine/attention");
-      const workspaces: string[] = [];
-      let goal: string | undefined;
-      const words: string[] = [];
-      for (let i = 0; i < args.length; i++) {
-        const a = args[i]!;
-        if (a === "--workspace") { const w = args[++i]; if (w === undefined) throw new Error("--workspace needs a name"); workspaces.push(w); }
-        else if (a === "--goal") { goal = args[++i]; if (goal === undefined) throw new Error("--goal needs text"); }
-        else words.push(a);
+      if (sub === "launch") console.log(await featureLaunchCommand(args));
+      else {
+        if (sub !== "new") throw new Error("usage: howdah feature new <name> --workspace <w> [--workspace <w2>] --goal <text> | feature launch <id> [--retry]");
+        const { createFeature, featuresDirOf } = await import("../web/feature");
+        const { resolveViewerBase } = await import("../engine/attention");
+        const workspaces: string[] = [];
+        let goal: string | undefined;
+        const words: string[] = [];
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i]!;
+          if (a === "--workspace") { const w = args[++i]; if (w === undefined) throw new Error("--workspace needs a name"); workspaces.push(w); }
+          else if (a === "--goal") { goal = args[++i]; if (goal === undefined) throw new Error("--goal needs text"); }
+          else words.push(a);
+        }
+        const config = loadConfig(base);
+        const r = createFeature(featuresDirOf(base), { name: words.join(" "), goal, workspaces }, [...Object.keys(config.repos), ...Object.keys(config.folders)]);
+        if (!r.ok) throw new Error(r.error);
+        console.log(r.id);
+        console.log(`${resolveViewerBase(base)}/features/${r.id}`);
       }
-      const config = loadConfig(base);
-      const r = createFeature(featuresDirOf(base), { name: words.join(" "), goal, workspaces }, [...Object.keys(config.repos), ...Object.keys(config.folders)]);
-      if (!r.ok) throw new Error(r.error);
-      console.log(r.id);
-      console.log(`${resolveViewerBase(base)}/features/${r.id}`);
     }
     else if (verb === "new-graph") {
       const { newGraph } = await import("./new-graph");

@@ -1,0 +1,6 @@
+{
+  "base_commit": "020b130^",
+  "outside_service": ["codex"],
+  "before_box": [],
+  "why": "Codex is the outside program at the other end of Codex / Run (feature-canvas-s3.md, HOW-97: 'Codex is the outside program at the other end'); a plan cannot change it, so it counts as covered. 'Raise error' is an action drawn as a box; it is NOT excused — a slice must change it or name it as a neighbour."
+}

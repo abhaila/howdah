@@ -148,6 +148,8 @@ export function liveExecutors(deps: LiveExecutorDeps): EngineOpts["executors"] {
       },
       ...(deps.defaultBranchFor ? { restack: { defaultBranchFor: deps.defaultBranchFor } } : {}),
       ...(deps.catalog ? { catalog: deps.catalog } : {}),
+      // HOW-115: a feature's log lives beside runs/ and attention/ under $HOWDAH_HOME
+      featureClaim: { featuresDir: join(deps.attentionDir, "..", "features") },
     }),
     worktree: worktreeExecutor({
       reposDir: deps.reposDir ?? join(deps.attentionDir, "..", "repos"),

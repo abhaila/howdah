@@ -438,6 +438,17 @@ export interface GraphDef<C extends object> {
   entry: string;
   /** required run inputs — available in context at entry */
   inputs: Keys<C>[];
+  /**
+   * HOW-115 (FC-5): OPTIONAL run inputs, each with the default a run that was not given it is
+   * seeded with — at start AND on resume, so a log from before the key existed resumes with the
+   * default. Available at entry exactly like a required input (the path validator sees them in
+   * in(entry)). A run input is argv text, so a default is a string; `""` is the one value both
+   * `{{#if}}` and the is-empty predicate read as absent, which is what keeps a run without the
+   * input rendering and routing as it did before the input existed (R10). OMITTED, never `{}`,
+   * when a graph has none: `shapeOf` adds the key only when present, so every other graph's
+   * shape and `graph_hash` are untouched.
+   */
+  optionalInputs?: Partial<Record<Keys<C>, string>>;
   nodes: Record<string, NodeDef<C>>;
   edges: EdgeDef<C>[];
   /**
@@ -474,6 +485,28 @@ export interface ProposalRun {
 }
 
 export class GraphError extends Error {}
+
+/** HOW-115: every run input a graph takes — the required ones, then the optional ones */
+export function inputKeys(def: Pick<GraphDef<any>, "inputs" | "optionalInputs">): string[] {
+  return [...def.inputs, ...Object.keys(def.optionalInputs ?? {})];
+}
+
+/** HOW-115: the optional inputs and their defaults ({} for a graph with none) */
+export function inputDefaults(def: Pick<GraphDef<any>, "optionalInputs">): Record<string, string> {
+  return { ...(def.optionalInputs ?? {}) } as Record<string, string>;
+}
+
+/**
+ * HOW-115: the value of each run input a graph takes, from what the run was given: a required
+ * one as given (undefined when missing — the caller refuses), an optional one as given, else its
+ * default. The one rule start, resume, the jump precheck and the migration dry run share.
+ */
+export function seededInputs(def: Pick<GraphDef<any>, "inputs" | "optionalInputs">, given: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of def.inputs) out[k] = given[k];
+  for (const [k, d] of Object.entries(inputDefaults(def))) out[k] = k in given ? given[k] : d;
+  return out;
+}
 
 export class Graph<C extends object> {
   constructor(readonly def: GraphDef<C>) {}
@@ -528,7 +561,7 @@ export class Graph<C extends object> {
     }
     return {
       entry: this.def.entry,
-      inputs: [...this.def.inputs],
+      inputs: inputKeys(this.def),
       nodes,
       edges: [
         ...this.def.edges.map((e) => ({ from: e.from, to: e.to, reads: e.condition ? [...e.condition.reads] : undefined })),
@@ -606,6 +639,12 @@ export class Graph<C extends object> {
     // approval half of this rule was already here — `redesignTo` a terminal is refused below —
     // and the entry was the asymmetry (HOW-22 review, finding 1).
     if (d.nodes[d.entry]?.kind === "terminal") structural.push(`entry node "${d.entry}" is a terminal`);
+
+    // HOW-115: an input is required or optional, never both, and a default is argv text
+    for (const [k, v] of Object.entries(d.optionalInputs ?? {})) {
+      if ((d.inputs as string[]).includes(k)) structural.push(`input "${k}" is both required and optional`);
+      if (typeof v !== "string") structural.push(`optional input "${k}" needs a string default (run inputs are argv text)`);
+    }
 
     const outgoing = new Map<string, EdgeDef<C>[]>(Object.keys(d.nodes).map((id) => [id, []]));
     for (const e of d.edges) outgoing.get(e.from)?.push(e);

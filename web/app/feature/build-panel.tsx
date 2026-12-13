@@ -38,24 +38,32 @@ export function BuildPanelLoading() {
   );
 }
 
-export function BuildPanel({ view }: { view: FeatureView }) {
+export function BuildPanel({ view, notice }: { view: FeatureView; /** HOW-115: the plan block, first thing */ notice?: React.ReactNode }) {
   const byId = new Map(view.runs.map((r) => [r.id, r]));
-  const waiting = view.waiting.map((id) => byId.get(id)).filter((r): r is FeatureRunView => !!r);
+  // HOW-115: once launched, the plan run is the plan block's row at the top — not listed again
+  const plan = view.launch?.state === "launched" && notice ? view.launch.run_id : null;
+  const waiting = view.waiting.filter((id) => id !== plan).map((id) => byId.get(id)).filter((r): r is FeatureRunView => !!r);
+  const notOnBox = view.notOnBox.filter((id) => id !== plan);
   if (view.runs.length === 0) {
     return (
       <div className="flex flex-col gap-6" data-slot="build-panel">
+        {notice}
         <Section title="Runs"><Hint>Runs appear here once the plan is approved.</Hint></Section>
       </div>
     );
   }
   return (
     <div className="flex flex-col gap-6" data-slot="build-panel">
+      {notice}
       {waiting.length > 0 && (
         <Section title="Waiting on you" count={waiting.length}>
           <ul className="m-0 flex list-none flex-col p-0" aria-label="Runs waiting on you" data-slot="build-waiting">
             {waiting.map((r) => <li key={r.id}><RunLink r={r} /></li>)}
           </ul>
         </Section>
+      )}
+      {plan && view.byBox.length === 0 && waiting.length === 0 && notOnBox.length === 0 && (
+        <Section title="Runs"><Hint>Each slice's run appears on its box once you approve the plan.</Hint></Section>
       )}
       {view.byBox.map((g) => (
         <Section key={g.slug} title={g.name} count={g.runs.length}>
@@ -64,10 +72,10 @@ export function BuildPanel({ view }: { view: FeatureView }) {
           </ul>
         </Section>
       ))}
-      {view.notOnBox.length > 0 && (
-        <Section title="Not on a box" count={view.notOnBox.length}>
+      {notOnBox.length > 0 && (
+        <Section title="Not on a box" count={notOnBox.length}>
           <ul className="m-0 flex list-none flex-col p-0" aria-label="Runs not on a box">
-            {view.notOnBox.map((id) => byId.get(id)).filter((r): r is FeatureRunView => !!r).map((r) => <li key={r.id}><RunLink r={r} /></li>)}
+            {notOnBox.map((id) => byId.get(id)).filter((r): r is FeatureRunView => !!r).map((r) => <li key={r.id}><RunLink r={r} /></li>)}
           </ul>
         </Section>
       )}

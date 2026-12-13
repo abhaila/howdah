@@ -16,7 +16,7 @@
  */
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
-import type { Graph } from "../core/graph";
+import { inputKeys, type Graph } from "../core/graph";
 import { expandIncludes, includeRefs, templateFilterProblems, templateReads } from "../core/template";
 
 export interface PromptFile {
@@ -93,7 +93,7 @@ export class PromptStore {
           continue;
         }
         if (node.prompt !== promptId && !expanded.included.includes(promptId)) continue;
-        const declared = new Set<string>([...(node.reads ?? []), ...g.def.inputs]);
+        const declared = new Set<string>([...(node.reads ?? []), ...inputKeys(g.def)]);
         for (const key of PromptStore.templateReads(expanded.text)) {
           if (!declared.has(key))
             problems.push(`${g.def.name}/${nodeId}: template reads "${key}" but the node does not declare it`);

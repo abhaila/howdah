@@ -1,0 +1,169 @@
+/**
+ * HOW-115, the additive proof (R10 narrowed by R13, docs/designs/feature-canvas.md T11).
+ *
+ * Three things, each one a sentence of the ticket:
+ *
+ *   1. WITHOUT A FEATURE, EVERY PROMPT RENDERS AS BEFORE. `fixtures/pre-feature-renders.json` was
+ *      captured (commit fdf1fd0) before any prompt or graph was touched; every agent prompt of the
+ *      three graphs, over three cases, with every context key filled and with every key empty, is
+ *      hashed again here with the optional inputs at their defaults. R13 allows
+ *      `delivery.publish` and `ticket.local_review` to differ by exactly the QA section — that
+ *      section is 3a's, so this change makes no difference to either and the comparison is total.
+ *   2. THE SHAPE CHANGE IS EXACTLY WHAT WAS DECLARED: graphs/spec-equivalence.test.ts.
+ *   3. A RUN LOG FROM BEFORE THE CHANGE RESUMES. A run is started on the graph as it was (the
+ *      current one with the declared additions taken away — its hash is checked against the
+ *      pre-spec fixture, so it is the graph that really ran), parked, then resumed on the current
+ *      graph: it parks `graph-changed` naming only the additions, `--graph current` is accepted
+ *      (the optional inputs seed their defaults, so nothing the new graph reads is missing), and
+ *      the resumed run carries on with `feature` read as "".
+ */
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Graph, inputDefaults, type GraphDef } from "../core/graph";
+import { buildGraph, type GraphSpec } from "../core/graph-spec";
+import { Engine, type AttemptResult, type ExecArgs } from "../engine/run";
+import { chooseGraph, describeShapeChange, graphShape, migrationProblems, readPinnedShape, resumeGraph } from "../engine/graph-pin";
+import { jumpMissingReads } from "../engine/control";
+import { replayState } from "../engine/replay";
+import { readLog } from "../log/write";
+import { renderHashes } from "./feature-renders";
+import { FEATURE_ADDITIONS, FEATURE_GRAPHS } from "./feature-additions";
+import { implementTicket } from "./implement-ticket";
+import { implementStacked } from "./implement-stacked";
+import { planFeature } from "./plan-feature";
+
+const GRAPHS = { "implement-ticket": implementTicket, "implement-stacked": implementStacked, "plan-feature": planFeature } as const;
+/** graph/node/case-variant → hash, one level */
+const flat = (h: Record<string, Record<string, Record<string, string>>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(h).flatMap(([g, nodes]) => Object.entries(nodes).flatMap(([n, row]) => Object.entries(row).map(([k, v]) => [`${g}/${n}/${k}`, v]))));
+/** a git work tree with one commit — an approval step binds to its fingerprint */
+function gitRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "howdah-additive-repo-"));
+  for (const args of [["init", "-q"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]])
+    expect(Bun.spawnSync(["git", ...args], { cwd: dir }).exitCode).toBe(0);
+  return dir;
+}
+const fixture = (f: string) => JSON.parse(readFileSync(join(import.meta.dir, "fixtures", f), "utf8"));
+
+describe("HOW-115: without a feature, every prompt renders byte-identically", () => {
+  test("every render hash equals the one captured before the change", () => {
+    const before = fixture("pre-feature-renders.json");
+    const now = renderHashes(Object.values(GRAPHS), (g) => inputDefaults(g.def));
+    expect(Object.keys(flat(now)).sort()).toEqual(Object.keys(flat(before)).sort());
+    const moved = Object.keys(flat(before)).filter((k) => flat(now)[k] !== flat(before)[k]);
+    expect(moved).toEqual([]);
+  });
+
+  test("and the same contexts WITH a feature do render differently — the comparison can fail", () => {
+    const before = flat(fixture("pre-feature-renders.json"));
+    const withFeature = flat(renderHashes([planFeature], (g) => ({ ...inputDefaults(g.def), feature: '{"id":"f","boxes":[]}' })));
+    const moved = Object.keys(withFeature).filter((k) => withFeature[k] !== before[k]);
+    // every plan.propose / tickets.create render moves, and nothing else
+    expect(moved.length).toBe(2 * 3 * 2);
+    expect(moved.every((k) => k.startsWith("plan-feature/plan.propose/") || k.startsWith("plan-feature/tickets.create/"))).toBe(true);
+  });
+});
+
+/** the graph as it was before HOW-115: the declared additions taken away from its definition */
+function graphBefore(name: (typeof FEATURE_GRAPHS)[number]): Graph<any> {
+  const add = FEATURE_ADDITIONS[name];
+  const cur = GRAPHS[name] as Graph<any>;
+  const dropReads = (id: string, reads: readonly string[] | undefined) => {
+    const keys = add.reads[id];
+    return keys && reads ? reads.slice(0, reads.length - keys.length) : reads;
+  };
+  const spec = cur.def.spec;
+  if (spec) {
+    const fieldsAdded = new Set(Object.keys(add.optionalInputs));
+    const { optionalInputs: _o, ...rest } = spec;
+    const old: GraphSpec = {
+      ...rest,
+      fields: spec.fields.filter((f) => !fieldsAdded.has(f.key)),
+      nodes: spec.nodes.map((n) => ("reads" in n && add.reads[n.id] ? { ...n, reads: dropReads(n.id, n.reads) } : n)) as GraphSpec["nodes"],
+    };
+    return buildGraph(old);
+  }
+  const { optionalInputs: _o, ...def } = cur.def as GraphDef<any>;
+  const nodes = Object.fromEntries(
+    Object.entries(def.nodes)
+      .filter(([id]) => id !== add.entry?.added)
+      .map(([id, n]) => [id, add.reads[id] ? { ...n, reads: dropReads(id, (n as { reads?: string[] }).reads) } : n]),
+  );
+  return new Graph({ ...def, entry: add.entry?.was ?? def.entry, nodes, edges: def.edges.filter((e) => e.from !== add.entry?.added) } as GraphDef<any>);
+}
+
+const ok = (writes: Record<string, unknown> = {}): AttemptResult => ({ status: "succeeded", writes });
+const failed: AttemptResult = { status: "failed", writes: {} };
+
+describe("HOW-115: a run log from before the change resumes on the changed graph", () => {
+  for (const name of FEATURE_GRAPHS) {
+    test(`${name}: parks graph-changed naming only the additions, then migrates`, async () => {
+      const old = graphBefore(name);
+      const { description: _d, ...pinnedBefore } = fixture("pre-spec-shapes.json")[name];
+      expect(JSON.parse(JSON.stringify(graphShape(old)))).toEqual(pinnedBefore);
+
+      const dir = mkdtempSync(join(tmpdir(), `howdah-additive-${name}-`));
+      const cwd = gitRepo();
+      // the old run: its first step fails, so it parks there
+      const failFirst = { worktree: async () => failed, command: async () => failed };
+      const first = new Engine(old, { dir, cwd, executors: failFirst });
+      expect(await first.start({ goal: "g", work: "w", deps: "{}" })).toMatchObject({ state: "parked", node: old.def.entry, code: "attempt-failed" });
+
+      const current = GRAPHS[name] as Graph<any>;
+      const resumed = await new Engine(current, { dir, cwd, executors: failFirst }).resume();
+      expect(resumed).toMatchObject({ state: "parked", code: "graph-changed" });
+      const lines = describeShapeChange(readPinnedShape(dir), graphShape(current));
+      const allowed = (l: string) =>
+        l.startsWith("optional input added: ") ||
+        Object.keys(FEATURE_ADDITIONS[name].reads).some((id) => l.startsWith(`step changed: ${id} (`)) ||
+        (FEATURE_ADDITIONS[name].entry !== undefined && (l.startsWith("entry step: ") || l === `step added: ${FEATURE_ADDITIONS[name].entry!.added}` || l.startsWith(`route added: ${FEATURE_ADDITIONS[name].entry!.added} → `)));
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.filter((l) => !allowed(l))).toEqual([]);
+      for (const k of Object.keys(FEATURE_ADDITIONS[name].optionalInputs)) expect(lines).toContain(`optional input added: ${k} (default "")`);
+
+      const events = readLog(join(dir, "run.jsonl"));
+      expect(migrationProblems(current, events)).toEqual([]);
+      for (const id of Object.keys(FEATURE_ADDITIONS[name].reads)) {
+        expect(jumpMissingReads(current, replayState(events), id)).not.toContain("feature");
+      }
+      expect(chooseGraph(dir, "current", current)).toEqual({ ok: true, appended: true });
+
+      // carried on: the run re-enters where it parked (not the new entry step). plan-feature is
+      // driven on to plan.propose, which is shown `feature` as its default
+      const seen: ExecArgs[] = [];
+      const onward = name === "plan-feature";
+      const executors = {
+        worktree: async (a: ExecArgs) => (seen.push(a), onward ? ok() : failed),
+        command: async (a: ExecArgs) => (seen.push(a), onward ? ok(a.nodeId === "map.extract" ? { "map.base": "b", "map.neighbourhood": "n" } : {}) : failed),
+        agent: async (a: ExecArgs) => (seen.push(a), failed),
+      };
+      const after = await new Engine(current, { dir, cwd, executors }).resume();
+      expect(after).toMatchObject({ state: "parked", code: "attempt-failed" });
+      expect(seen[0]?.nodeId).toBe(old.def.entry);
+      expect(seen.some((a) => a.nodeId === "feature.check_claim")).toBe(false);
+      if (name === "plan-feature") {
+        const propose = seen.find((a) => a.nodeId === "plan.propose");
+        expect(propose?.reads.feature).toBe("");
+        expect(propose?.renderedPrompt).not.toContain("This plan is for a feature");
+      }
+    });
+  }
+
+  test("implement-ticket: --graph pinned rebuilds the graph that ran", async () => {
+    const old = graphBefore("implement-ticket");
+    const dir = mkdtempSync(join(tmpdir(), "howdah-additive-pinned-"));
+    await new Engine(old, { dir, executors: { worktree: async () => failed } }).start({ goal: "g", work: "w" });
+    expect(await new Engine(implementTicket, { dir, executors: { worktree: async () => failed } }).resume()).toMatchObject({ code: "graph-changed" });
+    expect(chooseGraph(dir, "pinned", implementTicket)).toEqual({ ok: true, appended: true });
+    const seen: string[] = [];
+    const events = readLog(join(dir, "run.jsonl"));
+    const graph = resumeGraph(dir, events, implementTicket);
+    expect(graphShape(graph)).toEqual(graphShape(old));
+    const r = await new Engine(graph, { dir, executors: { worktree: async (a) => (seen.push(a.nodeId), failed), agent: async (a) => (seen.push(a.nodeId), failed) } }).resume();
+    expect(r).toMatchObject({ state: "parked", code: "attempt-failed" });
+    expect(r).not.toMatchObject({ code: "graph-changed" });
+    expect(seen[0]).toBe("create_worktree");
+  });
+});

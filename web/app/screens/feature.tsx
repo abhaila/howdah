@@ -19,13 +19,21 @@
  * START A RUN (HOW-122) is the single-run path: a link to New run with the feature attached
  * (`/new?feature=<id>`), enabled once the feature has an approved revision. New run sends the
  * feature as the run's `feature` input (core/feature.ts `featureInput`), which is how the run
- * shows up on Build. Launching plan-feature from Approve is HOW-115's, not this button's.
+ * shows up on Build. Launching plan-feature is Approve's (HOW-115), not this button's.
  *
  * PLAN draws on the latest saved scene and saves it as FCD-3 and R5 say: after 2 s idle when
  * its hash changed, on leaving, and right before Approve (feature/autosave.ts). A save refused
  * because another tab saved first is the panel line "This drawing changed in another tab" with
  * Reload and this tab's copy as a download, and autosave stops (R9). Approve saves, then sends
- * the hash it saved, and stops at `feature-approved` — launching the plan is HOW-115.
+ * the hash it saved; the route then claims and starts the revision's plan (HOW-115,
+ * web/feature.ts claimAndLaunchPlan).
+ *
+ * AFTER APPROVE (HOW-115, FCD-4) the plan's ask is one key away and never copied. The header
+ * reads "Planning · waiting on you" as a link to the plan run's `#needs-input`. The panel's
+ * first block (feature/plan-status.tsx) is that ask, or "Launch did not start" + Retry. `A`
+ * goes to the ask. While the plan's proposal is open, the boxes its slices change are ringed
+ * on the canvas (`outlines`, an overlay like the glyphs), solid for the selected slice. The
+ * plan run lists every box but builds none, so it lends no box its glyph.
  *
  * BUILD shows the latest APPROVED scene read-only with one status glyph per box that has runs
  * (feature/overlay.tsx, an HTML overlay that never touches the scene — FCD-7, FCD-10).
@@ -49,15 +57,34 @@ import { Toolbar } from "@/components/ui/toolbar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
-import { approvalProblems, latestRevision, resolvePicture, type PhaseKind, type Scene } from "../../../core/feature";
+import { approvalProblems, latestRevision, resolvePicture, type BoxRef, type PhaseKind, type Scene } from "../../../core/feature";
 import type { FeatureView } from "../../feature";
+
+const NO_OUTLINES: readonly OutlineItem[] = [];
+
+/**
+ * HOW-115 (FCD-4): one ring per box any open-proposal slice names, solid for the selected
+ * slice's boxes. A box missing from `boxes` (unbound since) gets nothing; neighbours are not
+ * ringed — a slice changes its boxes and only reads its neighbours.
+ */
+export function proposalOutlines(proposal: FeatureView["proposal"], boxes: readonly BoxRef[], selected: string | null): readonly OutlineItem[] {
+  if (!proposal || proposal.slices.length === 0) return NO_OUTLINES;
+  const out: OutlineItem[] = [];
+  for (const b of boxes) {
+    const by = proposal.slices.filter((s) => s.boxes.includes(b.slug));
+    if (by.length === 0) continue;
+    out.push({ elementId: b.element_id, strong: by.some((s) => s.id === selected), label: `${b.name}, proposed to change by ${by.map((s) => s.title).join("; ")}` });
+  }
+  return out.length ? out : NO_OUTLINES;
+}
 import { STATUS_LABEL, StatusGlyph } from "../status";
 import { createAutosave, excalidrawFile, forgetKeptCopy, keptCopyToOffer, type Autosave, type Drawing, type KeptCopy, type SaveState } from "../feature/autosave";
 import { BuildPanel } from "../feature/build-panel";
 import { CanvasLoader, CanvasSkeleton } from "../feature/canvas-loader";
-import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "../feature/excalidraw-host";
+import type { CanvasApi, CanvasScene, FeatureCanvasProps, OutlineItem } from "../feature/excalidraw-host";
 import { buildOverlay, runHref } from "../feature/overlay";
 import { PlanPanel } from "../feature/plan-panel";
+import { PlanStatus, planRunOf } from "../feature/plan-status";
 import { postFeature, useFeature } from "../feature/use-feature";
 
 /** links that wear Button's appearance: an `<a>` because each goes somewhere */
@@ -294,7 +321,20 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     return () => { live = false; };
   }, [tab, approved, id]);
   const rev = view ? latestRevision(view.state) : null;
-  const overlay = useMemo(() => (view && rev ? buildOverlay(rev.boxes, view.runs) : []), [view, rev]);
+  // only the runs the server put on a box: the plan run lists every box (it plans them all) but
+  // builds none, so it never lends a box its glyph — its ask is the header and the panel's top row
+  const overlay = useMemo(() => {
+    if (!view || !rev) return [];
+    const onBox = new Set(view.byBox.flatMap((g) => g.runs));
+    return buildOverlay(rev.boxes, view.runs.filter((r) => onBox.has(r.id)));
+  }, [view, rev]);
+  // HOW-115 (FCD-4): while the plan's proposal is open, ring the boxes its slices name — on Build
+  // over the approved picture, on Plan over the drawing — the selected slice's solid
+  const [selectedSlice, setSelectedSlice] = useState<string | null>(null);
+  const proposal = view?.proposal ?? null;
+  useEffect(() => { if (selectedSlice && !proposal?.slices.some((s) => s.id === selectedSlice)) setSelectedSlice(null); }, [proposal, selectedSlice]);
+  const buildOutlines = useMemo(() => (view && rev ? proposalOutlines(proposal, rev.boxes, selectedSlice) : NO_OUTLINES), [view, rev, proposal, selectedSlice]);
+  const planOutlines = useMemo(() => (view ? proposalOutlines(proposal, view.state.boxes, selectedSlice) : NO_OUTLINES), [view, proposal, selectedSlice]);
 
   // ---- Approve (FC-4, R5, R17): save first, then send the hash that was saved
   const livePicture = view && liveScene ? resolvePicture(view.state, liveScene) : view?.picture;
@@ -334,6 +374,8 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const startHref = `/new?feature=${encodeURIComponent(id)}`;
   const canStart = !!view && !closed && view.state.revisions.length > 0;
 
+  const planRun = view ? planRunOf(view) : null;
+  const askTarget = view ? (planRun?.status === "needs-input" ? planRun : view.runs.find((r) => r.status === "needs-input") ?? null) : null;
   useShortcuts([
     { id: "feature.plan", scope: "A feature", label: "Plan: draw, bind and approve", keys: "1", run: () => setTab("plan") },
     { id: "feature.build", scope: "A feature", label: "Build: the approved picture and its runs", keys: "2", run: () => setTab("build") },
@@ -341,6 +383,8 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     { id: "feature.panel", scope: "A feature", label: drawer.open ? "Hide the panel" : "Show the panel", keys: "mod+i", disabled: !narrow, run: drawer.toggle },
     // HOW-122: no single key — the drawing owns single keys while it has focus (FCD-12)
     { id: "feature.start-run", scope: "A feature", label: "Start a run for this feature", keywords: "new launch", disabled: !canStart, run: () => navigate(startHref) },
+    // HOW-115 (FCD-4): the ask is one key away — the plan's first, else any run waiting on you
+    { id: "feature.ask", scope: "A feature", label: "Go to what this feature's runs are asking", keys: "a", disabled: !askTarget, run: () => askTarget && navigate(runHref(askTarget)) },
     { id: "feature.bind", scope: "A feature", label: "Bind the selection as a box or link", keys: "b", disabled: tab !== "plan" || closed, run: requestBind },
     // FC-2 / FCD-12: listed, handled by the canvas — the ? sheet has to say what Esc and single keys do there
     { id: "canvas.keys", scope: "Feature drawing", label: "Commands, even while the drawing has focus (its single keys are its own)", keys: "mod+k", passive: true },
@@ -370,16 +414,24 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
 
   const phase = view.phase;
   const waiting = view.runs.filter((r) => r.status === "needs-input");
-  const headStatus = (
+  // HOW-115 (FCD-4): "Planning · waiting on you" — the phase IS the link to the plan's ask, with
+  // the one amber glyph; any other run waiting on you keeps the separate link beside it
+  const planWaiting = !closed && phase.kind === "planning" && planRun?.status === "needs-input" ? planRun : null;
+  const otherWaiting = planWaiting ? waiting.filter((r) => r.id !== planWaiting.id) : waiting;
+  const headStatus = planWaiting ? (
+    <a className={GHOST_SM} href={runHref(planWaiting)} data-slot="feature-phase" data-plan-ask style={{ color: "var(--attention)" }} aria-label="Planning, waiting on you: open the plan's ask">
+      <StatusGlyph status="needs-input" />{phase.word}<span className="run-wide">· waiting on you</span>
+    </a>
+  ) : (
     <span className="inline-flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground" data-slot="feature-phase">
       <StatusGlyph status={phase.status} label={STATUS_LABEL[phase.status]} />
       {closed ? "Closed" : rev && phase.kind === "approved" ? `Approved, revision ${rev.revision}` : phase.word}
     </span>
   );
   // FCD-11: what waits on you stays in the header, so a closed drawer never hides the ask
-  const waitingLink = waiting.length > 0 && (
-    <a className={GHOST_SM} href={runHref(waiting[0]!)} data-slot="feature-waiting" style={{ color: "var(--attention)" }}>
-      <StatusGlyph status="needs-input" /><span className="run-wide">{waiting.length === 1 ? "A run is waiting on you" : `${waiting.length} runs are waiting on you`}</span><span className="hidden @max-[860px]:inline">{waiting.length === 1 ? "Waiting on you" : `${waiting.length} waiting`}</span>
+  const waitingLink = otherWaiting.length > 0 && (
+    <a className={GHOST_SM} href={runHref(otherWaiting[0]!)} data-slot="feature-waiting" style={{ color: "var(--attention)" }}>
+      <StatusGlyph status="needs-input" /><span className="run-wide">{otherWaiting.length === 1 ? "A run is waiting on you" : `${otherWaiting.length} runs are waiting on you`}</span><span className="hidden @max-[860px]:inline">{otherWaiting.length === 1 ? "Waiting on you" : `${otherWaiting.length} waiting`}</span>
     </a>
   );
   const primary = tab === "plan" && !closed ? (
@@ -433,21 +485,22 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       {approveError && <p role="alert" className="m-0 text-sm text-foreground" data-slot="approve-error">{approveError}</p>}
     </>
   );
+  const planStatus = <PlanStatus view={view} selectedSlice={selectedSlice} onSelectSlice={setSelectedSlice} onChanged={reload} />;
   const panel = tab === "plan"
-    ? <PlanPanel view={view} scene={planLoad.kind === "ready" ? liveScene : null} selection={selection} api={api} flush={flush} onChanged={reload} bindRequest={bindRequest} readOnly={closed} notice={planNotice} />
-    : <BuildPanel view={view} />;
+    ? <PlanPanel view={view} scene={planLoad.kind === "ready" ? liveScene : null} selection={selection} api={api} flush={flush} onChanged={reload} bindRequest={bindRequest} readOnly={closed} notice={<>{planStatus}{planNotice}</>} />
+    : <BuildPanel view={view} notice={planStatus} />;
 
   let canvas: React.ReactNode;
   if (tab === "plan") {
     canvas = planLoad.kind === "loading" ? <CanvasSkeleton />
       : planLoad.kind === "unreadable" ? <Unreadable load={planLoad} onOpenPrevious={() => { setBase(planLoad.unreadable); void loadPlan(planLoad.previous); }} />
       : planLoad.kind === "error" ? <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="Could not load the drawing" actions={<Button variant="outline" onClick={() => void loadPlan()}>Retry</Button>}><span role="alert">{planLoad.message}</span></EmptyState></div>
-      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} />;
+      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={planOutlines} />;
   } else {
     canvas = approved === null
       ? <div className="flex flex-1 items-center justify-center p-6" data-slot="build-empty"><EmptyState title="Nothing approved yet">Bind boxes and links on Plan, then Approve, and each box's runs show here.</EmptyState></div>
       : buildLoad.kind === "loading" ? <CanvasSkeleton />
-      : buildLoad.kind === "ready" ? <Canvas key={`build-${approved}`} initialScene={buildLoad.scene} readOnly overlay={overlay} />
+      : buildLoad.kind === "ready" ? <Canvas key={`build-${approved}`} initialScene={buildLoad.scene} readOnly overlay={overlay} outlines={buildOutlines} />
       : <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="The approved drawing cannot be read"><span role="alert">{buildLoad.kind === "unreadable" ? buildLoad.reason : buildLoad.message}</span></EmptyState></div>;
   }
 

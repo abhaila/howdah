@@ -31,12 +31,31 @@ every bound box is covered by some slice, and each slice has a non-empty `qa_cas
   the share under `none`, and the PR's file list. It is ONE agent's tagging, scored in the
   findings note. It is not ground truth: four rows there are marked `ask operator`.
 
+- `scoring.json` (HOW-115): what the R11 eval needs beyond the drawing. `base_commit` is the
+  commit before the ticket's pull request; the eval plans against that tree, not the fix.
+  `outside_service` and `before_box` are S3's exceptions to "every bound box is covered", and
+  `why` cites the finding behind each. A box is also covered when a slice names it as a
+  neighbour. `plan-feature.eval.test.ts` checks the rules are fair: each case's reference
+  tagging, turned into slices, covers every box.
+
+## Running the eval
+
+```bash
+bun reviser/eval/plan-feature.eval.ts --score-only        # spends tokens: three claude plan-mode runs
+```
+
+It renders the real `plan.propose` with the case's feature (the same JSON `claimAndLaunchPlan`
+sends). It runs `claude` read-only in a detached worktree at `base_commit` and scores the plan
+with `reviser/eval/plan-feature-score.ts`. The first full run is recorded as
+`reviser/eval/plan-feature.baseline.json`.
+
 ## Why there is no case.json
 
 `reviser/eval/ab.ts` picks up every subdirectory that has a `case.json` and refuses one without
 a `graph` and an `oracle`. These cases have neither yet, so a `case.json` here would make `ab.ts`
 reject the directory. The runner and its oracle come with the planner work (PR 1b), and that is
-when each case gets its `case.json`.
+when each case gets its `case.json`. HOW-115 runs these cases through their own runner
+(`plan-feature.eval.ts`), not `ab.ts`, so they still have none.
 
 ## Privacy
 

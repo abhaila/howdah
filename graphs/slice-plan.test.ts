@@ -3,7 +3,7 @@
  * human, so the tests assert the words that tell it what to do next — not only that it failed.
  */
 import { describe, expect, test } from "bun:test";
-import { dependencyCycles, describeDep, MAX_SLICES, stackBase, validateSlicePlan, type Slice } from "./slice-plan";
+import { dependencyCycles, describeDep, MAX_SLICES, planFeatureOf, stackBase, uncoveredBoxes, validateSlicePlan, type Slice } from "./slice-plan";
 
 const OPTS: { knownWorkspaces: string[]; parentWorkspace?: string | null } = { knownWorkspaces: ["api", "web"] };
 
@@ -365,5 +365,52 @@ describe("dependencyCycles", () => {
   test("a deep chain does not blow the stack", () => {
     const chain = Array.from({ length: 5000 }, (_, i) => s(`s${i}`, i === 0 ? [] : [`s${i - 1}`]));
     expect(dependencyCycles(chain)).toEqual([]);
+  });
+});
+
+describe("HOW-115: a plan for a feature names its boxes and its workspace", () => {
+  const FEATURE = { boxes: ["runs", "notifications", "settings"], workspaces: ["api", "web"] };
+  const withFeature = { ...OPTS, feature: FEATURE };
+  const QA = { path: "/runs", steps: [{ do: "open a run", expect: "it reads Waiting" }] };
+
+  test("known slugs, neighbours, an empty `none` slice and a qa_case are accepted and carried", () => {
+    const r = validateSlicePlan(plan([
+      slice({ id: "a", workspace: "api", boxes: ["notifications"], neighbours: ["runs"], qa_case: QA }),
+      slice({ id: "b", workspace: "web", boxes: [], neighbours: [] }),
+    ]), withFeature);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.plan.slices[0]).toMatchObject({ boxes: ["notifications"], neighbours: ["runs"], qa_case: QA });
+    expect(r.plan.slices[1]).toMatchObject({ boxes: [], neighbours: [] });
+    expect(uncoveredBoxes(r.plan, FEATURE.boxes)).toEqual(["settings"]);
+  });
+
+  test("an unknown slug, in boxes or neighbours, is refused naming the approved set", () => {
+    const text = joined(plan([slice({ workspace: "api", boxes: ["billing"], neighbours: ["dashboard"] })]), withFeature);
+    expect(text).toContain('"boxes" names "billing"');
+    expect(text).toContain('"neighbours" names "dashboard"');
+    expect(text).toContain("runs, notifications, settings");
+  });
+
+  test("with a feature, a slice must name a workspace, and one from the feature's set", () => {
+    expect(joined(plan([slice({ boxes: [] })]), withFeature)).toContain("every slice must name one of its workspaces: api, web");
+    const other = { ...withFeature, knownWorkspaces: ["api", "web", "docs"] };
+    expect(joined(plan([slice({ workspace: "docs" })]), other)).toContain('workspace "docs" is not one of this feature\'s workspaces');
+  });
+
+  test("a malformed qa_case is refused; boxes that are not a list are refused", () => {
+    expect(joined(plan([slice({ workspace: "api", qa_case: { path: "/", steps: [] } })]), withFeature)).toContain('"qa_case" must be');
+    expect(joined(plan([slice({ workspace: "api", qa_case: { path: "/", steps: [{ do: "x" }] } })]), withFeature)).toContain('"qa_case" must be');
+    expect(joined(plan([slice({ workspace: "api", boxes: "runs" })]), withFeature)).toContain('"boxes" is a string');
+  });
+
+  test("without a feature, the same plan is checked exactly as before", () => {
+    expect(validateSlicePlan(plan([slice()]), OPTS).ok).toBe(true);
+    expect(validateSlicePlan(plan([slice({ boxes: ["anything"] })]), OPTS).ok).toBe(true);
+  });
+
+  test("planFeatureOf reads the plan run's feature input; anything else is null", () => {
+    expect(planFeatureOf(JSON.stringify({ id: "f-1", boxes: [{ slug: "runs", name: "Runs" }], workspaces: ["api"] }))).toEqual({ boxes: ["runs"], workspaces: ["api"] });
+    for (const v of ["", "f-1", "{bad", undefined, JSON.stringify({ id: "f-1", boxes: ["runs"] })]) expect(planFeatureOf(v)).toBeNull();
   });
 });

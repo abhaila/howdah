@@ -111,7 +111,15 @@ export type ParkCode =
    * restarting it. Not a step's failure: nothing the agent did. A reply cannot fix it — a human
    * fixes the cause the reason quotes, then resumes (a fresh crash budget) or aborts.
    */
-  | "engine-error";
+  | "engine-error"
+  /**
+   * HOW-115 (R18): a plan-feature run was given a `feature` but the feature's log holds no
+   * `plan-launch-claimed` naming this run — it was started by hand instead of through the one
+   * launcher (`feature launch <id>`, or Approve). Raised by `feature:check-claim` before anything
+   * is planned. A reply cannot fix it and a resume parks again: launch the feature's plan the
+   * supported way, and abort this run.
+   */
+  | "feature-unclaimed";
 
 export type ResolutionSource = "operator" | "resume";
 

@@ -14,12 +14,13 @@ import { join } from "node:path";
 import { EventLog } from "../../log/write";
 import type { LoggedEvent } from "../../log/events";
 import { commandExecutor } from "./worktree";
-import { childGraph, childRunId, isLaunchBuiltin, launchOrder, LAUNCH_PRODUCES, LAUNCH_READS, type LaunchResult, type WorkspaceLookup } from "./launch";
+import { childFeature, childGraph, childRunId, isLaunchBuiltin, launchOrder, LAUNCH_PRODUCES, LAUNCH_READS, type LaunchResult, type WorkspaceLookup } from "./launch";
 import { parseRunArgs } from "../../cli/main";
 import { parseDeps } from "../../core/stack";
 import type { AttemptResult } from "../run";
 import type { NodeDef } from "../../core/graph";
 import type { Registry } from "../../graphs/registry";
+import { featureInput, featureRunTag } from "../../core/feature";
 
 const REPO = "/repos/api";
 const WORKSPACES: WorkspaceLookup = { repoNames: () => ["api", "web"], nameFor: (p) => (p === REPO ? "api" : p === "/repos/web" ? "web" : null) };
@@ -592,5 +593,68 @@ describe("child_graph", () => {
     const h = harness({ inputs: { child_graph: "  " }, registry: DEEP });
     expect((await h.run(plan([slice({ id: "be-1" })]))).status).toBe("failed");
     expect(h.spawned).toHaveLength(0);
+  });
+});
+
+describe("HOW-115: the children of a feature's plan are tagged the HOW-122 way", () => {
+  const FEATURE = JSON.stringify({
+    id: "billing-abc123", revision: 1, name: "Billing", goal: "Bill monthly", workspaces: ["api", "web"],
+    boxes: [{ slug: "runs", name: "Runs" }, { slug: "notifications", name: "Notifications" }, { slug: "settings", name: "Settings" }],
+    links: [], decisions: [], flows: [],
+  });
+  const QA = { path: "/runs", steps: [{ do: "open a run", expect: "the status reads Waiting" }] };
+  const plan = (slices: unknown[]) => ({ feature: "billing", slices, out_of_scope: [], risks: [] });
+
+  test("each child carries featureInput with its slice's boxes marked, and its qa_case", async () => {
+    const h = harness({ inputs: { feature: FEATURE } });
+    const r = await h.run({
+      "plan.slices": plan([
+        slice({ id: "notify", workspace: "api", boxes: ["notifications"], neighbours: ["runs"], qa_case: QA }),
+        slice({ id: "wiring", workspace: "web", boxes: [], neighbours: [] }),
+      ]),
+      tickets: { tickets: [ticket({ slice_id: "notify" }), ticket({ slice_id: "wiring", identifier: "HOW-32" })] },
+    });
+    expect(r.status).toBe("succeeded");
+    const [notify, wiring] = h.spawned;
+    const tag = (argv: string[]) => featureRunTag({ inputs: { feature: input(argv, "feature") } });
+    // read back by the ONE reader, exactly as a HOW-122 run is
+    expect(tag(notify!)).toEqual({ feature: "billing-abc123", boxes: ["notifications"] });
+    // a slice with no box of its own is on NO box, not on all of them
+    expect(tag(wiring!)).toEqual({ feature: "billing-abc123", boxes: [] });
+    expect(input(notify!, "feature")).toBe(featureInput("billing-abc123", [
+      { slug: "runs", name: "Runs", mine: false, neighbour: true },
+      { slug: "notifications", name: "Notifications", mine: true },
+      { slug: "settings", name: "Settings", mine: false },
+    ]));
+    expect(JSON.parse(input(notify!, "qa_case")!)).toEqual(QA);
+    expect(input(wiring!, "qa_case")).toBeUndefined();
+    // and the CLI parses each back into the run's inputs
+    expect(parseRunArgs(notify!.slice(1)).inputs.feature).toBe(input(notify!, "feature"));
+  });
+
+  test("a slice naming a box the drawing does not have, or a workspace outside the feature, launches nothing", async () => {
+    const h = harness({ inputs: { feature: FEATURE } });
+    const r = await h.run({
+      "plan.slices": plan([slice({ id: "notify", workspace: "api", boxes: ["billing-page"] })]),
+      tickets: { tickets: [ticket({ slice_id: "notify" })] },
+    });
+    expect(r.status).toBe("failed");
+    expect(r.reason).toContain('"billing-page"');
+    expect(h.spawned).toEqual([]);
+    const missing = await harness({ inputs: { feature: FEATURE } }).run({ "plan.slices": plan([slice({ id: "notify" })]), tickets: { tickets: [ticket({ slice_id: "notify" })] } });
+    expect(missing.reason).toContain('every slice must name one of its workspaces');
+  });
+
+  test("without a feature the argv is exactly what it was", async () => {
+    const h = harness();
+    await h.run({ "plan.slices": { feature: "things end to end", slices: [slice({ qa_case: QA })] }, tickets: { tickets: [ticket()] } });
+    expect(input(h.spawned[0]!, "feature")).toBeUndefined();
+    expect(input(h.spawned[0]!, "qa_case")).toBeUndefined();
+    expect(h.spawned[0]!.filter((a) => a === "-i")).toHaveLength(2); // goal and work, nothing else
+  });
+
+  test("childFeature: no parent feature, no child feature", () => {
+    expect(childFeature({ boxes: ["x"] }, "")).toBeUndefined();
+    expect(childFeature({ boxes: ["x"] }, undefined)).toBeUndefined();
   });
 });

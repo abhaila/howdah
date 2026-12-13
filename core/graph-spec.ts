@@ -55,6 +55,7 @@ import { GRAPH_DRAFT_KEY, GRAPHS_CATALOG_BUILTIN, GRAPHS_CATALOG_PRODUCES, type 
 import { includeRefs, templateReads } from "./template-refs";
 import { REPAIR_CHECK_BUILTIN, REPAIR_CHECK_PRODUCES, REPAIR_CHECK_READS } from "./repair-stall";
 import { AUTO_MERGE_BUILTIN, AUTO_MERGE_PRODUCES, AUTO_MERGE_READS } from "./auto-merge";
+import { FEATURE_CLAIM_BUILTIN, FEATURE_CLAIM_PRODUCES, FEATURE_CLAIM_READS } from "./feature";
 import { ACCEPTANCE_KEY } from "./acceptance";
 
 export const SPEC_VERSION = 1;
@@ -281,6 +282,12 @@ export interface GraphSpec {
   fields: FieldSpec[];
   /** the field keys asked for when a run starts */
   inputs: string[];
+  /**
+   * HOW-115 (FC-5): field keys a run MAY be launched with, each with the default it is seeded
+   * with when it is not (core/graph.ts GraphDef.optionalInputs). Omitted when there are none,
+   * so a spec without them round-trips byte-for-byte and SPEC_VERSION stays 1.
+   */
+  optionalInputs?: Record<string, string>;
   defaults?: AgentConfig;
   entry: string;
   nodes: NodeSpec[];
@@ -348,6 +355,8 @@ export const COMMAND_BUILTINS: Array<{ run: string; label: string; produces: str
   { run: REPAIR_CHECK_BUILTIN, label: "Check whether the repair changed anything", produces: [...REPAIR_CHECK_PRODUCES], reads: [...REPAIR_CHECK_READS] },
   // HOW-82: the forge's own auto-merge on default-branch PRs — what the publish agent used to do
   { run: AUTO_MERGE_BUILTIN, label: "Turn on the forge's auto-merge", produces: [...AUTO_MERGE_PRODUCES], reads: [...AUTO_MERGE_READS] },
+  // HOW-115 (R18): a plan given a feature runs only if the feature's log claimed this run's id
+  { run: FEATURE_CLAIM_BUILTIN, label: "Check this plan was launched from its feature", produces: [...FEATURE_CLAIM_PRODUCES], reads: [...FEATURE_CLAIM_READS] },
 ];
 
 /** A worktree CLEAN-UP step emits these two facts and no others (engine/executors/worktree.ts). */
@@ -578,6 +587,7 @@ export function buildGraph(spec: GraphSpec): Graph<any> {
     ...(spec.defaults && Object.keys(spec.defaults).length ? { defaults: spec.defaults } : {}),
     entry: spec.entry,
     inputs: [...spec.inputs],
+    ...(spec.optionalInputs && Object.keys(spec.optionalInputs).length ? { optionalInputs: { ...spec.optionalInputs } } : {}),
     nodes,
     edges: compileEdges(spec),
     spec,
@@ -883,6 +893,8 @@ export function specProblems(
   }
   for (const key of spec.inputs)
     if (!fieldKeys.has(key)) problems.push({ where: "fields", message: `\`${key}\` is asked for at launch but is not a field. Add it in "What it works with".` });
+  for (const key of Object.keys(spec.optionalInputs ?? {}))
+    if (!fieldKeys.has(key)) problems.push({ where: "fields", message: `\`${key}\` may be given at launch but is not a field. Add it in "What it works with".` });
 
   const bodies = opts.bodies;
   const knownPrompts = bodies ? new Set(Object.keys(bodies)) : opts.knownPrompts ? new Set(opts.knownPrompts) : null;
@@ -1305,6 +1317,18 @@ export function point(v: unknown): Point | undefined {
  * parses — as `point()` treats a position: a provenance typo must not make a graph unopenable,
  * and it must not reach the file either.
  */
+/** HOW-115: absent → undefined; a map of key → text default → it; anything else → null (refused) */
+function parseOptionalInputs(v: unknown): Record<string, string> | undefined | null {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "object" || Array.isArray(v)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, d] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof d !== "string") return null;
+    out[k] = d;
+  }
+  return out;
+}
+
 function parseDrafted(v: unknown): DraftedProvenance | undefined {
   if (!isObj(v)) return undefined;
   const keys = Object.keys(v).sort().join(",");
@@ -1506,6 +1530,8 @@ export function parseGraphSpec(value: unknown): ParseResult {
 
   const defaults = parseAgentConfig(value.defaults);
   const provenance = parseDrafted(value.drafted);
+  const optionalInputs = parseOptionalInputs(value.optionalInputs);
+  if (optionalInputs === null) return { ok: false, error: "optionalInputs must map each field key to a text default" };
   return {
     ok: true,
     spec: {
@@ -1514,6 +1540,7 @@ export function parseGraphSpec(value: unknown): ParseResult {
       description: str(value.description) ?? "",
       fields,
       inputs: strArray(value.inputs),
+      ...(optionalInputs && Object.keys(optionalInputs).length ? { optionalInputs } : {}),
       ...(defaults ? { defaults } : {}),
       entry: str(value.entry) ?? nodes[0]?.id ?? "",
       nodes,

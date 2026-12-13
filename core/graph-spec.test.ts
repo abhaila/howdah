@@ -472,8 +472,13 @@ describe("builtinReads — the other half of a built-in's contract", () => {
     expect(builtinReads({ id: "c", kind: "command", run: "pr:auto-merge", reads: [], writes: [] })).toEqual(["publication_summary"]);
   });
 
+  // HOW-115 (R18): feature:check-claim reads the run's `feature` input BY NAME
+  test("feature:check-claim names its read too", () => {
+    expect(builtinReads({ id: "c", kind: "command", run: "feature:check-claim", reads: [], writes: [] })).toEqual(["feature"]);
+  });
+
   test("every other built-in works from its cwd, so its reads are the operator's own business", () => {
-    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge"].includes(x.run)))
+    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge", "feature:check-claim"].includes(x.run)))
       expect(builtinReads({ id: "c", kind: "command", run: b.run, reads: [], writes: [] }), b.run).toBeUndefined();
     expect(builtinReads({ id: "c", kind: "command", run: "./ci.sh", reads: [], writes: [] })).toBeUndefined();
     expect(builtinReads({ id: "a", kind: "agent", prompt: "x.a", reads: [], writes: [] })).toBeUndefined();

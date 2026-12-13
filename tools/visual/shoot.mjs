@@ -290,6 +290,7 @@ const FEAT = {
   empty: "team-billing-fc0001", bound: "sso-account-linking-fc0002", blocked: "usage-alerts-fc0003",
   unapproved: "invoice-exports-fc0004", corrupt: "audit-trail-fc0005", building: "checkout-redesign-fc0006",
   closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
+  planning: "account-deletion-fc0009", launchLost: "seat-limits-fc0010",
 };
 /** open a feature on a tab, and wait for its drawing (or the state that stands in for it) */
 async function openFeature(page, go, id, tabName) {
@@ -411,6 +412,9 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     ["scene-unreadable", FEAT.corrupt, ["plan"]],
     ["building", FEAT.building, ["build", "plan"]],
     ["closed", FEAT.closed, ["plan"]],
+    // HOW-115 (FCD-4, FCD-3): the plan's ask after Approve, and a launch that never started
+    ["planning", FEAT.planning, ["build", "plan"]],
+    ["launch-lost", FEAT.launchLost, ["build"]],
   ];
   for (const [name, id, tabs] of states) for (const t of tabs) {
     await step(`feature-${name}-${t}`, async () => {
@@ -422,6 +426,16 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
       }
     });
   }
+  // HOW-115 (FCD-4): select a proposed slice — its boxes' rings turn solid
+  await step("feature-planning-slice-selected", async () => {
+    await openFeature(page, go, FEAT.planning, "build");
+    await page.waitForSelector("[data-slot=proposal-outline]:not([hidden])", { timeout: 8000 });
+    // under 1100px of pane the panel is the drawer: open it to reach the slices
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    await page.locator("[data-slice=api-delete]").click();
+    await page.waitForSelector("[data-slot=proposal-outline][data-strong]", { timeout: 3000 });
+    await snap("feature-planning-slice-selected", { ...aud, wait: 400 });
+  });
   // HOW-122: Start a run on the Feature page (disabled before approval, with why), the run's
   // "Part of <feature>" chip, and New run with a feature attached (chip + box checklist) or picked
   await step("feature-start-run-disabled", async () => {

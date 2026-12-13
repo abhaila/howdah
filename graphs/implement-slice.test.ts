@@ -17,6 +17,7 @@ import { implementTicket } from "./implement-ticket";
 import { implementSlice, validateSliceProposal } from "./implement-slice";
 import { CODE_CHANGING_REPAIRS, deliveryGraph, type PrState } from "./delivery";
 import { shapeOf } from "./spec-shape";
+import { stripFeatureAdditions } from "./feature-additions";
 import { GRAPHS } from "./index";
 import { Engine, resolveAgentConfig, type AttemptResult, type Executor } from "../engine/run";
 import { approvalExecutor } from "../engine/executors/approval";
@@ -136,7 +137,11 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //           and no longer reads `implementation_plan`
     //   HOW-113 delivery.publish also reads `verify.result`, so the PR description states the
     //           harness's own test run
-    const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
+    //   HOW-115 did NOT move this pin: implement-ticket's feature additions (two optional inputs,
+    //           implementation.report reading `feature`) are declared in graphs/feature-additions.ts
+    //           and taken away before hashing, so the value below still pins the pre-feature graph
+    //           and any change the declaration does not name still fails here
+    const s = JSON.stringify(sortDeep(stripFeatureAdditions("implement-ticket", shapeOf(implementTicket))));
     expect(createHash("sha256").update(s).digest("hex")).toBe("6fd95c99adce0f601fd38c8025a67e421c25c248c32bd86aa5ca0c93c954e347");
   });
 ;

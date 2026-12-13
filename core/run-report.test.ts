@@ -27,6 +27,22 @@ const model = (over: Partial<RunReportModel> = {}): RunReportModel => ({
   change: asChangeMap(MAP), criteria: [], tests: null, screens: null, review: null, pull_requests: [], steps: [], ...over,
 });
 
+describe("HOW-115: asChangeMap carries a component's feature box", () => {
+  test("feature_box is copied as a string; none_kind only from its two lanes", () => {
+    const m = asChangeMap({
+      title: "t", summary: "s", components: [
+        { id: "a", label: "A", status: "new", feature_box: "notifications" },
+        { id: "b", label: "B", status: "new", feature_box: "none", none_kind: "check" },
+        { id: "c", label: "C", status: "new", feature_box: "none", none_kind: "made-up" },
+        { id: "d", label: "D", status: "new", feature_box: 7 },
+      ], links: [], flow: [],
+    });
+    expect(m?.components.map((c) => [c.id, c.feature_box, c.none_kind])).toEqual([
+      ["a", "notifications", undefined], ["b", "none", "check"], ["c", "none", undefined], ["d", undefined, undefined],
+    ]);
+  });
+});
+
 describe("asChangeMap", () => {
   test("keeps well-formed rows and skips a link to a component that does not exist", () => {
     const m = asChangeMap(MAP)!;

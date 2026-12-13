@@ -19,7 +19,17 @@
  *   - a binding is an event and only an event (R4). Nothing here writes Excalidraw customData,
  *     and canonicalScene strips a `customData.howdah` that arrives in a paste.
  *   - Approve refuses a stale scene hash (409) and a broken picture (422, every problem named,
- *     R17), and otherwise appends `feature-approved` — and stops. Launching the plan is HOW-115.
+ *     R17), and otherwise appends `feature-approved`. An Approve of a drawing whose bound boxes
+ *     and links are exactly the latest revision's appends nothing.
+ *   - HOW-115 (FC-4, R6): `claimAndLaunchPlan` is the ONE way a feature's plan starts — the
+ *     Approve route calls it after `feature-approved`, and so does `bun cli/main.ts feature
+ *     launch <id>`. Under the log lock it appends `plan-launch-claimed` (refused once any claim
+ *     exists), spawns plan-feature on the deterministic id `feature--<id>--r<rev>`, then appends
+ *     `plan-launched`. A claim with no proof is probed the way runs:launch probes a child
+ *     (engine/executors/launch.ts): the run's own run.jsonl exists → it launched, and
+ *     `plan-launched` is appended on read-repair; it does not → "Launch did not start", and only
+ *     an explicit retry spawns again. The deterministic id and the engine's start guard (a start
+ *     on a log that already began is refused under the runner lock) make a duplicate harmless.
  *
  * The id is a directory name, so every entry point refuses one that does not match FEATURE_ID
  * (finding 2-3). A feature's runs are found by reading ONLY the first line of each run log —
@@ -29,12 +39,17 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rea
 import { join } from "node:path";
 import {
   approvalProblems, BOXABLE, boxSlugFor, byUrgency, canonicalScene, dataUrlBytes, FEATURE_ID, featureRunTag, foldFeature,
-  latestRevision, newFeatureId, phaseOf, resolvePicture, rollupStatus, sceneHash, sha256Hex, snapshotOf, unapprovedChanges,
+  latestRevision, newFeatureId, phaseOf, PLAN_GRAPH, planFeatureInput, planRunId, planWork, resolvePicture, rollupStatus, sceneHash, sha256Hex, snapshotOf, unapprovedChanges,
   type ApprovalProblem, type FeatureRunStatus, type FeatureRunTag, type FeatureState, type FileRef, type Phase, type Picture,
   type SceneElement, type UnapprovedChange,
 } from "../core/feature";
 import type { FeatureEvent, LoggedFeatureEvent } from "../log/feature-events";
-import { EventLog } from "../log/write";
+import { EventLog, readLog } from "../log/write";
+import { launchArgs, type LaunchRequest } from "../core/launch-args";
+import { normalizeRunName } from "../core/run-name";
+import { currentProposal, findDecision } from "../engine/slice-decision";
+import { parkSummary } from "../core/park-summary";
+import { deriveStatus } from "./derive";
 
 // ---------------------------------------------------------------------------------------
 // paths
@@ -390,9 +405,138 @@ export function approve(featuresDir: string, id: string, body: { scene_hash?: un
     const picture = resolvePicture(state, scene);
     const problems = approvalProblems(state, scene, picture);
     if (problems.length > 0) return refusal(422, { error: "The picture cannot be approved yet.", problems });
-    const revision = (latestRevision(state)?.revision ?? 0) + 1;
-    return { type: "feature-approved", revision, scene_hash: hash, ...snapshotOf(picture) };
+    const latest = latestRevision(state);
+    const snapshot = snapshotOf(picture);
+    // HOW-115: a second Approve of the same picture is not a new revision (a double click, two
+    // tabs) — nothing appended, and the launch it triggers finds the claim already made
+    if (latest && latest.scene_hash === hash && JSON.stringify({ boxes: latest.boxes, links: latest.links }) === JSON.stringify(snapshot))
+      return refusal(200, { ok: true, unchanged: true, revision: latest.revision });
+    return { type: "feature-approved", revision: (latest?.revision ?? 0) + 1, scene_hash: hash, ...snapshot };
   });
+}
+
+// ---------------------------------------------------------------------------------------
+// HOW-115 (FC-4, R6): the one launch of a feature's plan
+
+export interface LaunchCtx {
+  featuresDir: string;
+  runsDir: string;
+  /** the registered REPO workspace names — plan-feature makes a worktree, so it needs one */
+  repoNames: () => string[];
+  /** the spawn seam (ServerOpts.spawnRun); default: a detached `bun cli/main.ts <argv>` */
+  spawnRun?: (argv: string[]) => void;
+}
+
+export type LaunchState = "launched" | "starting" | "unknown";
+
+/**
+ * What the feature page shows about its plan's launch. `launched`: the plan run's own log
+ * exists. `starting`: the spawn is on record (`plan-launched`) but the run has not written its
+ * first line yet. `unknown`: a claim with no run — the launch never started, or the spawn is
+ * older than STARTING_MS and still nothing — shown as "Launch did not start" with Retry.
+ */
+export interface LaunchView {
+  revision: number;
+  run_id: string;
+  state: LaunchState;
+}
+
+/** how long a recorded spawn may go without its run's first line before it reads as not started */
+export const STARTING_MS = 60_000;
+
+/** the workspace a feature's plan runs in: its first workspace that is a registered repo */
+export function planWorkspace(workspaces: readonly string[], repoNames: readonly string[]): string | null {
+  return workspaces.find((w) => repoNames.includes(w)) ?? null;
+}
+
+const runLogOf = (runsDir: string, runId: string) => join(runsDir, runId, "run.jsonl");
+
+/**
+ * The launch as it stands, read-repairing a claim whose run exists into `plan-launched` (the
+ * run's own log is the proof, as runs:launch reads it). Null before any claim.
+ */
+export function launchView(ctx: Pick<LaunchCtx, "featuresDir" | "runsDir">, id: string, now = Date.now()): LaunchView | null {
+  const events = readFeatureEvents(ctx.featuresDir, id);
+  const state = foldFeature(events);
+  const launch = state.launch;
+  if (!launch) return null;
+  const { revision, run_id } = launch;
+  if (existsSync(runLogOf(ctx.runsDir, run_id))) {
+    if (!launch.launched) recordLaunched(ctx.featuresDir, id, revision, run_id);
+    return { revision, run_id, state: "launched" };
+  }
+  const proof = events.findLast((e) => e.type === "plan-launched" && e.run_id === run_id);
+  const fresh = proof !== undefined && now - Date.parse(proof.ts) < STARTING_MS;
+  return { revision, run_id, state: fresh ? "starting" : "unknown" };
+}
+
+/** append `plan-launched` for this run unless it is already on record (idempotent, under the lock) */
+function recordLaunched(featuresDir: string, id: string, revision: number, runId: string): void {
+  featureLog(featuresDir, id).appendIf((events) =>
+    events.some((e) => e.type === "plan-launched" && e.run_id === runId) ? null : { type: "plan-launched", revision, run_id: runId });
+}
+
+/** the plan run's whole launch: plan-feature, in the feature's repo, with the feature as input */
+export function planLaunchRequest(state: FeatureState, id: string, revision: number, workspace: string): LaunchRequest {
+  const rev = state.revisions.find((r) => r.revision === revision);
+  if (!rev) throw new Error(`feature ${id} has no revision ${revision}`);
+  const named = normalizeRunName(`Plan ${state.name}`);
+  return {
+    graph: PLAN_GRAPH,
+    inputs: { goal: state.goal, work: planWork(state, id, rev), feature: JSON.stringify(planFeatureInput(state, id, rev)) },
+    workspace,
+    ...(named.ok && named.name ? { name: named.name } : {}),
+  };
+}
+
+const defaultSpawn = (argv: string[]) =>
+  void Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), ...argv], { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
+
+/**
+ * THE way a feature's plan is launched (R6): the Approve route and `feature launch` both call
+ * it. The latest approved revision is claimed — at most once per feature, ever — and then
+ * launched; a later call never spawns again unless `retry` is set AND the run still has no log.
+ *
+ *   200 { launch, spawned }   claimed now (spawned), already claimed (not spawned), or retried
+ *   409 { error }             closed, or nothing approved yet
+ *   422 { error }             none of the feature's workspaces is a registered repo
+ */
+export function claimAndLaunchPlan(ctx: LaunchCtx, id: string, opts: { retry?: boolean } = {}): RouteResult {
+  let claim: { revision: number; run_id: string } | null = null;
+  let fresh = false;
+  let workspace: string | null = null;
+  let state: FeatureState | null = null;
+  const decided = decide(ctx.featuresDir, id, ({ state: now }) => {
+    state = now;
+    workspace = planWorkspace(now.workspaces, ctx.repoNames());
+    if (now.launch) {
+      claim = { revision: now.launch.revision, run_id: now.launch.run_id };
+      return refusal(200, { ok: true });
+    }
+    const rev = latestRevision(now);
+    if (!rev) return refusal(409, { error: "Approve the drawing first: a feature's plan launches from an approved revision." });
+    if (!workspace)
+      return refusal(422, {
+        error: `None of this feature's workspaces (${now.workspaces.join(", ")}) is a registered repo, so the plan has nowhere to make its worktree. ` +
+          "Register one with `bun cli/main.ts workspace add`, then retry.",
+      });
+    claim = { revision: rev.revision, run_id: planRunId(id, rev.revision) };
+    fresh = true;
+    return { type: "plan-launch-claimed", ...claim };
+  });
+  if (!claim || !state) return decided;
+  const { revision, run_id } = claim as { revision: number; run_id: string };
+  let spawned = false;
+  const view = () => ({ status: 200, body: { ok: true, launch: launchView(ctx, id), spawned } });
+  // observed reality first: a run that exists is a launch that happened, whatever the record says
+  if (existsSync(runLogOf(ctx.runsDir, run_id))) return view();
+  if (!fresh && !opts.retry) return view();
+  if (!workspace)
+    return refusal(422, { error: `None of this feature's workspaces (${(state as FeatureState).workspaces.join(", ")}) is a registered repo, so the plan has nowhere to make its worktree.` });
+  (ctx.spawnRun ?? defaultSpawn)(launchArgs(planLaunchRequest(state, id, revision, workspace), run_id));
+  spawned = true;
+  recordLaunched(ctx.featuresDir, id, revision, run_id);
+  return view();
 }
 
 export function closeFeature(featuresDir: string, id: string): RouteResult {
@@ -421,6 +565,18 @@ export interface FeatureCtx {
   workspaceNames: () => string[];
   /** a run's status and labels — the server's own run caches; null when the log is gone */
   runInfo: (runId: string) => RunInfo | null;
+  /** HOW-115: the registered repo workspaces (the plan needs one); default: every workspace name */
+  repoNames?: () => string[];
+  /** HOW-115: the spawn seam for the plan's launch (ServerOpts.spawnRun) */
+  spawnRun?: (argv: string[]) => void;
+}
+
+/** HOW-115: a proposed slice as the Feature page draws it — which boxes it names */
+export interface ProposedSlice {
+  id: string;
+  title: string;
+  boxes: string[];
+  neighbours: string[];
 }
 
 export interface FeatureRunView {
@@ -463,6 +619,24 @@ export interface FeatureView {
   /** runs on no box: the plan run, or a child whose tag names none */
   notOnBox: string[];
   waiting: string[];
+  /** HOW-115 (FC-4): the plan's launch, or null before Approve claimed it */
+  launch: LaunchView | null;
+  /**
+   * HOW-115 (FCD-4): the plan run's open proposal — its current round while undecided — so the
+   * canvas can outline each slice's boxes. Read from the plan run's own log; never copied here.
+   */
+  proposal: { run_id: string; slices: ProposedSlice[] } | null;
+  /**
+   * HOW-115 (FCD-4): what the plan run is asking, in parkSummary()'s words — the Plan panel's top
+   * row and the header link to it. The words only; the card itself stays in the run.
+   */
+  planAsk: PlanAsk | null;
+}
+
+export interface PlanAsk {
+  run_id: string;
+  label: string;
+  title: string;
 }
 
 /** run id → its tag, from the FIRST line only; `null` = read and not a feature run */
@@ -581,8 +755,11 @@ export function featureView(ctx: FeatureCtx, id: string): FeatureView {
   const known = new Set(state.boxes.map((b) => b.slug));
   const boxNames = new Map<string, string>([...(rev?.boxes ?? []), ...state.boxes].map((b) => [b.slug, b.name]));
   const order = [...new Set([...(rev?.boxes ?? []).map((b) => b.slug), ...state.boxes.map((b) => b.slug)])];
-  const byBox = order.map((slug) => ({ slug, name: boxNames.get(slug) ?? slug, runs: runs.filter((r) => r.boxes.includes(slug)).map((r) => r.id) })).filter((g) => g.runs.length > 0);
-  const notOnBox = runs.filter((r) => !r.boxes.some((b) => known.has(b) || boxNames.has(b))).map((r) => r.id);
+  // HOW-115: the plan run lists every box (it plans them all) but builds none, so it is never on one
+  const onBoxes = (r: FeatureRunView) => r.graph !== PLAN_GRAPH && r.boxes.some((b) => known.has(b) || boxNames.has(b));
+  const byBox = order.map((slug) => ({ slug, name: boxNames.get(slug) ?? slug, runs: runs.filter((r) => onBoxes(r) && r.boxes.includes(slug)).map((r) => r.id) })).filter((g) => g.runs.length > 0);
+  const notOnBox = runs.filter((r) => !onBoxes(r)).map((r) => r.id);
+  const launch = launchView(ctx, id);
   return {
     id, state,
     phase: phaseOf(state, runs),
@@ -594,11 +771,56 @@ export function featureView(ctx: FeatureCtx, id: string): FeatureView {
     unapproved: unapprovedChanges(state, picture),
     runs, byBox, notOnBox,
     waiting: runs.filter((r) => r.status === "needs-input").map((r) => r.id),
+    launch,
+    proposal: launch?.state === "launched" ? openProposal(ctx.runsDir, launch.run_id) : null,
+    planAsk: launch?.state === "launched" ? planAsk(ctx.runsDir, launch.run_id) : null,
+  };
+}
+
+/** the plan run's standing ask, summarised the way the Runs list and the inbox say it; null when none */
+export function planAsk(runsDir: string, runId: string): PlanAsk | null {
+  const path = runLogOf(runsDir, runId);
+  if (!existsSync(path)) return null;
+  const ask = deriveStatus(readLog(path)).ask;
+  if (!ask) return null;
+  const s = parkSummary({ code: ask.code ?? null, node: ask.node, ask: ask.ask ?? null });
+  return { run_id: runId, label: s.label, title: s.title };
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+/**
+ * The plan run's current proposal round while it is undecided (engine/slice-decision.ts is the
+ * one place that says what the round is), as the slices and the boxes each names. A tolerant
+ * read: a round that is not a slice plan has no slices, never a throw.
+ */
+export function openProposal(runsDir: string, runId: string): { run_id: string; slices: ProposedSlice[] } | null {
+  const path = runLogOf(runsDir, runId);
+  if (!existsSync(path)) return null;
+  const events = readLog(path);
+  const round = currentProposal(events);
+  if (!round || findDecision(events, round.proposal_id)) return null;
+  // a round the run has moved past (a redraw in flight) is not open either
+  if (events.some((e) => e.seq > round.seq && e.type === "node-started" && e.node === round.node)) return null;
+  const plan = round.proposal as { slices?: unknown } | null;
+  const slices = Array.isArray(plan?.slices) ? plan.slices : [];
+  return {
+    run_id: runId,
+    slices: slices.flatMap((x): ProposedSlice[] => {
+      if (!x || typeof x !== "object") return [];
+      const o = x as Record<string, unknown>;
+      if (typeof o.id !== "string") return [];
+      return [{ id: o.id, title: typeof o.title === "string" ? o.title : o.id, boxes: strings(o.boxes), neighbours: strings(o.neighbours) }];
+    }),
   };
 }
 
 // ---------------------------------------------------------------------------------------
 // routes
+
+const launchCtxOf = (ctx: FeatureCtx): LaunchCtx => ({
+  featuresDir: ctx.featuresDir, runsDir: ctx.runsDir, repoNames: ctx.repoNames ?? ctx.workspaceNames, ...(ctx.spawnRun ? { spawnRun: ctx.spawnRun } : {}),
+});
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -646,7 +868,16 @@ export async function handleFeatureRoute(req: Request, url: URL, ctx: FeatureCtx
   if (sub === "decisions") return respond(pinDecision(dir, id, b));
   const dm = sub.match(/^decisions\/([^/]+)$/);
   if (dm) return respond(editDecision(dir, id, decodeURIComponent(dm[1]!), b));
-  if (sub === "approve") return respond(approve(dir, id, b));
+  if (sub === "approve") {
+    // HOW-115 (FC-4): Approve, then launch the plan through the ONE launcher. The approval
+    // stands whatever the launch says; a launch that could not start is reported beside it.
+    const approved = approve(dir, id, b);
+    if (approved.status !== 200) return respond(approved);
+    const launched = claimAndLaunchPlan(launchCtxOf(ctx), id);
+    return json({ ...(approved.body as object), launch: launched.status === 200 ? (launched.body as { launch: unknown }).launch : null, ...(launched.status === 200 ? {} : { launch_error: (launched.body as { error?: string }).error }) });
+  }
+  // HOW-115: "Launch did not start" → Retry (and the CLI's `feature launch <id> --retry`)
+  if (sub === "launch") return respond(claimAndLaunchPlan(launchCtxOf(ctx), id, { retry: b.retry === true }));
   if (sub === "close") return respond(closeFeature(dir, id));
   if (sub === "reopen") return respond(reopenFeature(dir, id));
   return json({ error: "unknown feature route" }, 404);

@@ -39,3 +39,18 @@ test("feature new: a feature over two workspaces; an unknown workspace exits 1 n
   expect(noName.stderr).toContain("name");
   expect(readdirSync(join(base, "features"))).toEqual([id!]);
 }, 30_000);
+
+test("HOW-115 feature launch: an unknown or unapproved feature exits 1 with the reason", async () => {
+  const base = mkdtempSync(join(tmpdir(), "howdah-cli-feature-"));
+  writeFileSync(join(base, "config.json"), JSON.stringify({ repos: { api: { path: "/tmp/api" } }, folders: {} }));
+  const made = await cli(base, "feature", "new", "Billing", "--workspace", "api", "--goal", "Bill monthly");
+  const id = made.stdout.split("\n")[0]!;
+  const unapproved = await cli(base, "feature", "launch", id);
+  expect(unapproved.code).toBe(1);
+  expect(unapproved.stderr).toContain("Approve the drawing first");
+  const missing = await cli(base, "feature", "launch", "no-such-feature");
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain('no feature "no-such-feature"');
+  const events = readLog<FeatureEvent>(join(base, "features", id, "feature.jsonl"));
+  expect(events.filter((e) => e.type.startsWith("plan-"))).toEqual([]);
+}, 30_000);

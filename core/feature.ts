@@ -86,6 +86,13 @@ export interface Revision {
   at: string;
 }
 
+export interface PlanLaunch {
+  revision: number;
+  run_id: string;
+  /** a `plan-launched` names this run: the spawn happened, or the run's own log was seen */
+  launched: boolean;
+}
+
 export interface FeatureState {
   name: string;
   goal: string;
@@ -104,6 +111,11 @@ export interface FeatureState {
   flows: Flow[];
   /** every approval, oldest first; the LAST is what everything later judges against (FC-4) */
   revisions: Revision[];
+  /**
+   * HOW-115 (R6): the ONE claim to launch this feature's plan, and whether its launch is proven
+   * (`plan-launched`). Null until the first claim; a later claim is never accepted.
+   */
+  launch: PlanLaunch | null;
   closed: boolean;
   /** the last event's time */
   updated: string | null;
@@ -112,7 +124,7 @@ export interface FeatureState {
 export function emptyFeature(): FeatureState {
   return {
     name: "", goal: "", workspaces: [], created: null, latestScene: null, previousScenes: [],
-    boxes: [], links: [], decisions: [], flows: [], revisions: [], closed: false, updated: null,
+    boxes: [], links: [], decisions: [], flows: [], revisions: [], launch: null, closed: false, updated: null,
   };
 }
 
@@ -173,6 +185,13 @@ export function foldFeature(events: readonly (FeatureEvent & Partial<Pick<Logged
         break;
       case "feature-approved":
         s.revisions.push({ revision: e.revision, scene_hash: e.scene_hash, boxes: e.boxes.map((b) => ({ ...b })), links: e.links.map((l) => ({ ...l })), at: e.ts ?? "" });
+        break;
+      case "plan-launch-claimed":
+        // the first claim stands; web/feature.ts never appends a second, and a hand-edited one is ignored
+        if (s.launch === null) s.launch = { revision: e.revision, run_id: e.run_id, launched: false };
+        break;
+      case "plan-launched":
+        if (s.launch?.run_id === e.run_id) s.launch.launched = true;
         break;
       case "feature-closed":
         s.closed = true;
@@ -451,9 +470,10 @@ export interface FeatureRunTag {
  *     { "id": "<feature id>", "boxes": [{ "slug": "billing", "mine": true }, { "slug": "queue" }] }
  *
  * or a bare feature id. `boxes` may also be plain slugs. A slice's own boxes are those marked
- * `mine`; when none is marked, every listed box is the run's. HOW-115's `runs:launch` must write
- * exactly this shape. Anything else is null, never a throw: an unrelated run's inputs are not
- * this file's business.
+ * `mine`; when none is marked, every listed box is the run's — unless some box carries an
+ * explicit `mine: false`, which is how HOW-115's `runs:launch` says "this slice has no box of its
+ * own" (it marks every box, through `featureInput`). Anything else is null, never a throw: an
+ * unrelated run's inputs are not this file's business.
  */
 export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<string, unknown> } | null | undefined): FeatureRunTag | null {
   if (!runStarted || typeof runStarted !== "object") return null;
@@ -469,16 +489,21 @@ export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<s
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as { id?: unknown; boxes?: unknown };
   if (typeof o.id !== "string" || !FEATURE_ID.test(o.id)) return null;
-  const listed: Array<{ slug: string; mine: boolean }> = [];
+  const listed: Array<{ slug: string; mine: boolean; marked: boolean }> = [];
   if (Array.isArray(o.boxes)) {
     for (const b of o.boxes) {
-      if (typeof b === "string" && b) listed.push({ slug: b, mine: false });
-      else if (b && typeof b === "object" && typeof (b as { slug?: unknown }).slug === "string" && (b as { slug: string }).slug)
-        listed.push({ slug: (b as { slug: string }).slug, mine: (b as { mine?: unknown }).mine === true });
+      if (typeof b === "string" && b) listed.push({ slug: b, mine: false, marked: false });
+      else if (b && typeof b === "object" && typeof (b as { slug?: unknown }).slug === "string" && (b as { slug: string }).slug) {
+        const m = (b as { mine?: unknown }).mine;
+        listed.push({ slug: (b as { slug: string }).slug, mine: m === true, marked: typeof m === "boolean" });
+      }
     }
   }
   const mine = listed.filter((b) => b.mine);
-  return { feature: o.id, boxes: (mine.length > 0 ? mine : listed).map((b) => b.slug) };
+  // HOW-115: a child of a feature's plan marks EVERY box, mine or not — so a slice with no box of
+  // its own (`mine: false` throughout) is on no box, rather than on all of them
+  const marked = listed.some((b) => b.marked);
+  return { feature: o.id, boxes: (mine.length > 0 || marked ? mine : listed).map((b) => b.slug) };
 }
 
 /**
@@ -487,8 +512,96 @@ export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<s
  * `runs:launch` writes too. A CLI input is a string, so this is JSON text; `featureRunTag`
  * reads it back. Plain slugs, in the order given.
  */
-export function featureInput(id: string, boxes: readonly string[]): string {
-  return JSON.stringify({ id, boxes: [...boxes] });
+export function featureInput(id: string, boxes: readonly (string | FeatureInputBox)[]): string {
+  return JSON.stringify({
+    id,
+    boxes: boxes.map((b) => (typeof b === "string" ? b : {
+      slug: b.slug,
+      ...(b.name !== undefined ? { name: b.name } : {}),
+      ...(b.mine !== undefined ? { mine: b.mine } : {}),
+      ...(b.neighbour ? { neighbour: true } : {}),
+    })),
+  });
+}
+
+/**
+ * HOW-115: a box in a `feature` input that says more than its slug — its name, and whether it
+ * is this run's own (`mine`). `runs:launch` hands each child every approved box with ITS slice's
+ * marked, through this same writer; HOW-122's New run keeps sending plain slugs.
+ */
+export interface FeatureInputBox {
+  slug: string;
+  name?: string;
+  /** this run's own box; an explicit `false` on every other box lets a run own none */
+  mine?: boolean;
+  /** HOW-115: a box the slice touches across a boundary without changing it (S3's neighbours) */
+  neighbour?: boolean;
+}
+
+// ---------------------------------------------------------------------------------------
+// HOW-115 (FC-4): launching a feature's plan
+
+/**
+ * R18: plan-feature's first step, the command built-in that refuses a plan given a `feature`
+ * without a launch claim naming its own run id (engine/executors/feature-claim.ts). Its contract
+ * is data here because core/graph-spec.ts COMMAND_BUILTINS repeats it and core/ may import core/.
+ */
+export const FEATURE_CLAIM_BUILTIN = "feature:check-claim";
+export const FEATURE_CLAIM_READS = ["feature"] as const;
+export const FEATURE_CLAIM_PRODUCES = [] as const;
+
+/** the plan run's id: deterministic, so a retry or a second Approve finds the same run (R6) */
+export function planRunId(featureId: string, revision: number): string {
+  return `feature--${featureId}--r${revision}`;
+}
+
+/**
+ * The `feature` input plan-feature is launched with (FC-4): the feature, the APPROVED revision's
+ * boxes and links with names, its decisions, and its flows as they stand at launch (R2-2: a flow
+ * edited later does not change a case already cut from it). `featureRunTag` reads its id, so the
+ * plan run is tagged exactly the way HOW-122 tags a single run; it lists every box and marks none
+ * `mine`, and the read model keeps the plan run off the boxes by its graph (PLAN_GRAPH).
+ */
+export interface PlanFeatureInput {
+  id: string;
+  revision: number;
+  name: string;
+  goal: string;
+  workspaces: string[];
+  boxes: Array<{ slug: string; name: string }>;
+  links: Array<{ from: string; to: string }>;
+  decisions: Array<{ text: string; tradeoff: string; boxes: string[] }>;
+  flows: Array<{ id: string; name: string; links: Array<{ from: string; to: string }>; steps: string[] }>;
+}
+
+export function planFeatureInput(state: FeatureState, featureId: string, revision: Revision): PlanFeatureInput {
+  const byElement = new Map(revision.links.map((l) => [l.element_id, { from: l.from, to: l.to }]));
+  return {
+    id: featureId,
+    revision: revision.revision,
+    name: state.name,
+    goal: state.goal,
+    workspaces: [...state.workspaces],
+    boxes: revision.boxes.map((b) => ({ slug: b.slug, name: b.name })),
+    links: revision.links.map((l) => ({ from: l.from, to: l.to })),
+    decisions: state.decisions.map((d) => ({ text: d.text, tradeoff: d.tradeoff, boxes: [...d.boxes] })),
+    flows: state.flows.map((f) => ({ id: f.id, name: f.name, links: f.links.flatMap((el) => byElement.get(el) ?? []), steps: [...f.steps] })),
+  };
+}
+
+/** the plan run's `work`: the brief in words, beside the structured `feature` input */
+export function planWork(state: FeatureState, featureId: string, revision: Revision): string {
+  const boxes = revision.boxes.map((b) => `- ${b.name} (\`${b.slug}\`)`).join("\n") || "- (none)";
+  return [
+    `Feature: ${state.name} (${featureId}), approved revision ${revision.revision}.`,
+    "",
+    state.goal,
+    "",
+    `Workspaces: ${state.workspaces.join(", ")}`,
+    "",
+    "Boxes on the approved drawing:",
+    boxes,
+  ].join("\n");
 }
 
 export interface FeatureRun {

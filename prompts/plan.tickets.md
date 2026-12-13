@@ -1,8 +1,8 @@
 ---
 id: plan.tickets
-version: 2
+version: 3
 tags: [plan-feature]
-provenance: HOW-23 — raise one ticket per approved slice, through the tracker's own workflow; v2 records depends_on with its until, now enforced (HOW-57)
+provenance: HOW-23 — raise one ticket per approved slice, through the tracker's own workflow; v2 records depends_on with its until, now enforced (HOW-57); v3 lists a feature slice's boxes by name in its ticket, inside blocks shown only when a feature is given, so a plan with no feature renders exactly as v2 (HOW-115)
 ---
 Discover and use relevant installed skills for creating and organising tickets.
 
@@ -24,7 +24,13 @@ Work scope:
 
 {{ context.plan.approval }}
 
-## What to do
+{{#if context.feature}}## The feature this plan is for
+
+The plan was made against this drawn feature. Each slice's `boxes` and `neighbours` are slugs of its boxes; the feature below gives each slug its name.
+
+{{ context.feature }}
+
+{{/if}}## What to do
 
 Create one ticket per slice in the approved plan, using the tracker's own workflow — the same tracker the work scope above came from, in the same team and project unless the scope says otherwise.
 
@@ -32,7 +38,8 @@ For each slice:
 
 - **Title**: the slice's `title`.
 - **Body**: the slice's `work`, then how a human verifies it (`verify`), then the slice's place in the feature — name the feature and, when `depends_on` is non-empty, say which other slices it waits for, how far each must get (its `until`: published, merged or package) and that each of them has its own ticket. The run that builds the slice enforces `depends_on` itself — it waits before it starts — so the ticket records it for the people who review it.
-- Leave the ticket in the tracker's normal starting state. Do not assign, estimate or schedule it unless the work scope asks for that.
+{{#if context.feature}}- **Boxes**: end the body with the parts of the feature this slice changes (its `boxes`) and the ones it only touches (its `neighbours`), each by its NAME from the feature above, or say that the slice has no box of its own.
+{{/if}}- Leave the ticket in the tracker's normal starting state. Do not assign, estimate or schedule it unless the work scope asks for that.
 
 **Do not create a duplicate.** Search the project for an existing ticket with the same title before creating one. If a slice already has a ticket — because this step ran before, or because the operator raised it by hand — REUSE it: return its identifier and url, and update its body only if it does not yet describe the approved slice. Creating a second ticket for one slice is worse than creating none, because the next step launches a run against every ticket it is given.
 
