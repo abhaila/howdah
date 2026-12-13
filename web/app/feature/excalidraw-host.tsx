@@ -149,6 +149,8 @@ export interface FeatureCanvasProps {
   initialScene: CanvasScene;
   /** Excalidraw's view mode: Build, and a closed feature */
   readOnly?: boolean;
+  /** HOW-116: open with the whole picture in view (Review), never zoomed past 100% */
+  fit?: boolean;
   /** every change Excalidraw reports; the app's autosave decides whether it is one worth saving */
   onSceneChange?: (scene: CanvasScene) => void;
   onSelection?: (ids: string[]) => void;
@@ -330,6 +332,7 @@ function placeMarks(layer: HTMLDivElement | null, elements: readonly PathLike[] 
     n.style.height = `${Math.round(r.height)}px`;
     if (ghost) anchors.set(n.dataset.mark!, { x: r.x + r.width / 2, y: r.y + r.height / 2 });
   }
+  const lines: Point[][] = [];
   for (const n of layer.querySelectorAll<SVGPolylineElement>("polyline[data-mark]")) {
     const kind = n.dataset.markKind;
     let pts: Point[] | null = null;
@@ -339,6 +342,7 @@ function placeMarks(layer: HTMLDivElement | null, elements: readonly PathLike[] 
       pts = seg ? [...seg] : null;
     } else pts = pathPoints(byId(n.dataset.elementId), view);
     if (!pts) { n.setAttribute("visibility", "hidden"); continue; }
+    lines.push(pts);
     n.setAttribute("visibility", "visible");
     n.setAttribute("points", pts.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(" "));
     const mid = polylineMidpoint(pts);
@@ -364,15 +368,28 @@ function placeMarks(layer: HTMLDivElement | null, elements: readonly PathLike[] 
   }
   const obstacles: Rect[] = [];
   for (const e of elements) {
-    if (e.isDeleted === true || !OBSTACLE_TYPES.has((e as { type?: string }).type ?? "")) continue;
+    if (e.isDeleted === true) continue;
+    const type = (e as { type?: string }).type ?? "";
+    if (type === "arrow" || type === "line") {
+      const pts = pathPoints(e, view);
+      if (pts) lines.push(pts);
+      continue;
+    }
+    if (!OBSTACLE_TYPES.has(type)) continue;
     const r = rectOfEl(e, view);
     if (r) obstacles.push(r);
   }
+  // a glyph and the words beside it, as laid out (a flipped row runs leftwards)
+  const origin = layer.getBoundingClientRect();
   for (const g of layer.querySelectorAll<HTMLElement>("[data-overlay-for]")) {
+    if (g.hidden) continue;
+    const b = g.getBoundingClientRect();
+    if (b.width > 0) { obstacles.push({ x: b.left - origin.left, y: b.top - origin.top, width: b.width, height: b.height }); continue; }
     const p = glyphPoint(byId(g.dataset.overlayFor), view);
-    if (p && !g.hidden) obstacles.push({ x: p.x - 12, y: p.y - 12, width: 24, height: 24 });
+    if (p) obstacles.push({ x: p.x - 12, y: p.y - 12, width: 24, height: 24 });
   }
-  const at = placeCaptions(requests, obstacles);
+  const bounds = layer.clientWidth > 0 ? { x: 0, y: 0, width: layer.clientWidth, height: layer.clientHeight } : undefined;
+  const at = placeCaptions(requests, obstacles, lines, bounds);
   for (const c of caps) {
     const p = at[c.dataset.captionFor!];
     if (p) c.style.transform = `translate(${Math.round(p.x)}px, ${Math.round(p.y)}px)`;
@@ -382,7 +399,7 @@ function placeMarks(layer: HTMLDivElement | null, elements: readonly PathLike[] 
 /** the shapes a caption must not sit on: every closed outline in the drawing (FCD-9) */
 const OBSTACLE_TYPES = new Set(["rectangle", "ellipse", "diamond", "image", "frame"]);
 
-export default function FeatureCanvas({ host, initialScene, readOnly = false, onSceneChange, onSelection, overlay = NO_ITEMS, outlines = NO_OUTLINES, marks = NO_MARKS, onReady, onBindKey }: FeatureCanvasProps) {
+export default function FeatureCanvas({ host, initialScene, readOnly = false, fit = false, onSceneChange, onSelection, overlay = NO_ITEMS, outlines = NO_OUTLINES, marks = NO_MARKS, onReady, onBindKey }: FeatureCanvasProps) {
   const theme = useViewerTheme();
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -410,7 +427,14 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
       const p = glyphPoint(elementById(n.dataset.overlayFor ?? ""), state);
       if (!p) { n.hidden = true; continue; }
       n.hidden = false;
-      n.style.transform = `translate(${Math.round(p.x - 12)}px, ${Math.round(p.y - 12)}px)`;
+      // HOW-116: a glyph carrying words (Review's "off-slice", "not touched") that would run past
+      // the canvas's right edge reads leftwards instead — the glyph keeps its corner, the words
+      // stay whole (DESIGN.md: nothing cut without a way to read it)
+      const row = n.firstElementChild as HTMLElement | null;
+      const room = layer.current?.clientWidth ?? 0;
+      const flip = row !== null && n.offsetWidth > 24 && room > 0 && p.x - 12 + n.offsetWidth > room;
+      if (row) row.style.flexDirection = flip ? "row-reverse" : "";
+      n.style.transform = `translate(${Math.round(flip ? p.x + 12 - n.offsetWidth : p.x - 12)}px, ${Math.round(p.y - 12)}px)`;
     }
     for (const n of layer.current?.querySelectorAll<HTMLElement>("[data-outline-for]") ?? []) {
       const r = outlineRect(elementById(n.dataset.outlineFor ?? ""), state);
@@ -485,6 +509,20 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [api, place, elementById]);
+
+  // HOW-116: Review is read, not drawn on — open it with the whole picture in view. The scene
+  // arrives a frame or more after the API, so wait for it (a bounded number of frames).
+  useEffect(() => {
+    if (!api || !fit) return;
+    let raf = 0, frames = 0;
+    const tryFit = () => {
+      const els = api.getSceneElements();
+      if (els.length > 0) { api.scrollToContent(els, { fitToViewport: true, viewportZoomFactor: 0.9, maxZoom: 1, animate: false }); return; }
+      if (++frames < 120) raf = requestAnimationFrame(tryFit);
+    };
+    raf = requestAnimationFrame(tryFit);
+    return () => cancelAnimationFrame(raf);
+  }, [api, fit]);
 
   // Excalidraw keeps its own copy after mount; a new drawing (a reload, a restore) is a remount
   const initialData = useMemo(() => ({

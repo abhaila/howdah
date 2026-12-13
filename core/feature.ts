@@ -950,6 +950,9 @@ export function whereFold(revisions: readonly Pick<Revision, "boxes" | "links">[
   const joins = (a: string, b: string) => (s: { from: string; to: string }) => (s.from === a && s.to === b) || (s.from === b && s.to === a);
   const buildersOf = (slug: string) => new Set((claimsOn.get(slug) ?? []).map((c) => c.run));
   for (const link of latest.links) {
+    // a link no run names either end of was never planned: its boxes say "not planned", and
+    // "every run naming either end finished" would be true of nothing at all
+    if (!children.some((c) => c.boxes.includes(link.from) || c.boxes.includes(link.to))) continue;
     let marker: LinkMarker;
     // R8 (A): a neighbour named across a BOUND link proves that link from one map
     if (shown.some(joins(link.from, link.to)) || viaNeighbour.some(joins(link.from, link.to))) marker = "built";

@@ -370,6 +370,12 @@ describe("whereFold: FC-6 link rows and R8", () => {
     expect(w.builtNotDrawn).toHaveLength(1);
     expect(w.unprovenLinks).toEqual([]);
   });
+  test("a link no run names either end of is not judged: its boxes say 'not planned', never 'drawn, not built'", () => {
+    const w = whereFold([rev(["api", "queue", "email"], [["a-1", "api", "queue"], ["a-2", "queue", "email"]])], [child("r1", ["api"], "succeeded", [["c1", "api"]])]);
+    expect(w.links.map((l) => l.element_id)).toEqual(["a-1"]);
+    expect(w.boxes["email"]!.markers).toContain("not-planned");
+    expect(whereFold([r], []).links).toEqual([]);
+  });
   test("no revision judges nothing", () => {
     expect(whereFold([], [child("r1", [], "succeeded", [["c", "x"]])])).toEqual(emptyWhere());
   });

@@ -73,7 +73,7 @@ import { Toolbar } from "@/components/ui/toolbar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
-import { approvalProblems, gapCounts, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
+import { approvalProblems, gapCounts, isTerminal, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
 import { adrFiles, featureAdr } from "../../../core/feature-adr";
 import type { FeatureView } from "../../feature";
 
@@ -419,15 +419,17 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const where = view?.where ?? null;
   const [reviewApi, setReviewApi] = useState<CanvasApi | null>(null);
   const steps = useMemo(() => (view && rev ? presentSteps(view.state, rev) : []), [view, rev]);
+  // the same "finished" the panel counts: until one run has, there is nothing to compare, and
+  // the canvas says so rather than marking every box "not touched" (FCD-3)
+  const finishedCount = where ? Object.values(where.runs).filter((r) => isTerminal(r.status)).length : 0;
   const lens = useMemo(() => {
-    if (!view || !rev || !where) return null;
+    if (!view || !rev || !where || finishedCount === 0) return null;
     const base = whereOverlay(where, rev, present ? "present" : "review", (slug) => {
       const b = rev.boxes.find((x) => x.slug === slug);
       if (b) reviewApi?.scrollTo(b.element_id);
     });
     return present ? { overlay: base.overlay, marks: [...base.marks, ...stepMarks(steps[presentAt], rev, view.state.decisions)] } : base;
-  }, [view, rev, where, present, presentAt, steps, reviewApi]);
-  const finishedCount = where ? Object.values(where.runs).filter((r) => r.status === "done" || r.status === "failed-terminal").length : 0;
+  }, [view, rev, where, finishedCount, present, presentAt, steps, reviewApi]);
   const proof = useProof(id, tab === "review" && !!where, finishedCount);
   const [exporting, setExporting] = useState(false);
   const exportAdr = useCallback(async () => {
@@ -680,7 +682,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     canvas = approved === null
       ? <div className="flex flex-1 items-center justify-center p-6" data-slot="review-empty"><EmptyState title="Nothing approved yet">Approve the drawing on Plan; once its runs finish, Review shows where the work sits on it.</EmptyState></div>
       : buildLoad.kind === "loading" ? <CanvasSkeleton />
-      : buildLoad.kind === "ready" ? <Canvas key={`review-${approved}`} initialScene={buildLoad.scene} readOnly overlay={lens?.overlay ?? NO_ITEMS} marks={lens?.marks ?? NO_MARKS} onReady={setReviewApi} />
+      : buildLoad.kind === "ready" ? <Canvas key={`review-${approved}`} initialScene={buildLoad.scene} readOnly fit overlay={lens?.overlay ?? NO_ITEMS} marks={lens?.marks ?? NO_MARKS} onReady={setReviewApi} />
       : <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="The approved drawing cannot be read"><span role="alert">{buildLoad.kind === "unreadable" ? buildLoad.reason : buildLoad.message}</span></EmptyState></div>;
   } else {
     canvas = approved === null
@@ -734,6 +736,11 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
             <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="canvas-region" data-present={present ? "true" : undefined}>
               {canvas}
               {/* HOW-116 (S3 point 1): the untagged figure, always on, below the picture — never in the drawer */}
+              {tab === "review" && where && approved !== null && finishedCount === 0 && (
+                <p className="m-0 flex-none border-t border-border px-3 py-2 text-sm text-muted-foreground" data-slot="review-nothing-yet">
+                  Nothing to compare yet: no run has finished.{where.stillBuilding > 0 ? ` ${where.stillBuilding === 1 ? "1 run is" : `${where.stillBuilding} runs are`} still building.` : ""}
+                </p>
+              )}
               {tab === "review" && where && <UntaggedBand where={where} present={present} />}
               {tab === "review" && present && <PresentLine steps={steps} at={presentAt} />}
             </div>

@@ -15,8 +15,10 @@
  * older report) is its own row, and UNASSIGNED — no tag, or a slug no revision had — is a gap
  * with a dashed border, never filed into a lane, and kept apart from outside-the-picture.
  *
- * Present (FCD-5) keeps the figure lines and drops the lanes and the gap rows.
+ * Present (FCD-5) keeps the figure lines and drops the lanes and the gap rows. The band takes at
+ * most 40% of the canvas region and scrolls inside that, so the picture is never squeezed out.
  */
+import { ScrollPane } from "@/components/ui/scroll-pane";
 import { Truncate } from "@/components/ui/truncate";
 import { untaggedLine, type Claim, type OutsideClaim } from "../../../core/feature";
 import type { WhereView } from "../../feature";
@@ -44,7 +46,10 @@ export function UntaggedBand({ where, present = false }: { where: WhereView; pre
   const lane = (k: OutsideClaim["lane"]) => where.outsidePicture.filter((c) => c.lane === k);
   const noLane = lane(null);
   return (
-    <section aria-label="Work with no box" data-slot="untagged-band" className="flex flex-none flex-col gap-2 border-t border-border px-3 py-2">
+    // at most 40% of the canvas region: at 1024px the picture keeps the room, and the band
+    // scrolls on its own (a focus stop only while it overflows) rather than squeezing it
+    <ScrollPane label="Work with no box" className="max-h-[40%] flex-none border-t border-border">
+    <section aria-label="Work with no box" data-slot="untagged-band" className="flex flex-col gap-2 px-3 py-2">
       <div className="flex flex-col gap-0.5" data-slot="untagged-figures">
         {where.untagged.length === 0 ? (
           <p className="m-0 text-sm text-muted-foreground">No change map yet, so nothing to count.</p>
@@ -65,5 +70,6 @@ export function UntaggedBand({ where, present = false }: { where: WhereView; pre
         </div>
       )}
     </section>
+    </ScrollPane>
   );
 }

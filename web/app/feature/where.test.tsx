@@ -7,7 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { emptyWhere, type BoxMarker, type Revision } from "../../../core/feature";
 import type { WhereView } from "../../feature";
-import { edgeSegment, pathMidpoint, placeCaptions, polylineMidpoint, sceneRect } from "./overlay-place";
+import { edgeSegment, pathMidpoint, placeCaptions, polylineMidpoint, sceneRect, segmentHitsRect } from "./overlay-place";
 import { ALL_LINKS_FLOW, presentSteps, stepMarks } from "./present";
 import { whereOverlay } from "./where";
 
@@ -127,5 +127,18 @@ describe("overlay-place: the marks' geometry", () => {
     expect(hit(r("a"), r("b"))).toBe(false);
     // a free anchor keeps its place, centred
     expect(placeCaptions([{ id: "c", anchor: { x: 500, y: 500 }, width: 40, height: 20 }], boxes)).toEqual({ c: { x: 480, y: 490 } });
+  });
+
+  test("placeCaptions: a caption on a wire moves beside it, and stays inside the canvas", () => {
+    // a horizontal wire through the anchor: centred, the caption would hide its own arrow
+    const wire = [{ x: 0, y: 300 }, { x: 600, y: 300 }];
+    const p = placeCaptions([{ id: "w", anchor: { x: 300, y: 300 }, width: 60, height: 20 }], [], [wire])["w"]!;
+    expect(segmentHitsRect(wire[0]!, wire[1]!, { ...p, width: 60, height: 20 })).toBe(false);
+    // an anchor at the right edge: the caption comes back inside the bounds
+    const bounds = { x: 0, y: 0, width: 400, height: 400 };
+    const e = placeCaptions([{ id: "e", anchor: { x: 395, y: 100 }, width: 60, height: 20 }], [], [], bounds)["e"]!;
+    expect(e.x + 60).toBeLessThanOrEqual(400);
+    expect(segmentHitsRect({ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 20, width: 5, height: 5 })).toBe(false);
+    expect(segmentHitsRect({ x: 0, y: 0 }, { x: 100, y: 100 }, { x: 40, y: 40, width: 5, height: 5 })).toBe(true);
   });
 });

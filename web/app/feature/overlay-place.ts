@@ -156,23 +156,49 @@ const overlaps = (a: Rect, b: Rect, gap = 2) => a.x < b.x + b.width + gap && b.x
 
 export interface CaptionRequest { id: string; anchor: Point; width: number; height: number }
 
+/** does the segment a→b cross (or lie inside) rect r, grown by `gap`? Liang–Barsky clip. */
+export function segmentHitsRect(a: Point, b: Point, r: Rect, gap = 2): boolean {
+  const x0 = r.x - gap, x1 = r.x + r.width + gap, y0 = r.y - gap, y1 = r.y + r.height + gap;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  let t0 = 0, t1 = 1;
+  for (const [p, q] of [[-dx, a.x - x0], [dx, x1 - a.x], [-dy, a.y - y0], [dy, y1 - a.y]] as const) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else { if (t < t0) return false; if (t < t1) t1 = t; }
+  }
+  return true;
+}
+
+const onLine = (c: Rect, lines: readonly (readonly Point[])[]) =>
+  lines.some((l) => l.some((p, i) => i > 0 && segmentHitsRect(l[i - 1]!, p, c)));
+const inside = (c: Rect, b: Rect | undefined) =>
+  !b || (c.x >= b.x && c.y >= b.y && c.x + c.width <= b.x + b.width && c.y + c.height <= b.y + b.height);
+
 /**
  * FCD-9: every caption placed at once. Each starts centred on its anchor and, if that would sit
- * on a box (an obstacle) or on a caption already placed, tries the nearest free offset — above,
- * below, right, left, then the diagonals, further out each ring. Earlier requests win, so the
- * caller orders by importance. Returns each caption's TOP-LEFT. Pure.
+ * on a box (an obstacle), on a wire (`lines` — a caption on its own arrow cannot be read), on a
+ * caption already placed, or past the canvas's edge (`bounds`), tries the nearest free offset —
+ * above, below, right, left, then the diagonals, further out each ring. When nothing is free the
+ * rules give way in order — the wires first, then the edge — never a box or another caption
+ * before those. Earlier requests win, so the caller orders by importance. Returns each
+ * caption's TOP-LEFT. Pure.
  */
-export function placeCaptions(requests: readonly CaptionRequest[], obstacles: readonly Rect[]): Record<string, Point> {
+export function placeCaptions(requests: readonly CaptionRequest[], obstacles: readonly Rect[], lines: readonly (readonly Point[])[] = [], bounds?: Rect): Record<string, Point> {
   const placed: Rect[] = [];
   const out: Record<string, Point> = {};
   for (const r of requests) {
     const at = (dx: number, dy: number): Rect => ({ x: r.anchor.x - r.width / 2 + dx, y: r.anchor.y - r.height / 2 + dy, width: r.width, height: r.height });
     const candidates: Rect[] = [at(0, 0)];
     for (let ring = 1; ring <= 4; ring++) {
-      const v = (r.height + 6) * ring, h = (r.width / 2 + 12) * ring;
+      const v = (r.height / 2 + 10) * ring, h = (r.width / 2 + 12) * ring;
       candidates.push(at(0, -v), at(0, v), at(h, 0), at(-h, 0), at(h, -v), at(-h, -v), at(h, v), at(-h, v));
     }
-    const free = candidates.find((c) => !obstacles.some((o) => overlaps(c, o)) && !placed.some((p) => overlaps(c, p))) ?? candidates[0]!;
+    const clear = (c: Rect) => !obstacles.some((o) => overlaps(c, o)) && !placed.some((p) => overlaps(c, p));
+    const free = candidates.find((c) => clear(c) && inside(c, bounds) && !onLine(c, lines))
+      ?? candidates.find((c) => clear(c) && inside(c, bounds))
+      ?? candidates.find(clear)
+      ?? candidates[0]!;
     placed.push(free);
     out[r.id] = { x: free.x, y: free.y };
   }

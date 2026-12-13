@@ -107,6 +107,8 @@ interface TicketOpts {
   evidence?: boolean | "failed";
   /** a step that leaves the worktree exactly as it found it (HOW-54's no-progress park) */
   noChange?: (node: string, visit: number) => boolean;
+  /** SEAM (HOW-116): the commit the PR probe reports, so a feature's map proof can read a REAL one */
+  head?: string;
 }
 
 const PNG = join(import.meta.dir, "evidence-fixture.png");
@@ -196,7 +198,7 @@ function engineFor(id: string, o: TicketOpts): EngineT {
         if (a.nodeId === "delivery.auto_merge") { say(`auto-merge enabled on ${prUrl}: the forge merges it once its required checks, approvals and merge queue allow\n`); return ok({}); }
         // probe:pr
         const state = o.pr?.(a.visit) ?? "OPEN";
-        reconciled(a, { branch, head: a.visit > 1 ? "b77d1c4e90f1" : "8c41f0e2b7aa", forge: { kind: "pr", state, url: prUrl } });
+        reconciled(a, { branch, head: o.head ?? (a.visit > 1 ? "b77d1c4e90f1" : "8c41f0e2b7aa"), forge: { kind: "pr", state, url: prUrl } });
         say(`${prUrl}: ${state}\n`);
         return ok({
           "pr.state": state,
@@ -784,6 +786,7 @@ const FEAT = {
   closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
   planning: "account-deletion-fc0009", launchLost: "seat-limits-fc0010",
   copilotClean: "status-page-fc0011", copilotGaps: "webhook-retries-fc0012",
+  review: "order-tracking-fc0013", reviewLive: "gift-cards-fc0014",
 };
 const featureNamed = (name: string, id: string, goal: string, workspaces = ["acme-api"]) => {
   const r = F.createFeature(FEATURES, { name, goal, workspaces }, ["acme-api", "acme-web", "a-workspace-with-a-deliberately-long-name-to-expose-truncation", "notes"], fixedSuffix(id.slice(-6)));
@@ -955,6 +958,115 @@ const bindThree = (id: string) => {
   featureNamed("Scratch pad", FEAT.scratch, "Somewhere for the capture harness to draw.", ["notes"]);
   await save(FEAT.scratch, threeBoxes(), null);
   bindThree(FEAT.scratch);
+  // HOW-116 (FC-6, FCD-9, S3): Review. "Order tracking" is approved twice — revision 1 had a Legacy
+  // cart box that revision 2 unbinds (R7's ghost) — and its children are REAL implement-ticket runs
+  // whose implementation.report publishes a change_map tagged with box slugs. Together they cover
+  // every FC-6 state and both S3 lanes:
+  //   claimed (API, Database, Web app, Email, Notifications) · off-slice (Queue, claimed by the API
+  //   run whose slice does not name it) · not built (Search: named by a slice that succeeded,
+  //   claimed by nobody, reached as a neighbour) · not built, run failed (Payments) · not planned
+  //   and not touched (Audit log) · removed after build (Legacy cart) · links built (Web app → API
+  //   proven by a reused neighbour; API → Database), drawn not built (API → Queue, one run built
+  //   both ends), unproven across runs (Email → Queue), built not drawn (Email → Notifications), and
+  //   a neighbour link over an UNBOUND arrow (API → Search, unproven) · outside the picture in both
+  //   lanes and with no lane · unassigned (no tag, and a slug no drawing had) · and one finished run
+  //   with no change map ("Map this change"). "Gift cards" has a child still building (provisional).
+  {
+    const R = FEAT.review;
+    featureNamed("Order tracking", R, "Let a customer follow an order from paid to delivered, with an email at each step.", ["acme-api", "acme-web"]);
+    const boxes = [
+      ...boxEl("b-web", "Web app", 0, 0), ...boxEl("b-api", "API", 300, 0), ...boxEl("b-db", "Database", 600, 0),
+      ...boxEl("b-pay", "Payments", 0, 220), ...boxEl("b-email", "Email", 300, 220), ...boxEl("b-q", "Queue", 600, 220),
+      ...boxEl("b-audit", "Audit log", 0, 440), ...boxEl("b-search", "Search", 300, 440), ...boxEl("b-notify", "Notifications", 600, 440),
+    ];
+    const arrows = [
+      arrowEl("a-web-api", 186, 40, 108, 0, "b-web", "b-api"), arrowEl("a-api-db", 486, 40, 108, 0, "b-api", "b-db"),
+      arrowEl("a-api-q", 486, 70, 130, 150, "b-api", "b-q"), arrowEl("a-email-q", 486, 260, 108, 0, "b-email", "b-q"),
+      // drawn, never bound: the neighbour link API → Search is read off this arrow and stays unproven (R8)
+      arrowEl("a-free", 390, 86, 0, 348, "b-api", "b-search"),
+    ];
+    const r1 = await save(R, [...boxes, ...boxEl("b-cart", "Legacy cart", 900, 0), ...arrows], null);
+    const bind = (el: string, name: string) => must(`bind ${name}`, F.bindBox(FEATURES, R, { element_id: el, name }));
+    bind("b-web", "Web app"); bind("b-api", "API"); bind("b-db", "Database"); bind("b-pay", "Payments"); bind("b-email", "Email");
+    bind("b-q", "Queue"); bind("b-audit", "Audit log"); bind("b-search", "Search"); bind("b-notify", "Notifications"); bind("b-cart", "Legacy cart");
+    for (const a of ["a-web-api", "a-api-db", "a-api-q", "a-email-q"]) must(`link ${a}`, F.bindLink(FEATURES, R, { element_id: a }));
+    must("approve r1", F.approve(FEATURES, R, { scene_hash: r1 }));
+    must("unbind cart", F.boxAction(FEATURES, R, "legacy-cart", { unbind: true }));
+    const r2 = await save(R, [...boxes, ...arrows], r1);
+    must("approve r2", F.approve(FEATURES, R, { scene_hash: r2 }));
+    must("decision", F.pinDecision(FEATURES, R, { text: "Statuses come from the carrier's webhook, not polling", tradeoff: "A carrier that never calls back shows a stale status; nothing is polled every minute.", boxes: ["api", "queue"] }, () => "d-webhook"));
+    must("decision", F.pinDecision(FEATURES, R, { text: "One email per status change, never more than one a day for the same order", tradeoff: "A customer may miss an intermediate step; nobody gets six emails in an hour.", boxes: ["email"] }, () => "d-email"));
+    must("decision", F.pinDecision(FEATURES, R, { text: "Ship behind a per-tenant flag", tradeoff: "Two code paths for a month.", boxes: [] }, () => "d-flag"));
+    const cm = (title: string, components: Array<Record<string, unknown>>, links: Array<[string, string]>) => ({
+      title, summary: title, components: components.map((c) => ({ status: "new", ...c })), links: links.map(([from, to]) => ({ from, to })), flow: [], risks: [],
+    });
+    const reportWith = (map: unknown): ScriptFor => (node) => (node === "implementation.report" ? { steps: [text("Mapping the change, and tagging each part with the box it belongs to.")], say: "The change map is ready.", writes: { change_map: map } } : undefined);
+    const API_KT = "api/src/main/kotlin/com/example/api";
+    await run("implement-ticket-mhw2rv01", {
+      head: git(API, "rev-parse", "HEAD"),
+      prUrl: "https://github.com/acme/acme-api/pull/4181", pr: () => "MERGED",
+      name: "Order tracking: status API and orders table", inputs: { goal: "Expose an order's tracking status", work: "GET /orders/{id}/tracking, backed by a tracking_status column.", feature: featureInput(R, [{ slug: "api", mine: true }, { slug: "database", mine: true }, { slug: "web-app" }]) },
+      script: reportWith(cm("Tracking status API", [
+        { id: "route", label: "GET /orders/{id}/tracking", status: "new", feature_box: "api", how: [`\`${API_KT}/App.kt\`: the tracking route`, `\`${API_KT}/Orders.kt\`: its handler (a file this commit does not hold, so the proof says so)`] },
+        { id: "column", label: "tracking_status column", status: "changed", feature_box: "database", how: [`\`${API_KT}/App.kt\`: the migration is registered here`] },
+        { id: "consumer", label: "Carrier webhook consumer", status: "new", feature_box: "queue", how: [`\`${API_KT}/Main.kt\`: starts the consumer`] },
+        { id: "search-ref", label: "Search index", status: "reused", feature_box: "search" },
+        { id: "tests", label: "OrdersTrackingTest", status: "new", feature_box: "none", none_kind: "check", how: ["`api/src/test/kotlin/OrdersTrackingTest.kt`"] },
+        { id: "fake-carrier", label: "Fake carrier server", status: "new", feature_box: "none", none_kind: "check" },
+        { id: "wiring", label: "Route registration", status: "changed", feature_box: "none", none_kind: "internal" },
+      ], [["route", "column"], ["route", "search-ref"]])),
+    }, [50 * 60, 40 * 60], "feature child: API + Database claimed, Queue off-slice, Search as a neighbour", "finished success");
+    await run("implement-ticket-mhw2rv02", {
+      head: git(WEB, "rev-parse", "HEAD"),
+      prUrl: "https://github.com/acme/acme-web/pull/4182", pr: () => "MERGED",
+      cwd: WEB, name: "Order tracking: the tracking page", inputs: { goal: "Show the tracking status on the order page", work: "A status timeline on /orders/{id}.", feature: featureInput(R, [{ slug: "web-app", mine: true }, { slug: "search", mine: true }, { slug: "api" }]) },
+      script: reportWith(cm("Tracking page", [
+        { id: "timeline", label: "Status timeline", status: "new", feature_box: "web-app", how: ["`web/src/api.ts`: the timeline's data"] },
+        { id: "api-client", label: "Tracking API client", status: "reused", feature_box: "api", how: ["`web/src/api.ts`"] },
+        { id: "cart-banner", label: "Cart migration banner", status: "changed", feature_box: "legacy-cart", how: ["`web/src/legacy.ts`"] },
+        { id: "copy", label: "Status wording", status: "changed", feature_box: "none" },
+        { id: "theme", label: "Timeline colours", status: "new" },
+      ], [["timeline", "api-client"]])),
+    }, [45 * 60, 30 * 60], "feature child: Web app claimed (proves Web app → API), a claim on the removed Legacy cart", "finished success");
+    await run("implement-ticket-mhw2rv03", {
+      head: git(API, "rev-parse", "HEAD"),
+      prUrl: "https://github.com/acme/acme-api/pull/4183", pr: () => "MERGED",
+      name: "Order tracking: status emails", inputs: { goal: "Email the customer at each status change", work: "One email per change, at most one a day per order.", feature: featureInput(R, [{ slug: "email", mine: true }, { slug: "notifications", mine: true }]) },
+      script: reportWith(cm("Status emails", [
+        { id: "mailer", label: "Status email sender", status: "new", feature_box: "email", how: [`\`${API_KT}/Main.kt\`: sends on each status change`] },
+        { id: "prefs", label: "Notification preferences", status: "new", feature_box: "notifications" },
+        { id: "templates", label: "Email templates config", status: "new", feature_box: "none", none_kind: "internal" },
+        { id: "docs", label: "Email docs", status: "changed", feature_box: "none", none_kind: "internal" },
+        { id: "digest", label: "Daily digest", status: "new", feature_box: "digests" },
+      ], [["mailer", "prefs"]])),
+    }, [35 * 60, 20 * 60], "feature child: Email + Notifications claimed, built-not-drawn, unassigned slug", "finished success");
+    await run("implement-ticket-mhw2rv04", {
+      name: "Order tracking: refund on lost parcels", inputs: { goal: "Refund automatically when the carrier reports a parcel lost", work: "Payments refund on a LOST status.", feature: featureInput(R, [{ slug: "payments", mine: true }]) },
+      prUrl: "https://github.com/acme/acme-api/pull/4188", pr: () => "MERGED", clean: false,
+      script: reportWith(cm("Lost-parcel refunds", [{ id: "retry", label: "Retry wrapper", status: "new", feature_box: "none", none_kind: "internal" }], [])),
+    }, [25 * 60, 15 * 60], "feature child that failed: Payments not built, run failed", "finished failed");
+    await run("quick-task-mhw2rv05", { graph: quickTask, cwd: WEB, name: "Order tracking: copy review", inputs: { goal: "Proofread the tracking page copy", feature: featureInput(R, ["web-app"]) } }, [12 * 60, 10 * 60], "feature child with no change map (Map this change)", "finished success");
+
+    // still building: one child done, one mid-flight after its report (its marks are provisional)
+    const L = FEAT.reviewLive;
+    featureNamed("Gift cards", L, "Sell and redeem gift cards at checkout.", ["acme-api"]);
+    const hl = await save(L, threeBoxes(), null);
+    bindThree(L);
+    must("approve L", F.approve(FEATURES, L, { scene_hash: hl }));
+    await run("implement-ticket-mhw2gc01", {
+      head: git(API, "rev-parse", "HEAD"),
+      prUrl: "https://github.com/acme/acme-api/pull/4191", pr: () => "MERGED",
+      name: "Gift cards: redeem at checkout", inputs: { goal: "Redeem a gift card at checkout", work: "Apply a gift card balance before the card charge.", feature: featureInput(L, [{ slug: "web-app", mine: true }]) },
+      script: reportWith(cm("Redeem a gift card", [{ id: "field", label: "Gift card field", feature_box: "web-app" }, { id: "t", label: "Checkout tests", feature_box: "none", none_kind: "check" }], [])),
+    }, [30 * 60, 20 * 60], "gift cards: done child", "finished success");
+    const hg = hang();
+    await runUntilHang("implement-ticket-mhw2gc02", {
+      name: "Gift cards: balance API", inputs: { goal: "Store and spend gift card balances", work: "A balances table and POST /gift-cards/{code}/spend.", feature: featureInput(L, [{ slug: "api", mine: true }, { slug: "database", mine: true }]) },
+      script: (node) => node === "implementation.report"
+        ? { steps: [text("Mapping the change.")], say: "The change map is ready.", writes: { change_map: cm("Gift card balances", [{ id: "spend", label: "POST /gift-cards/{code}/spend", feature_box: "api" }, { id: "w", label: "Wiring", feature_box: "none", none_kind: "internal" }], []) } }
+        : node === "delivery.publish" ? { steps: [text("Publishing the branch.")], then: async () => { hg.fire(); return never(); } } : undefined,
+    }, hg.p, [8 * 60, 1], "gift cards: a child still building after its report (provisional marks)");
+  }
   note("features", Object.values(FEAT).join(", "));
 }
 

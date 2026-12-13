@@ -668,10 +668,17 @@ describe("Review (HOW-116)", () => {
   test("nothing finished yet: FCD-3's empty state", async () => {
     const id = await approvedFeature("Waiting review");
     addRun("c1", id, ["api"], "running");
-    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const fake = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={fake.Canvas} />);
     await act(async () => { el.querySelector<HTMLElement>('[role="tab"][id$="review"], [role="tab"]:nth-child(3)')!.click(); });
     for (let i = 0; i < 4; i++) await act(async () => { await Bun.sleep(10); });
     expect(el.querySelector('[data-slot="review-panel"]')!.textContent).toContain("Nothing to compare yet: no run has finished.");
+    // said on the canvas region too (a shut drawer at 1024px), and no box is marked "not touched"
+    expect(el.querySelector('[data-slot="canvas-region"] [data-slot="review-nothing-yet"]')!.textContent).toContain("1 run is still building.");
+    const last = fake.seen[fake.seen.length - 1]!;
+    expect(last.readOnly).toBe(true);
+    expect(last.marks ?? []).toHaveLength(0);
+    expect(last.overlay ?? []).toHaveLength(0);
   });
 
   test("Present: P enters Focus with only built / not built / not drawn; arrows step and caption the reached box; Esc leaves", async () => {

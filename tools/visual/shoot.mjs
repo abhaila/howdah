@@ -292,12 +292,13 @@ const FEAT = {
   closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
   planning: "account-deletion-fc0009", launchLost: "seat-limits-fc0010",
   copilotClean: "status-page-fc0011", copilotGaps: "webhook-retries-fc0012",
+  review: "order-tracking-fc0013", reviewLive: "gift-cards-fc0014",
 };
 /** open a feature on a tab, and wait for its drawing (or the state that stands in for it) */
 async function openFeature(page, go, id, tabName) {
   await page.addInitScript(([k, t]) => { try { sessionStorage.setItem(k, t); } catch {} }, [`howdah.feature.${id}.tab`, tabName]);
   await go(`/features/${id}`);
-  await page.waitForSelector("[data-screen=feature] [data-slot=feature-canvas] .excalidraw, [data-slot=scene-unreadable], [data-slot=build-empty], [data-slot=canvas-failed]", { timeout: 15000 });
+  await page.waitForSelector("[data-screen=feature] [data-slot=feature-canvas] .excalidraw, [data-slot=scene-unreadable], [data-slot=build-empty], [data-slot=review-empty], [data-slot=canvas-failed]", { timeout: 15000 });
   // Excalidraw re-measures hand-written seed text when it loads, which is an edit, and autosave
   // saves it after 2 s idle: shoot the state the page settles in, not the save on the way
   await page.waitForFunction(() => document.querySelector("[data-slot=save-status]")?.getAttribute("data-state") !== "saving", null, { timeout: 6000 }).catch(() => {});
@@ -419,6 +420,11 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     // HOW-124 (CP-3): the co-pilot's Picture section with gaps and with none ("first-visit" is its empty state)
     ["copilot-gaps", FEAT.copilotGaps, ["plan"]],
     ["copilot-no-gaps", FEAT.copilotClean, ["plan"]],
+    // HOW-116 (FC-6, FCD-9, S3): Review — every FC-6 state and both lanes; a child still
+    // building (provisional marks); and nothing finished yet (FCD-3's empty state)
+    ["review", FEAT.review, ["review"]],
+    ["review-building", FEAT.reviewLive, ["review"]],
+    ["review-empty", FEAT.planning, ["review"]],
   ];
   for (const [name, id, tabs] of states) for (const t of tabs) {
     await step(`feature-${name}-${t}`, async () => {
@@ -468,6 +474,34 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     await page.locator("[data-slot=approve]").click();
     await page.waitForSelector("dialog[open]", { timeout: 3000 });
     await snap("feature-approve-gaps-confirm", { ...aud, wait: 300 });
+    await page.keyboard.press("Escape");
+  });
+  // HOW-116: a Where caption's rule on focus, Present on its second step, and More → Export ADR
+  await step("feature-review-caption", async () => {
+    await openFeature(page, go, FEAT.review, "review");
+    await page.waitForSelector("[data-slot=where-caption]:not([hidden])", { timeout: 8000 });
+    await page.waitForTimeout(600);
+    await page.locator("[data-slot=where-caption]:not([hidden]) [data-slot=where-caption-button]").first().focus();
+    await snap("feature-review-caption-tooltip", { wait: 500 });
+  });
+  await step("feature-review-present", async () => {
+    await openFeature(page, go, FEAT.review, "review");
+    await page.waitForSelector("[data-slot=overlay-glyph]", { state: "attached", timeout: 8000 });
+    await page.locator("body").click({ position: { x: 2, y: 2 } }).catch(() => {});
+    await page.keyboard.press("p");
+    await page.waitForSelector("[data-slot=present-line]", { timeout: 4000 });
+    await page.keyboard.press("ArrowRight");
+    await page.waitForSelector("[data-slot=present-note]", { state: "visible", timeout: 4000 });
+    await snap("feature-review-present", { ...aud, wait: 700 });
+    // leave by its own control: the audit may leave focus in the canvas, where Esc unwinds the
+    // canvas first (FCD-12), and Present's Focus is kept for the session
+    await page.getByRole("button", { name: "Leave Present" }).click();
+  });
+  await step("feature-review-more", async () => {
+    await openFeature(page, go, FEAT.review, "review");
+    await page.getByRole("button", { name: "More feature actions" }).click();
+    await page.getByRole("menuitem", { name: /Export ADR/ }).waitFor({ timeout: 3000 });
+    await snap("feature-review-more", { wait: 300 });
     await page.keyboard.press("Escape");
   });
   // HOW-122: Start a run on the Feature page (disabled before approval, with why), the run's
