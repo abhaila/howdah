@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { defineGraph } from "../core/graph";
 import { Engine, type EngineOpts } from "./run";
-import { readControl, writeControl, clearControl, resolveReply, resolveEffect, replyVerdict, NOTHING_AWAITING } from "./control";
+import { readControl, writeControl, clearControl, abortRun, resolveReply, resolveEffect, replyVerdict, NOTHING_AWAITING } from "./control";
 import { EventLog, readLog } from "../log/write";
 import { replayState } from "./replay";
 import { processStart } from "../log/lockfile";
@@ -969,5 +969,68 @@ describe("resolve-effect: the operator attests to an ambiguous side effect (HOW-
     const afterNo = replayState(readLog(join(no.dir, "run.jsonl")));
     expect(afterNo.pendingIntents).toEqual([]);
     expect(afterNo.completedEffects.has("publish\u0000create-pr")).toBe(false);
+  });
+});
+
+describe("abortRun: the one abort behind the CLI and the viewer (HOW-121)", () => {
+  const parked = () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-abort-"));
+    const log = new EventLog(join(dir, "run.jsonl"));
+    log.append({ type: "run-started", graph: "ctl", inputs: { goal: "g" }, pinned_prompts: {} });
+    log.append({ type: "node-started", node: "one", visit: 1, attempt: "one#1" } as any);
+    return { dir, log };
+  };
+
+  test("a parked run is sealed aborted, exactly once however many times it is aborted", async () => {
+    const { dir, log } = parked();
+    expect(await abortRun(dir)).toEqual({ ok: true, interrupted: false, appended: true, outcome: "aborted" });
+    expect(readControl(dir)).toBe("abort");
+    expect(await abortRun(dir)).toEqual({ ok: true, interrupted: false, appended: false, outcome: "aborted" });
+    await Promise.all([abortRun(dir), abortRun(dir)]);
+    expect(log.read().filter((e) => e.type === "run-finished")).toHaveLength(1);
+  });
+
+  test("an unknown run writes nothing", async () => {
+    const dir = join(mkdtempSync(join(tmpdir(), "howdah-abort-")), "missing");
+    expect(await abortRun(dir)).toEqual({ ok: false, unknown: true });
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("a legacy runner.pid naming an unrelated process is never signalled, and the run is still sealed", async () => {
+    const { dir, log } = parked();
+    const bystander = Bun.spawn(["sleep", "30"]);
+    try {
+      writeFileSync(join(dir, "runner.pid"), String(bystander.pid));
+      const r = await abortRun(dir);
+      expect(r).toMatchObject({ ok: true, interrupted: false, appended: true });
+      expect(bystander.exitCode).toBeNull();
+      expect(bystander.signalCode).toBeNull();
+      expect(log.read().at(-1)).toMatchObject({ type: "run-finished", outcome: "aborted" });
+    } finally {
+      bystander.kill(9);
+      await bystander.exited;
+    }
+  });
+
+  test("a runner reaching its boundary after abortRun sealed the log appends no second run-finished", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-abort-"));
+    const ran: string[] = [];
+    const engine = new Engine(graph(), {
+      dir,
+      promptsDir: prompts(),
+      control: () => readControl(dir),
+      executors: {
+        agent: async (args: any) => {
+          const r = await agentStub(ran)(args);
+          // an UNPROVEN runner (here the test process itself, so it must not be provable): its
+          // lock's start time does not match, so abortRun seals the log without signalling it
+          writeFileSync(join(dir, "runner.pid"), `${process.pid} Thu Jan  1 00:00:00 1970`);
+          expect(await abortRun(dir)).toMatchObject({ interrupted: false, appended: true });
+          return r;
+        },
+      },
+    });
+    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "aborted" });
+    expect(engine.log.read().filter((e) => e.type === "run-finished")).toHaveLength(1);
   });
 });

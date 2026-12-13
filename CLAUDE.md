@@ -124,6 +124,9 @@ bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes 
 bun cli/main.ts resolve-effect <run-id> <effect> happened|not-happened [--node <n>]
                                              # HOW-3: attest to an ambiguous side effect, then resume
 bun cli/main.ts resume|pause|abort <run-id>  # pause/abort also interrupt a PROVEN live runner mid-turn
+                                             # HOW-121: abort ENDS the run, parked or live (run-finished aborted,
+                                             # engine/control.ts abortRun — the route's own), and resume honours
+                                             # a pending abort instead of clearing it
 bun cli/main.ts resume <run-id> --graph pinned|current   # HOW-90: answer a graph-changed park — continue on the
                                              # graph the run started on, or migrate to the current one
 bun cli/main.ts steer <run-id> <text> [--node <step>]   # HOW-47: say something to a live agent; lands at its next tool call

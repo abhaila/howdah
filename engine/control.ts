@@ -45,7 +45,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { inputKeys, nodeReads, seededInputs, type Graph } from "../core/graph";
 import { ContextStore } from "../core/context";
-import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
+import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
 import { EventLog, readLog } from "../log/write";
 import { rendersReply, replayState, type ReplayedState } from "./replay";
 import { expectedGraphHash, graphHash, pinnedGraph, resumeGraph } from "./graph-pin";
@@ -363,6 +363,42 @@ export function markPaused(runDir: string): boolean {
     return last?.type === "run-paused" ? null : { type: "run-paused", by: "operator" };
   });
   return appended !== null;
+}
+
+export type AbortResult =
+  /** `appended` false: the run had already finished, as `outcome` says, and nothing was written */
+  | { ok: true; interrupted: boolean; appended: boolean; outcome: RunOutcome }
+  | { ok: false; unknown: true };
+
+/**
+ * Abort a run, parked or live (HOW-121). The ONE implementation behind `howdah abort` and
+ * POST /api/runs/:id/abort. The CLI used to write control.json alone, which only a live runner
+ * reads, at its next node boundary: a parked run has no runner, so it stayed unfinished for
+ * ever, and a live one went on until its turn ended.
+ *
+ * In this order: control.json first, so a real runner this process cannot PROVE (below) still
+ * stops at its next boundary. Then interruptRunner, which signals ONLY a holder proven to be
+ * this run's runner (start time matched, or a legacy lock whose argv is cli/main.ts … <this
+ * run>): a legacy runner.pid can name any bun process — the supervisor, a test run, another
+ * run's runner — and an unknown identity is never a licence to kill. The interrupt comes
+ * BEFORE the seal, so a killed runner cannot write after it. Last, `run-finished {aborted}`,
+ * decided and appended in one appendIf critical section, so a racing runner or a second abort
+ * lands exactly one (the engine's own finishAborted honours the same rule).
+ */
+export async function abortRun(runDir: string): Promise<AbortResult> {
+  const path = join(runDir, "run.jsonl");
+  if (!existsSync(path)) return { ok: false, unknown: true };
+  const already = readLog(path).find((e) => e.type === "run-finished");
+  if (already) return { ok: true, interrupted: false, appended: false, outcome: already.outcome };
+  writeControl(runDir, "abort");
+  const interrupted = await interruptRunner(runDir);
+  let outcome: RunOutcome = "aborted";
+  const appended = new EventLog(path).appendIf((events) => {
+    const finished = events.find((e) => e.type === "run-finished");
+    if (finished) { outcome = finished.outcome; return null; }
+    return { type: "run-finished", outcome: "aborted" };
+  });
+  return { ok: true, interrupted, appended: appended !== null, outcome };
 }
 
 // ---- replies (system-map 0.2) ------------------------------------------------------

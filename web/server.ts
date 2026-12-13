@@ -91,14 +91,13 @@ import { ensureHowdahHome, howdahHome, loadConfig, saveConfig, typesafeKeyState,
 import { listGithubRepos, registerGithubRepo } from "../config/github";
 import { loadTuning, saveTuning, pruneTuning } from "../config/tuning";
 import {
-  writeControl, clearControl, interruptRunner, jumpRefusal, markPaused, resolveReply, runnerAlive, approve, sendFeedback, pinComment, redesign, afterDecision, wakeRunner,
+  writeControl, readControl, clearControl, interruptRunner, abortRun, jumpRefusal, markPaused, resolveReply, runnerAlive, approve, sendFeedback, pinComment, redesign, afterDecision, wakeRunner,
   clearAsks, runnerHolder, resolveEffect, EFFECT_VERDICTS, type DecisionResult, type EffectVerdict,
 } from "../engine/control";
 import { resolveAgentConfig } from "../engine/run";
 import { defaultHarness, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
 import { readyHarnesses } from "../engine/executors/harness-failure";
 import { agentConfigOf, type Graph } from "../core/graph";
-import { EventLog as ControlLog } from "../log/write";
 import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
 import { PromptStore } from "../prompts/store";
 import {
@@ -1211,7 +1210,15 @@ export function createHowdahServer(opts: ServerOpts) {
       }
 
       if (sub === "resume" && req.method === "POST") {
-        clearControl(join(opts.runsDir, id));
+        const runDir = join(opts.runsDir, id);
+        // HOW-121: a pending abort is the operator's last word — honour it, never clear it and
+        // re-run the parked step (this also finishes a run the pre-HOW-121 CLI left half-aborted)
+        if (readControl(runDir) === "abort") {
+          const r = await abortRun(runDir);
+          if (!r.ok) return json({ error: "unknown run" }, 404);
+          return json({ ok: true, aborted: true, outcome: r.outcome });
+        }
+        clearControl(runDir);
         spawnResume(id);
         return json({ ok: true }, 202);
       }
@@ -1225,19 +1232,11 @@ export function createHowdahServer(opts: ServerOpts) {
       }
 
       if (sub === "abort" && req.method === "POST") {
-        const runDir = join(opts.runsDir, id);
-        writeControl(runDir, "abort");
-        // a live runner aborts at the boundary; a hung/mid-turn one is killed with its agents —
-        // interruptRunner signals ONLY a holder PROVEN to be this run's runner (start time
-        // matched, or a legacy lock whose argv is cli/main.ts … <this run>): a legacy runner.pid
-        // can name any bun process (the supervisor, a test run, another run's runner), and an
-        // unknown identity is never a licence to kill. Anything else is left alone; the control
-        // file stops a real runner at its next boundary.
-        await interruptRunner(runDir);
-        const events = readLog(path);
-        if (!events.some((e) => e.type === "run-finished"))
-          new ControlLog(path).append({ type: "run-finished", outcome: "aborted" });
-        return json({ ok: true });
+        // HOW-121: the same abortRun `howdah abort` calls — control file, a PROVEN runner
+        // interrupted, run-finished {aborted} appended once under the log lock
+        const r = await abortRun(join(opts.runsDir, id));
+        if (!r.ok) return json({ error: "unknown run" }, 404);
+        return json({ ok: true, interrupted: r.interrupted, outcome: r.outcome });
       }
 
       if (sub === "jump" && req.method === "POST") {

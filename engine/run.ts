@@ -75,7 +75,7 @@ import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHas
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
 import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
 import { EventLog } from "../log/write";
-import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
+import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
 import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
 import { waivedCriteria } from "./acceptance-decision";
 import { repairScope } from "./repair-scope";
@@ -758,8 +758,18 @@ export class Engine {
     return next.to;
   }
 
+  /**
+   * HOW-121: idempotent. abortRun (engine/control.ts) seals the log itself, and a runner it could
+   * not PROVE — and so did not signal — still reads control.json at its next boundary and lands
+   * here; it must not append a second run-finished. Decided under the log lock.
+   */
   private finishAborted(): RunState {
-    this.log.append({ type: "run-finished", outcome: "aborted" });
+    let existing: RunOutcome | undefined;
+    const appended = this.log.appendIf((events) => {
+      existing = events.find((e) => e.type === "run-finished")?.outcome;
+      return existing ? null : { type: "run-finished", outcome: "aborted" };
+    });
+    if (!appended) return { state: "finished", outcome: existing ?? "aborted" };
     this.attributeTerminal("aborted");
     return { state: "finished", outcome: "aborted" };
   }

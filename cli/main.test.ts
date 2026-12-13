@@ -360,3 +360,118 @@ describe("a crashing runner is seen, backed off and parked (HOW-91)", () => {
     expect(existsSync(join(bad, "resume.stderr.log"))).toBe(false);
   }, 60_000);
 });
+
+describe("CLI abort ends a parked run, and resume honours it (HOW-121)", () => {
+  // A run parked by the real engine: HOWDAH_STUB=1 executors park instead of spawning an agent,
+  // and the runner exits — so nothing is left to read control.json at a node boundary.
+  async function parkedRun(base: string, runsDir: string, id: string) {
+    const log = new EventLog(join(runsDir, id, "run.jsonl"));
+    log.append({ type: "run-started", graph: "write-doc", inputs: { goal: "g", work: "w" }, pinned_prompts: {} });
+    expect((await cli(base, "resume", id)).code).toBe(0);
+    expect(log.read().at(-1)).toMatchObject({ type: "attention-raised" });
+    expect(log.read().some((e) => e.type === "run-finished")).toBe(false);
+    return log;
+  }
+
+  test("`abort` of a parked run finishes it as aborted", async () => {
+    const { base, runsDir } = home();
+    const log = await parkedRun(base, runsDir, "parked");
+    const out = await cli(base, "abort", "parked");
+    expect(out.code).toBe(0);
+    expect(log.read().filter((e) => e.type === "run-finished")).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+  }, 30_000);
+
+  test("`resume` after `abort` does not clear the abort and re-run the parked step", async () => {
+    const { base, runsDir } = home();
+    const log = await parkedRun(base, runsDir, "parked2");
+    const startsBefore = log.read().filter((e) => e.type === "node-started").length;
+    expect((await cli(base, "abort", "parked2")).code).toBe(0);
+    await cli(base, "resume", "parked2");
+    expect(log.read().filter((e) => e.type === "node-started")).toHaveLength(startsBefore);
+    expect(log.read().filter((e) => e.type === "run-finished")).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+  }, 30_000);
+});
+
+describe("CLI abort interrupts a live run and is idempotent (HOW-121)", () => {
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+  test("`abort` of a live run stops it mid-turn: runner and harness killed, the log sealed aborted", async () => {
+    const { base, runsDir } = home();
+    const dir = join(runsDir, "live");
+    mkdirSync(dir, { recursive: true });
+    const scratch = mkdtempSync(join(tmpdir(), "howdah-cli-live-"));
+    const promptsDir = join(scratch, "prompts");
+    mkdirSync(promptsDir);
+    const fixture = join(import.meta.dir, "..", "engine", "fixtures", "parallel-review.ts");
+    const pidsDir = join(scratch, "pids");
+    mkdirSync(pidsDir);
+    const script = join(scratch, "runner.ts");
+    // a real Engine — it claims runner.pid as `<pid> <start>`, so it is a PROVEN runner — whose
+    // agents each wait on a `sleep` child, the stand-in for a harness mid-turn
+    writeFileSync(script, `
+      import { writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { Engine } from ${JSON.stringify(join(import.meta.dir, "..", "engine", "run.ts"))};
+      import { parallelReview, PARALLEL_PROMPTS } from ${JSON.stringify(fixture)};
+      for (const [id, body] of Object.entries(PARALLEL_PROMPTS))
+        writeFileSync(join(${JSON.stringify(promptsDir)}, id + ".md"), "---\\nid: " + id + "\\nversion: 1\\n---\\n" + body);
+      const engine = new Engine(parallelReview(), {
+        dir: ${JSON.stringify(dir)}, promptsDir: ${JSON.stringify(promptsDir)},
+        executors: {
+          command: async () => ({ status: "succeeded", writes: { summary: "s" } }),
+          agent: async ({ nodeId }) => {
+            const child = Bun.spawn(["sleep", "60"]);
+            writeFileSync(join(${JSON.stringify(pidsDir)}, nodeId), String(child.pid));
+            await child.exited;
+            return { status: "failed", writes: {} };
+          },
+        },
+      });
+      await engine.start({ goal: "g" });
+    `);
+    const runner = Bun.spawn(["bun", script], { stdout: "ignore", stderr: "ignore" });
+    const branches = ["review_security", "review_tests", "review_ux"];
+    const ready = () => branches.every((b) => existsSync(join(pidsDir, b)));
+    for (let i = 0; i < 200 && !ready(); i++) await Bun.sleep(50);
+    expect(ready()).toBe(true);
+    const children = branches.map((b) => Number(readFileSync(join(pidsDir, b), "utf8")));
+
+    const out = await cli(base, "abort", "live");
+    expect(out).toMatchObject({ code: 0, stdout: "aborted — interrupted live runner" });
+    await runner.exited;
+    for (let i = 0; i < 40 && children.some(alive); i++) await Bun.sleep(50);
+    expect(children.filter(alive)).toEqual([]);
+    const events = readLog(join(dir, "run.jsonl"));
+    expect(events.filter((e) => e.type === "run-finished")).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+    expect(events.at(-1)).toMatchObject({ type: "run-finished", outcome: "aborted" });
+    expect(events.some((e) => e.type === "node-finished" && e.node === "fan")).toBe(false);
+  }, 30_000);
+
+  test("`resume` of a run the old CLI left half-aborted (control.json only) finishes it, re-running nothing", async () => {
+    const { base, runsDir } = home();
+    const log = new EventLog(join(runsDir, "legacy", "run.jsonl"));
+    log.append({ type: "run-started", graph: "write-doc", inputs: { goal: "g", work: "w" }, pinned_prompts: {} });
+    expect((await cli(base, "resume", "legacy")).code).toBe(0);
+    const starts = log.read().filter((e) => e.type === "node-started").length;
+    writeFileSync(join(runsDir, "legacy", "control.json"), JSON.stringify({ command: "abort" }));
+    const out = await cli(base, "resume", "legacy");
+    expect(out).toMatchObject({ code: 0, stdout: "run legacy had a pending abort — aborted, not resumed" });
+    expect(log.read().filter((e) => e.type === "node-started")).toHaveLength(starts);
+    expect(log.read().at(-1)).toMatchObject({ type: "run-finished", outcome: "aborted" });
+  }, 30_000);
+
+  test("`abort` of a finished run says so and appends nothing; of an unknown run exits 1", async () => {
+    const { base, runsDir } = home();
+    const log = new EventLog(join(runsDir, "done", "run.jsonl"));
+    log.append({ type: "run-started", graph: "write-doc", inputs: {}, pinned_prompts: {} });
+    log.append({ type: "run-finished", outcome: "success" });
+    const before = log.read().length;
+    expect(await cli(base, "abort", "done")).toMatchObject({ code: 0, stdout: "run done already finished: success" });
+    expect(log.read()).toHaveLength(before);
+    expect(existsSync(join(runsDir, "done", "control.json"))).toBe(false);
+    const unknown = await cli(base, "abort", "nope");
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("unknown run: nope");
+    expect(existsSync(join(runsDir, "nope"))).toBe(false);
+  }, 30_000);
+});
