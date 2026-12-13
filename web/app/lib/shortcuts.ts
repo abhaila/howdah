@@ -35,6 +35,13 @@
  *   Single keys can be turned off entirely (`setSingleKeysEnabled`), persisted like every
  *   other operator preference; ⌘K and the palette still work, so nothing becomes unreachable.
  *
+ *   A FOCUS REGION THAT OWNS SINGLE KEYS suspends them too (FC-2, HOW-110). The feature
+ *   canvas (Excalidraw) binds R, O, A, T, digits… to its own tools; while focus is anywhere
+ *   inside an element matching `SUSPENDS_SINGLE_KEYS` every single-key row here stands down,
+ *   exactly as it does in a text field. It is a predicate on the target, not a new scope: the
+ *   rows stay registered and listed, and ⌘/Ctrl chords still reach the registry (⌘K opens
+ *   the palette over the canvas) unless the canvas claimed the stroke with `preventDefault`.
+ *
  *   A MODAL owns the keyboard. While a native `<dialog>` is open nothing here fires: "c"
  *   pressed on a confirm dialog's Cancel button must not navigate the page behind it. (The
  *   palette closes itself on ⌘K — it is the modal.)
@@ -166,6 +173,18 @@ export function isTextEntry(target: EventTarget | null): boolean {
     return !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"].includes(type);
   }
   return true;
+}
+
+/**
+ * FC-2: the attribute a focus region carries when it owns single keys (the Excalidraw canvas).
+ * One selector, so the canvas and this file cannot disagree about what "inside" means.
+ */
+export const SUSPENDS_SINGLE_KEYS = "[data-keys='canvas']";
+
+/** is this target inside a region that owns single keys (FC-2)? */
+export function inSingleKeyRegion(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && typeof el.closest === "function" && el.closest(SUSPENDS_SINGLE_KEYS) !== null;
 }
 
 // ---- the registry ----------------------------------------------------------------------
@@ -336,6 +355,16 @@ function match(strokes: readonly string[]): { exact: Shortcut | null; prefix: bo
   return { exact, prefix };
 }
 
+/**
+ * FC-2: is this a ⌘/Ctrl chord a live row here would run? A region that owns the keyboard
+ * (the Excalidraw canvas, which stops ⌘K for its link editor) asks this before claiming a
+ * chord, so Howdah's chords keep working over it.
+ */
+export function isBoundChord(e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">): boolean {
+  const stroke = strokeOf(e);
+  return stroke !== null && !isSingleKey(stroke) && match([stroke]).exact !== null;
+}
+
 function onKeyDownCapture(e: KeyboardEvent): void {
   // judged BEFORE anything reacts: by the bubble phase a menu has closed itself and the DOM
   // would say nothing more specific was open
@@ -360,7 +389,7 @@ function onKeyDown(e: KeyboardEvent): void {
   if (stroke === null) return;
   if (isSingleKey(stroke)) {
     const el = e.target as HTMLElement | null;
-    const typing = isTextEntry(el) || (typeof el?.closest === "function" && el.closest("[role='menu'], [role='listbox']") !== null);
+    const typing = isTextEntry(el) || (typeof el?.closest === "function" && el.closest("[role='menu'], [role='listbox']") !== null) || inSingleKeyRegion(el);
     if (!singleKeysEnabled() || typing || e.repeat) { clearPending(); return; }
   }
 

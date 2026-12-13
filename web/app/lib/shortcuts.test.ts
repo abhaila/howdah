@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   SEQUENCE_MS, allShortcuts, formatKeys, groupByScope, installShortcuts, isMac, isSingleKey, parseKeys,
-  pushEscapeLayer, registerShortcuts, resetShortcutsForTest, setSingleKeysEnabled, singleKeysEnabled, strokeOf,
+  SUSPENDS_SINGLE_KEYS, inSingleKeyRegion, isBoundChord, pushEscapeLayer, registerShortcuts, resetShortcutsForTest, setSingleKeysEnabled, singleKeysEnabled, strokeOf,
 } from "./shortcuts";
 
 let uninstall: () => void = () => {};
@@ -229,6 +229,51 @@ describe("pressing keys", () => {
     dialog.appendChild(cancel);
     press("c", {}, cancel);
     press("k", MOD, cancel);
+    expect(ran).toBe(0);
+  });
+});
+
+describe("a region that owns single keys suspends them (FC-2, HOW-110)", () => {
+  test("a single key inside the canvas region does nothing; a chord still works", () => {
+    const ran: string[] = [];
+    registerShortcuts([
+      { id: "c", scope: "Anywhere", label: "New run", keys: "c", run: () => ran.push("c") },
+      { id: "go", scope: "Anywhere", label: "Runs", keys: "g r", run: () => ran.push("g r") },
+      { id: "palette", scope: "Anywhere", label: "Palette", keys: "mod+k", run: () => ran.push("mod+k") },
+    ]);
+    const region = el("div", { "data-keys": "canvas" });
+    const inner = document.createElement("canvas");
+    region.appendChild(inner);
+    expect(region.matches(SUSPENDS_SINGLE_KEYS)).toBe(true);
+    expect(inSingleKeyRegion(inner)).toBe(true);
+    const c = press("c", {}, inner);
+    expect(c.defaultPrevented).toBe(false); // left for the canvas, which binds it to a tool
+    press("g", {}, region); press("r", {}, region);
+    expect(ran).toEqual([]);
+    press("k", MOD, inner);
+    expect(ran).toEqual(["mod+k"]);
+    press("c"); // outside the region the row is live again: suspended, never unregistered
+    expect(ran).toEqual(["mod+k", "c"]);
+  });
+
+  test("isBoundChord: a registered chord is bound; a single key, an unbound chord and a passive row are not", () => {
+    registerShortcuts([
+      { id: "palette", scope: "Anywhere", label: "Palette", keys: "mod+k", run: () => {} },
+      { id: "c", scope: "Anywhere", label: "New run", keys: "c", run: () => {} },
+      { id: "listed", scope: "Anywhere", label: "Listed only", keys: "mod+j", passive: true },
+    ]);
+    expect(isBoundChord({ key: "k", altKey: false, shiftKey: false, ...MOD } as KeyboardEvent)).toBe(true);
+    expect(isBoundChord({ key: "c", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBe(false);
+    expect(isBoundChord({ key: "j", altKey: false, shiftKey: false, ...MOD } as KeyboardEvent)).toBe(false);
+    expect(isBoundChord({ key: "y", altKey: false, shiftKey: false, ...MOD } as KeyboardEvent)).toBe(false);
+  });
+
+  test("a chord the canvas claims (preventDefault) is not handled twice", () => {
+    let ran = 0;
+    registerShortcuts([{ id: "palette", scope: "Anywhere", label: "Palette", keys: "mod+k", run: () => { ran++; } }]);
+    const region = el("div", { "data-keys": "canvas" });
+    region.addEventListener("keydown", (e) => e.preventDefault());
+    press("k", MOD, region);
     expect(ran).toBe(0);
   });
 });

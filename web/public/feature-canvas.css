@@ -1,0 +1,172 @@
+/*
+ * Howdah's restyle of Excalidraw's own interface (HOW-110; feature-canvas.md FCD-6, FCD-8).
+ *
+ * Linked by screens/canvas-spike.tsx AFTER /excalidraw/index.css, and only while the canvas
+ * is mounted. It is deliberately NOT one of the three sheets app/css-contract.test.ts scans
+ * (tokens.css, howdah.css, globals.css): every selector here is one of Excalidraw's classes,
+ * which no .tsx emits, so "every rule has a consumer" cannot see them — the same reason React
+ * Flow's sheet is outside. The rules the contract enforces on those three sheets are kept by
+ * hand and pinned by a test of their own: no hex (colours are tokens), no `font-size: Npx`
+ * (sizes are tokens).
+ *
+ * Specificity: Excalidraw sets its variables on `.excalidraw` and again on
+ * `.excalidraw.theme--dark`; the overrides name both theme classes so they win in both.
+ */
+
+/* ---- FCD-6: Howdah's voice and accent on the controls that stay ---------------------- */
+.excalidraw.theme--light,
+.excalidraw.theme--dark {
+  --ui-font: var(--font-display);
+  font-family: var(--font-display);
+  --color-primary: var(--primary);
+  --color-primary-darker: var(--primary-hover);
+  --color-primary-darkest: var(--primary-hover);
+  --color-primary-light: var(--bg-inset);
+  --color-brand-active: var(--primary);
+  --focus-highlight-color: var(--ring);
+  --island-bg-color: var(--bg-raised);
+  --popup-bg-color: var(--bg-raised);
+  --popup-text-color: var(--fg);
+  --default-border-color: var(--border);
+  --input-bg-color: var(--bg-raised);
+  --input-border-color: var(--border-strong);
+  --input-hover-bg-color: var(--bg-inset);
+  --input-label-color: var(--fg-muted);
+  --button-hover-bg: var(--bg-inset);
+  --button-active-bg: var(--bg-inset);
+  --button-active-border: var(--primary);
+  --color-surface-high: var(--bg-inset);
+  --color-surface-mid: var(--bg-inset);
+  --color-surface-low: var(--bg-raised);
+  --color-surface-lowest: var(--bg);
+  --color-on-surface: var(--fg);
+  --icon-fill-color: var(--fg);
+  --text-primary-color: var(--fg);
+  --keybinding-color: var(--fg-muted);
+  --shadow-island: var(--float-shadow);
+  --color-surface-primary-container: var(--bg-inset);
+  --color-on-primary-container: var(--primary);
+}
+
+/* the toolbar and zoom/undo read in DM Sans at the 12/13 steps */
+.excalidraw .App-toolbar,
+.excalidraw .App-menu,
+.excalidraw .layer-ui__wrapper {
+  font-family: var(--font-display);
+  font-size: var(--type-base);
+}
+/* Excalidraw sets these with !important (.875rem, 14px), so the override has to as well */
+.excalidraw .zoom-button,
+.excalidraw .reset-zoom-button,
+.excalidraw .undo-redo-buttons button {
+  font-family: var(--font-display);
+  font-size: var(--type-xs) !important;
+}
+/* the colour picker's hex field (14px in Excalidraw) reads at the controls' step */
+.excalidraw .color-picker-input {
+  font-size: var(--type-sm);
+}
+/* the drawing surface's fallback text inherits a face too: Howdah's, not Assistant */
+.excalidraw .excalidraw__canvas {
+  font-family: var(--font-display);
+}
+
+/*
+ * DESIGN.md's target and focus rules on Excalidraw's own controls (the tools/visual gate):
+ * a tool is a 36px label around a radio Excalidraw shrinks to 13px and hides, so the radio is
+ * stretched over its label — the thing that takes the press and the focus is the 36px target,
+ * and a click still lands on the same input. The canvas container is a focus stop with its
+ * outline removed; it gets the ring every other stop has.
+ */
+.excalidraw label.ToolIcon {
+  position: relative;
+}
+.excalidraw label.ToolIcon > .ToolIcon_type_radio,
+.excalidraw label.ToolIcon > .ToolIcon_type_checkbox {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+/* the properties panel's choices (stroke width, style, edges…) are the same pattern */
+.excalidraw .buttonList > label {
+  position: relative;
+}
+.excalidraw .buttonList > label > input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+/* a swatch is a target too: 22px in Excalidraw, the 24px floor here */
+.excalidraw .color-picker__button {
+  width: var(--target-min);
+  height: var(--target-min);
+}
+/* the opacity slider: a 4px track that takes presses over the 24px around it */
+.excalidraw .range-input {
+  box-sizing: border-box;
+  height: var(--target-min);
+  padding-block: calc((var(--target-min) - 4px) / 2);
+  background-clip: content-box;
+}
+/* every face in Excalidraw's interface is Howdah's (the drawing's own text is set inline) */
+.excalidraw.excalidraw-container * {
+  font-family: var(--font-display);
+}
+/* the letter on each swatch: 11px, and under 4.5:1 on half the hues — the title says it */
+.excalidraw .color-picker__button__hotkey-label {
+  display: none;
+}
+.excalidraw .ToolIcon > .ToolIcon_type_radio:focus-visible + .ToolIcon__icon,
+.excalidraw .ToolIcon > .ToolIcon_type_checkbox:focus-visible + .ToolIcon__icon {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.excalidraw.excalidraw-container:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.excalidraw .App-toolbar .ToolIcon__icon[aria-checked="true"],
+.excalidraw .ToolIcon_type_radio:checked + .ToolIcon__icon {
+  background: var(--bg-inset);
+  color: var(--primary);
+}
+
+/*
+ * ---- FCD-6: what is gone --------------------------------------------------------------
+ * Hidden by props: the welcome screen (no `WelcomeScreen` child), the main menu's contents
+ * (no `MainMenu` child), collaboration and share (no `renderTopRightUI`, not collaborating),
+ * every canvas action, the image tool and the AI tools. What has no prop is hidden here:
+ */
+.excalidraw .main-menu-trigger,          /* the main menu's hamburger */
+.excalidraw .sidebar-trigger,            /* Library */
+.excalidraw .sidebar-trigger__label-element,
+.excalidraw .default-sidebar-trigger,
+.excalidraw .help-icon,                  /* Help */
+.excalidraw .App-toolbar__extra-tools-trigger, /* More tools: frame, embed (off-host!), laser, Mermaid, text-to-diagram */
+.excalidraw .HintViewer,                 /* "To move canvas, hold mouse wheel…" */
+.excalidraw .ToolIcon__keybinding {      /* the tiny digit under each tool: below the 12px floor; the title says it */
+  display: none !important;
+}
+
+/*
+ * ---- FCD-8: no amber in the palette ---------------------------------------------------
+ * 0.18.1 has no palette prop. The full picker labels each swatch with its colour's NAME, so
+ * yellow and orange (and bronze, which reads as amber in the dark theme) are removed by name.
+ * The quick picks beside a selection are labelled only by their value, so the two amber ones
+ * — the stroke's yellow and the background's pale yellow — are matched on that value. These
+ * are attribute selectors naming Excalidraw's swatches, not colours this sheet paints with.
+ */
+.excalidraw .color-picker__top-picks .color-picker__button[title="#f08c00"],
+.excalidraw .color-picker__top-picks .color-picker__button[title="#ffec99"],
+.excalidraw .color-picker__button[title*="Yellow" i],
+.excalidraw .color-picker__button[title*="Orange" i],
+.excalidraw .color-picker__button[title*="Bronze" i],
+.excalidraw .color-picker__button[aria-label*="Yellow" i],
+.excalidraw .color-picker__button[aria-label*="Orange" i],
+.excalidraw .color-picker__button[aria-label*="Bronze" i] {
+  display: none !important;
+}

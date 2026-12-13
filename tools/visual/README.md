@@ -26,8 +26,9 @@ Re-seed after changing app code: the server runs the copy, not the working tree.
 **`analyze.py` is the gate.** It writes `shots/audit-summary.md` and ends with a
 `STANDARDS: PASS/FAIL` block — font sizes off the six-step scale, faces other than DM Sans / DM
 Mono, an ellipsis with no way to read it, targets under 24px, focus stops with no ring, clipped
-or unreachable content, contrast failures on live text, and capture steps that failed — and
-exits 1 unless every count is zero. Three things are measured and deliberately not counted:
+or unreachable content, contrast failures on live text, requests that left 127.0.0.1 (HOW-110:
+every request of every page in the session is checked, so a font, an embed or a CDN fallback
+cannot slip out), and capture steps that failed — and exits 1 unless every count is zero. Three things are measured and deliberately not counted:
 a visually-hidden label (`sr-only` clips its own text by design), React Flow's canvas (content
 past the pane is reached by panning, and a canvas the operator zoomed out shrinks its targets
 as browser zoom would), and text on a DISABLED control (exempt from contrast; it is listed,
@@ -39,6 +40,7 @@ marked exempt).
 | `live.ts` | engines holding a real runner lock: one streaming turn that is steered (a delivered steer and a pending one), and a stacked run waiting in `deps.wait` — so "running" and "waiting" are not faked |
 | `serve.sh` | starts and stops the viewer, the live runs and the empty-home viewer |
 | `shoot.mjs` | Playwright captures plus in-page audits: fonts, sizes, clipping, truncation, hit areas, contrast, focus |
+| `shoot.mjs` `canvasStep` | HOW-110: `/dev/canvas`, the Excalidraw spike — the trimmed canvas in both themes and at 1024, the colour picker with no amber in it, the theme following the viewer's, `c` staying with the canvas and ⌘K still opening the palette, Esc unwinding one step per press, and the overlay glyph's drift through a pan and a zoom, written to `shots/canvas.json` and printed by `analyze.py` (any broken promise is a failed step) |
 | `analyze.py`, `list-shots.py` | turn `audit.json` into `audit-summary.md` and the standards gate; index the shots |
 
 Playwright is expected to be resolvable by Node (`NODE_PATH=$(npm root -g)` if it is installed

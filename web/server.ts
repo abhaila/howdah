@@ -54,7 +54,7 @@
  * The port compared against is the BOUND one (server.port), so port 0 works and a port
  * change cannot lock the UI out of its own writes.
  */
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { timingSafeEqual } from "node:crypto";
@@ -1447,17 +1447,49 @@ export function baseIndex(runDir: string, events: ReturnType<typeof readLog>, no
   }
 }
 
-/** bundle the React app (with Tailwind) to public/app.js + public/app.css artifacts */
-export async function buildApp(): Promise<void> {
+/**
+ * Bundle the React app (with Tailwind) to public/app.js + public/app.css, and its lazily
+ * loaded chunks to public/chunks/.
+ *
+ * HOW-110 (FC-2): `splitting` is on so a screen that pays for a large library — the
+ * Excalidraw canvas — can `import()` it as a separate chunk that no other screen downloads.
+ * The entry keeps its fixed name (index.html and the static route ask for /app.js and
+ * /app.css by name). Two things are deliberately NOT done through the bundler:
+ *
+ *   - Excalidraw's stylesheet. A CSS file imported from a lazily loaded module is MERGED into
+ *     the ENTRY's css by Bun (measured: app.css grew from ~120 KB to ~266 KB), so every screen
+ *     would pay for it. It is copied as a static file and linked only by the screen that
+ *     mounts the canvas, outside the three sheets `css-contract.test.ts` scans (like React
+ *     Flow's sheet).
+ *   - Excalidraw's fonts. Its loader reads `window.EXCALIDRAW_ASSET_PATH` and, when a local
+ *     font fails, falls back to a CDN (esm.sh). EVERY font directory is copied — Xiaolai (CJK,
+ *     12 MB) included — so no glyph can trigger a request off 127.0.0.1.
+ *
+ * Stale chunks are removed first: their names are content-hashed, so without that every
+ * rebuild would leave the previous ones behind.
+ */
+export async function buildApp(outdir: string = join(import.meta.dir, "public")): Promise<void> {
   const tailwind = (await import("bun-plugin-tailwind")).default;
+  for (const d of ["chunks", "assets"]) rmSync(join(outdir, d), { recursive: true, force: true });
   const result = await Bun.build({
     entrypoints: [join(import.meta.dir, "app", "main.tsx")],
-    outdir: join(import.meta.dir, "public"),
-    naming: "app.[ext]",
+    outdir,
+    splitting: true,
+    naming: { entry: "app.[ext]", chunk: "chunks/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
     plugins: [tailwind],
     minify: false,
   });
   if (!result.success) throw new Error("app bundle failed: " + result.logs.join("\n"));
+  copyExcalidrawAssets(join(outdir, "excalidraw"));
+}
+
+/** HOW-110: Excalidraw's stylesheet and every font it can ask for, self-hosted (see buildApp) */
+export function copyExcalidrawAssets(dest: string): void {
+  const prod = join(dirname(require.resolve("@excalidraw/excalidraw/package.json")), "dist", "prod");
+  rmSync(dest, { recursive: true, force: true });
+  mkdirSync(dest, { recursive: true });
+  cpSync(join(prod, "index.css"), join(dest, "index.css"));
+  cpSync(join(prod, "fonts"), join(dest, "fonts"), { recursive: true });
 }
 
 if (import.meta.main) {
