@@ -48,6 +48,14 @@
  * and asks are kept open per step@visit, so two branches' mid-turn questions can stand together:
  * `parked` is the earliest still open, and an `attention-resolved` closes the one it names.
  *
+ * Finished-but-not-routed (HOW-89): the engine writes a succeeded `node-finished` in the SAME
+ * append as its `edge-taken` (or its park), but a log written before that — or cut between the
+ * two by a crash or the pause SIGKILL — can end on a finish with nothing after it. That used to
+ * read exactly like "edge-taken to this node", and resume ran the step again as a new visit: a
+ * second publish turn, or every branch of a parallel step. `position.finishedVisit` names that
+ * state, so resume routes from the step instead. A park after the finish clears it (the park
+ * decides what resume does), and node-started, edge-taken and operator-jump replace `position`.
+ *
  * Effect-resolved parks (HOW-3): the same rule for `ambiguous-effect`. An operator's
  * `side-effect-resolved` answers the park it was raised for as soon as it lands — every
  * intent the park named is gone from `pendingIntents`, so there is nothing left to be
@@ -111,8 +119,12 @@ export interface ReplayedState {
   floors: Record<string, number>;
   /** node-finished events in log order — re-applied through the ContextStore to rebuild scopes */
   finishes: Extract<LoggedEvent, { type: "node-finished" }>[];
-  /** where the run is: the last edge target, or a node that started but never finished */
-  position: { node: string; midFlight: boolean } | null;
+  /**
+   * where the run is: the last edge target, or a node that started but never finished.
+   * `finishedVisit` (HOW-89): the position node's visit SUCCEEDED and nothing followed it — no
+   * edge, no park — so resume routes on from it instead of re-entering it. Absent otherwise.
+   */
+  position: { node: string; midFlight: boolean; finishedVisit?: number } | null;
   /** side-effect intents with no matching done — AMBIGUOUS, must be probed before retry */
   pendingIntents: Extract<LoggedEvent, { type: "side-effect-intent" }>[];
   /** effect keys proven complete (done written) — executors skip these on re-attempt */
@@ -217,7 +229,12 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
       case "node-finished": {
         state.finishes.push(e);
         open.delete(e.node);
-        if (state.position?.node === e.node) state.position.midFlight = false;
+        if (state.position?.node === e.node) {
+          state.position.midFlight = false;
+          // HOW-89: a branch's finish never gets here — its node-started did not move position
+          if (e.status === "succeeded") state.position.finishedVisit = e.visit;
+          else delete state.position.finishedVisit;
+        }
         inFlightJump.delete(e.node);
         inFlightReply.delete(e.node);
         const refusal = inFlightRefusal.get(e.node);
@@ -250,6 +267,8 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         break;
       }
       case "attention-raised":
+        // HOW-89: a park after the finish (no-edge, no-progress) keeps its re-attempt on resume
+        if (state.position?.node === e.node) delete state.position.finishedVisit;
         // an ENGINE park (it has a code) is raised only once no turn is live, so it is the one
         // thing standing — exactly the old single-ask rule. A mid-turn ask (no code) stands
         // beside other steps' mid-turn asks (HOW-73) and replaces an older one of its own step.

@@ -187,3 +187,20 @@ describe("the no-progress park names the ways on", () => {
     expect(reason).not.toContain("another review would judge the same code");
   });
 });
+
+describe("HOW-89: a log cut between a stalled finish and its no-progress park", () => {
+  test("the stall is written with its finish; a log cut between the two still parks no-progress on resume", async () => {
+    const { engine, path } = setup((visit, cwd) => { if (visit === 1) writeFileSync(join(cwd, "feature.ts"), "export const f = 2;\n"); }, ["reject", "reject", "reject"]);
+    expect(await engine().start({ goal: "g" })).toMatchObject({ state: "parked", node: "repair", code: "no-progress" });
+    const events = readLog(path);
+    const i = events.findLastIndex((e) => e.type === "node-finished" && e.node === "repair");
+    expect(events[i + 1]).toMatchObject({ type: "attention-raised", code: "no-progress", seq: events[i]!.seq + 1, ts: events[i]!.ts });
+
+    // an old log: the park never made it to disk
+    writeFileSync(path, events.slice(0, i + 1).map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const res = await engine().resume();
+    expect(res).toMatchObject({ state: "parked", node: "repair", code: "no-progress" });
+    expect(visits(path, "repair")).toEqual([1, 2]); // routed nowhere, re-ran nothing
+    expect(visits(path, "review")).toEqual([1, 2]);
+  });
+});
