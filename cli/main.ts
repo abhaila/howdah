@@ -31,6 +31,7 @@ import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { loadRunReport } from "../web/report";
 import { join } from "node:path";
 import { Engine, pinnedHarness } from "../engine/run";
+import { chooseGraph, resumeGraph, type GraphChoice } from "../engine/graph-pin";
 import { liveExecutors, stubExecutors } from "../engine/executors";
 import { EventLog, readLog } from "../log/write";
 import { AttentionCenter, notifierStatus, osNotifier, writeHeartbeat, type NotifierStatus } from "../engine/attention";
@@ -239,12 +240,14 @@ function raiseParkAttention(runId: string) {
 }
 
 /**
- * `resume <run> [--force]`. When another runner holds the run: a genuine live runner owns it
+ * `resume <run> [--force] [--graph pinned|current]`. When another runner holds the run: a genuine live runner owns it
  * (exit 0, nothing to do); a holder that is NOT this run's runner (a legacy lock naming some
  * other process) raises attention and exits 1 naming `--force`, which breaks such a lock but
  * never a genuine runner's (engine/control.ts forceReleaseRunner).
+ * `--graph pinned|current` (HOW-90) answers a `graph-changed` park: it is recorded as
+ * `graph-chosen` (engine/graph-pin.ts chooseGraph) and every later resume honours it.
  */
-export async function resumeCommand(runId: string, opts: { force?: boolean } = {}): Promise<void> {
+export async function resumeCommand(runId: string, opts: { force?: boolean; graph?: GraphChoice } = {}): Promise<void> {
   const runDir = join(runsDir, runId);
   if (opts.force) {
     const refused = forceReleaseRunner(runDir);
@@ -265,8 +268,15 @@ export async function resumeCommand(runId: string, opts: { force?: boolean } = {
         : `run ${runId} uses unknown graph "${replayed.started!.graph}"`,
     );
   }
+  // HOW-90: the operator's answer to a graph-changed park goes on the record first, and every
+  // resume after it — this one, `up`, a reply route, a jump — runs on the graph it chose
+  if (opts.graph) {
+    const chosen = chooseGraph(runDir, opts.graph, graph);
+    if (!chosen.ok) throw new Error(chosen.message);
+  }
+  const runGraph = resumeGraph(runDir, readLog(path), graph);
   const pinned = pinnedHarness(readLog(path));
-  const engine: Engine = new Engine(graph, {
+  const engine: Engine = new Engine(runGraph, {
     dir: runDir,
     executors: executors(),
     promptsDir: promptSearchPath(base, ROOT),
@@ -665,7 +675,10 @@ if (import.meta.main) {
       resolveEffectCommand(args[0] ?? "", args[1] ?? "", args[2] ?? "", node);
     }
     else if (verb === "resume") {
-      const id = rest.find((a) => a !== "--force" && a !== "--harness" && rest[rest.indexOf(a) - 1] !== "--harness") ?? "";
+      const { value: graphFlag, rest: restNoGraph } = takeFlag(rest, "--graph");
+      if (graphFlag !== undefined && graphFlag !== "pinned" && graphFlag !== "current")
+        throw new Error(`--graph takes pinned or current, not "${graphFlag}"`);
+      const id = restNoGraph.find((a) => a !== "--force" && a !== "--harness" && restNoGraph[restNoGraph.indexOf(a) - 1] !== "--harness") ?? "";
       const harnessFlag = rest.indexOf("--harness");
       const harness = harnessFlag >= 0 ? rest[harnessFlag + 1] : undefined;
       if (harness !== undefined) {
@@ -675,7 +688,7 @@ if (import.meta.main) {
         new EventLog(join(runDir, "run.jsonl")).append({ type: "harness-pinned", harness, by: "operator" });
       }
       clearControl(join(runsDir, id));
-      await resumeCommand(id, { force: rest.includes("--force") });
+      await resumeCommand(id, { force: rest.includes("--force"), ...(graphFlag ? { graph: graphFlag } : {}) });
     }
     else if (verb === "pause") {
       const runDir = join(runsDir, rest[0] ?? "");

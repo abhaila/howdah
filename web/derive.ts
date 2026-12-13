@@ -855,6 +855,9 @@ export function deriveLogRows(events: LoggedEvent[]): LogRow[] {
           summary: `pinned on resume (the graph gained a step) · ${Object.entries(e.pinned_prompts).map(([id, v]) => `${id} v${v}`).join(", ")}` };
       case "harness-pinned":
         return { ...base, node: null, visit: null, kind: "operator", depth: 0, summary: `harness pinned to ${e.harness}` };
+      case "graph-chosen":
+        return { ...base, node: null, visit: null, kind: "operator", depth: 0,
+          summary: e.use === "pinned" ? `continuing on the pinned graph · ${e.hash.slice(0, 12)}` : `migrated to the current graph · ${e.from_hash.slice(0, 12)} → ${e.hash.slice(0, 12)}` };
       default: {
         const never: never = e;
         throw new Error(`unhandled event type in deriveLogRows: ${JSON.stringify(never)}`);

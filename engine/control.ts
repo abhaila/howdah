@@ -418,6 +418,13 @@ export const REPLY_RULES: Readonly<Record<ParkCode, Rule>> = {
       `reply on the PR, re-request review or dismiss the stale review (or re-run the check), then Retry this step ` +
       `(\`resume ${run}\`); or \`jump ${run} <repair-step> "<what to change>"\` to make a change; or \`abort ${run}\``,
   }),
+  // HOW-90: words cannot pick a graph — the operator chooses one explicitly, on the record
+  "graph-changed": ({ run }) => ({
+    accept: false,
+    message:
+      `the graph changed since this run started; \`resume ${run} --graph pinned\` to continue on the graph it started on, ` +
+      `or \`resume ${run} --graph current\` to migrate to the current one; or \`jump ${run} <step>\`, or \`abort ${run}\``,
+  }),
   // HOW-51: a reply cannot meet a criterion; a waiver (a decision) or a re-review can
   "acceptance-unmet": ({ run, gatedOnAcceptance }) => (gatedOnAcceptance === false ? {
     // HOW-72: parked at a gate the graph no longer has — resuming publishes and discloses

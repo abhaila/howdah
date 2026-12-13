@@ -311,6 +311,10 @@ describe("implement-ticket's acceptance contract is disclosed, not a gate (HOW-7
     const parked = await engineFor(dir, script, prompts, {}, gated).start(INPUTS);
     expect(parked).toMatchObject({ state: "parked", node: "delivery.publish", code: "acceptance-unmet" });
     expect(started(engineFor(dir, script, prompts).log.read(), "delivery.publish")).toEqual([]);
+    // runs parked at the old gate predate HOW-90, so their run-started carries no graph_hash and
+    // resume never compares graphs; a run started since would park graph-changed here instead
+    const log = join(dir, "run.jsonl");
+    writeFileSync(log, readFileSync(log, "utf8").replace(/,"graph_hash":"[^"]*"/, ""));
 
     // a fresh process on the CURRENT graph: resume() resolves the park and there is no gate
     const resumed = engineFor(dir, script, prompts);

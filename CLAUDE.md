@@ -90,6 +90,8 @@ bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes 
 bun cli/main.ts resolve-effect <run-id> <effect> happened|not-happened [--node <n>]
                                              # HOW-3: attest to an ambiguous side effect, then resume
 bun cli/main.ts resume|pause|abort <run-id>  # pause/abort also interrupt a PROVEN live runner mid-turn
+bun cli/main.ts resume <run-id> --graph pinned|current   # HOW-90: answer a graph-changed park — continue on the
+                                             # graph the run started on, or migrate to the current one
 bun cli/main.ts steer <run-id> <text> [--node <step>]   # HOW-47: say something to a live agent; lands at its next tool call
                                              # --node: which branch, when parallel steps are live (HOW-73)
 bun cli/main.ts stop <run-id> [--node <step>]           # HOW-48: soft pause — the agent stops at its next tool call
@@ -325,6 +327,16 @@ Break one of these and the design stops working, so check them before changing t
   `{{> id }}` includes are expanded at pin time, so the pinned file is the text that is hashed
   and reconstructed; `run-started.pinned_includes` records every included prompt's version,
   and the library, proposals (stale-base) and reviser are include-aware.
+- **Runs pin their graph at start, too (HOW-90).** `run-started.graph_hash` is `proposalHash`
+  over `shapeOf()` minus the description (`engine/graph-pin.ts`); the shape goes to
+  `graph-shape.json` and, for a spec graph, the spec to `graph.json` in the run dir. Resume
+  compares the expected hash (the latest `graph-chosen`, else the start's) with the graph it is
+  about to run and, on a mismatch, parks `graph-changed` with a step-by-step diff BEFORE any
+  logged write is replayed — a renamed step or key used to throw. The operator answers with
+  `resume <run> --graph pinned` (rebuild the start's spec; spec graphs only) or `--graph current`
+  (migrate; refused while a dry run of the replay says the log does not fit), appended as
+  `graph-chosen`, and every later resume runs on that choice. A log with no `graph_hash` is
+  never checked.
 - **Context writes publish on success.** `ContextStore` buffers writes during an attempt and
   publishes on `endAttempt("succeeded")`. Scope is declared per output and decides what a
   re-visit does: `sticky` (old value stays visible), `cleared` (veiled during the attempt,

@@ -96,7 +96,15 @@ export type ParkCode =
    * has no prompt to reach: the reason names what is outstanding and the remedies — act on the
    * PR, then retry the probe (a plain resume), jump to the repair with an instruction, or abort.
    */
-  | "repair-stalled";
+  | "repair-stalled"
+  /**
+   * HOW-90: the graph this run would resume on is not the one it started on (or last chose) —
+   * its `graph_hash` differs (engine/graph-pin.ts). Raised by resume BEFORE any logged write is
+   * replayed, so a renamed step or key parks instead of throwing. A reply cannot fix it: the
+   * operator chooses `resume <run> --graph pinned` (continue on the pinned graph) or
+   * `--graph current` (migrate), recorded as `graph-chosen`; or jumps / aborts.
+   */
+  | "graph-changed";
 
 export type ResolutionSource = "operator" | "resume";
 
@@ -149,6 +157,24 @@ export type RunEvent =
        * every prompt it included (transitively) — the pinned text is the expansion of all of them
        */
       pinned_includes?: Record<string, Record<string, number>>;
+      /**
+       * HOW-90: `proposalHash` of the graph's engine-observable shape at start
+       * (engine/graph-pin.ts graphHash); the shape and, for a spec graph, the spec itself are
+       * pinned in the run dir. Absent = a log written before HOW-90 — never checked on resume.
+       */
+      graph_hash?: string;
+    }
+  | {
+      /**
+       * HOW-90: the operator's answer to a `graph-changed` park. `pinned` = continue on the graph
+       * the run started on (rebuilt from the run dir's graph.json); `current` = migrate to the
+       * graph as it is now. `hash` is what every later resume expects; `from_hash` what it
+       * expected before. The latest one wins.
+       */
+      type: "graph-chosen";
+      use: "pinned" | "current";
+      hash: string;
+      from_hash: string;
     }
   | {
       /**
