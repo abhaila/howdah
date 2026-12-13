@@ -996,6 +996,8 @@ export async function handleFeatureRoute(req: Request, url: URL, ctx: FeatureCtx
   const dir = ctx.featuresDir;
 
   if (sub === "" && req.method === "GET") return json(featureView(ctx, id));
+  // HOW-116 (FC-6 2c): the map proof — its own route, so an extraction never holds up the page's poll
+  if (sub === "proof" && req.method === "GET") return json(await (await import("./feature-proof")).featureProof(ctx, id));
   if (sub === "scene" && req.method === "GET") return respond(loadScene(dir, id, url.searchParams.get("hash")));
   if (sub === "scene" && req.method === "PUT") return respond(await saveScene(dir, id, (await readBody(req)) as unknown as SaveSceneBody));
   if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
