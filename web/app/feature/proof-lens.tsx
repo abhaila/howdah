@@ -73,7 +73,7 @@ function StepRow({ index, text, verdict, runId }: { index: number; text: string;
         <span className="flex min-w-0 flex-col gap-0.5 pl-5 text-xs text-muted-foreground">
           {verdict.reason && <span className="[overflow-wrap:anywhere]">{verdict.reason}</span>}
           {verdict.screenshot && runId && (
-            <a className="w-fit text-primary underline underline-offset-2" href={evidenceUrl(runId, verdict.screenshot)} target="_blank" rel="noopener noreferrer" data-slot="flow-screenshot">
+            <a className="inline-flex min-h-6 w-fit items-center text-primary underline underline-offset-2" href={evidenceUrl(runId, verdict.screenshot)} target="_blank" rel="noopener noreferrer" data-slot="flow-screenshot">
               Screenshot of step {index + 1}
             </a>
           )}
@@ -195,7 +195,7 @@ export function ProofLens({ view, onChanged }: { view: FeatureView; onChanged: (
 
   return (
     <div className="flex flex-col gap-6" data-slot="proof-lens">
-      <p className="m-0 text-md font-medium text-foreground" data-slot="proof-summary">{proofSummary(flows)}</p>
+      {flows.length > 0 && <p className="m-0 text-md font-medium text-foreground" data-slot="proof-summary">{proofSummary(flows)}</p>}
       {view.flowWorkspaces.length === 0 && (
         <Hint>None of this feature's workspaces ({view.state.workspaces.join(", ") || "none"}) is a registered repo with a preview, so a flow has nowhere to run. A flow is only ever checked in the feature's own workspaces.</Hint>
       )}

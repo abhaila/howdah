@@ -93,7 +93,8 @@ function qaFlowRun(runId: string, flowId: string, qaCase: unknown, status: RunIn
 describe("the Proof lens", () => {
   test("empty: says what a flow is and how to write the first one (FCD-3)", async () => {
     await mountLens();
-    expect(q("[data-slot=proof-summary]")!.textContent).toBe("No flows yet.");
+    // the empty state is said once, under Flows, not again as a summary
+    expect(q("[data-slot=proof-summary]")).toBeNull();
     expect(host!.textContent).toContain("No flows yet. Write the first one");
   });
 

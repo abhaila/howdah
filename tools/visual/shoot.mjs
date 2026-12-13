@@ -511,6 +511,25 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     // canvas first (FCD-12), and Present's Focus is kept for the session
     await page.getByRole("button", { name: "Leave Present" }).click();
   });
+  // HOW-117: the Proof lens — a passed flow with screenshots, a failed one, one not run yet; then
+  // a flow's Edit form, and Proof on a feature with no flows (its empty state)
+  await step("feature-review-proof", async () => {
+    await openFeature(page, go, FEAT.review, "review");
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    await page.getByRole("tab", { name: "Proof" }).click();
+    await page.waitForSelector("[data-slot=proof-lens]", { timeout: 4000 });
+    await snap("feature-review-proof", { ...aud, wait: 400 });
+    await page.getByRole("button", { name: /^Edit Get an email/ }).click();
+    await page.waitForSelector("[data-slot=flow-form]", { timeout: 3000 });
+    await snap("feature-review-proof-edit", { ...aud, wait: 300 });
+  });
+  await step("feature-review-proof-empty", async () => {
+    await openFeature(page, go, FEAT.reviewLive, "review");
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    await page.getByRole("tab", { name: "Proof" }).click();
+    await page.waitForSelector("[data-slot=proof-lens]", { timeout: 4000 });
+    await snap("feature-review-proof-empty", { ...aud, wait: 300 });
+  });
   await step("feature-review-more", async () => {
     await openFeature(page, go, FEAT.review, "review");
     await page.getByRole("button", { name: "More feature actions" }).click();
