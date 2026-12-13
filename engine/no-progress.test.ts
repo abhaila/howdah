@@ -168,7 +168,7 @@ describe("replies that retry a step are rendered into it", () => {
     }
     const ask = (code: string) => ({ type: "attention-raised", node: "n", visit: 1, reason: "r", code, seq: 1, ts: "" }) as never;
     for (const code of ["no-progress", "paused-by-operator"])
-      expect(rendersReply(ask(code), { node: "n", reply: "do it differently", source: "operator" })).toBe("do it differently");
+      expect(rendersReply(ask(code), { node: "n", reply: "do it differently", source: "operator" })).toEqual({ message: "do it differently" });
   });
 });
 

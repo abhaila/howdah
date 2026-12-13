@@ -36,6 +36,7 @@ import { ghostEdgeId, ghostEntityIds, orphanedComments, OPS, type GhostSet, type
 import { DRIFT_OUTCOMES, type DriftItem, type DriftOutcome } from "../map/drift";
 import { PROBLEM_OUTCOMES, snapshotStamp } from "../engine/slice-map";
 import type { AssembledMap, EntityKind, Tier } from "../map/types";
+import { isPageScoped } from "../core/page-scope";
 
 export type RunStatus =
   | "queued"
@@ -411,6 +412,10 @@ export function deriveStatus(events: LoggedEvent[]): { status: RunStatus; ask: R
   // needs-input outranks everything except a completed run
   if (finished)
     return { status: finished.outcome === "success" ? "done" : "failed-terminal", ask: null, failure, paused: false, outcome: finished.outcome };
+  // HOW-125 (D4): a page-scoped park (a quiet question) is waiting, not needs-input — never
+  // amber. The ask is kept, so the run page can still answer it. The Runs list, the run page
+  // and a feature's run rollup all read their status from here, so this is the one place.
+  if (ask && isPageScoped(ask)) return { status: "waiting", ask, failure, paused, outcome: null };
   if (ask) return { status: "needs-input", ask, failure, paused, outcome: null };
   if (paused) return { status: "waiting", ask: null, failure, paused, outcome: null };
   if (!sawStart) return { status: "queued", ask: null, failure, paused, outcome: null };
@@ -431,8 +436,9 @@ export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
     status,
     started_at: events[0]?.ts ?? null,
     last_event_at: events.at(-1)?.ts ?? null,
-    waiting_since: ask?.ts ?? null,
-    needs_input_reason: ask?.reason ?? null,
+    // set only while the run needs input — a page-scoped question is not counted as a wait
+    waiting_since: status === "needs-input" ? ask?.ts ?? null : null,
+    needs_input_reason: status === "needs-input" ? ask?.reason ?? null : null,
     failure,
     paused,
     outcome,

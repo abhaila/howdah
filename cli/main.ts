@@ -7,7 +7,7 @@
  *     --name is a display label only (HOW-18); the run id stays identity
  *     --parent records which run launched this one (HOW-23) — lineage only, nothing routes on it
  *   howdah runs --json
- *   howdah reply <run-id> <text>
+ *   howdah reply <run-id> <text> [--kind skip|show-me|look-again]   (--kind: HOW-125, answers an asking step without words)
  *   howdah resolve-effect <run-id> <effect> happened|not-happened [--node <node>]
  *   howdah graphs --json
  *
@@ -48,6 +48,7 @@ import { promptSearchPath } from "../graphs/local";
 import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
 import { loadTuning } from "../config/tuning";
 import { normalizeRunName } from "../core/run-name";
+import { isPageScoped } from "../core/page-scope";
 import {
   readControl, writeControl, clearControl, interruptRunner, markPaused, abortRun, resolveReply, runnerAlive, supervisorShouldResume, jumpMissingReads, jumpRefusal, forceReleaseRunner,
   runnerHolder, raiseRunnerLock, raiseCorruptLog,
@@ -261,7 +262,10 @@ function raiseParkAttention(runId: string) {
     // last said it was) — it used to be :4711 whatever port the viewer was on (HOW-68 D18).
     // HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106): a stub run that parks is a test, not news
     const center = new AttentionCenter(join(base, "attention"), [osNotifier]);
-    await center.raise({ run: runId, node: result.node, visit, reason: result.reason }).catch(() => {});
+    // HOW-125 (D4): a park the graph declared page-scoped is stamped so on the logged event;
+    // the record copies it, and stays quiet
+    const quiet = ask?.type === "attention-raised" && ask.node === result.node && isPageScoped(ask);
+    await center.raise({ run: runId, node: result.node, visit, reason: result.reason, ...(quiet ? { page_scoped: true } : {}) }).catch(() => {});
   };
 }
 
@@ -612,9 +616,11 @@ export function setupCommand(): void {
  * system-map 0.2: the reply rules live in engine/control.ts resolveReply (shared with the
  * web route). A refusal names the verb that can move the run and exits non-zero.
  */
-export async function replyCommand(runId: string, text: string): Promise<void> {
+export async function replyCommand(runId: string, text: string, kind?: string): Promise<void> {
   const runDir = join(runsDir, runId);
-  const result = resolveReply(runDir, text, { graphs: (await loadRegistry(base, ROOT)).graphs });
+  // HOW-125: `--kind` makes the reply a structured answer; the text (possibly empty) is its typed part
+  const input = kind === undefined ? text : { text, answer: { kind, typed: text, drawn: "" } };
+  const result = resolveReply(runDir, input, { graphs: (await loadRegistry(base, ROOT)).graphs });
   if (!result.ok) throw new Error(result.message);
   new AttentionCenter(join(base, "attention"), []).resolve(`${runId}:${result.node}:${result.visit}`);
   // if the runner died while parked, kick a resume so the answer takes effect
@@ -745,7 +751,11 @@ if (import.meta.main) {
     else if (verb === "runs") {
       const ids = existsSync(runsDir) ? readdirSync(runsDir).filter((d) => existsSync(join(runsDir, d, "run.jsonl"))) : [];
       console.log(JSON.stringify(ids));
-    } else if (verb === "reply") await replyCommand(rest[0] ?? "", rest.slice(1).join(" "));
+    } else if (verb === "reply") {
+      // HOW-125: --kind answers an asking step's question without words (skip, show-me, look-again)
+      const { value: kind, rest: args } = takeFlag(rest, "--kind");
+      await replyCommand(args[0] ?? "", args.slice(1).join(" "), kind);
+    }
     else if (verb === "resolve-effect") {
       const { value: node, rest: args } = takeFlag(rest, "--node");
       resolveEffectCommand(args[0] ?? "", args[1] ?? "", args[2] ?? "", node);

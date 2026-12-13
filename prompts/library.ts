@@ -37,6 +37,7 @@ import {
 } from "../core/template";
 import type { LoggedEvent } from "../log/events";
 import { rendersReply } from "../engine/replay";
+import type { OperatorAnswer } from "../core/answer";
 import { deriveHandoff } from "../engine/handoff";
 import { outcomesByHash } from "../log/coalesce";
 import { readLog } from "../log/write";
@@ -540,14 +541,17 @@ export function reconstructRender(runDir: string, renderedHashWanted: string): R
   // system-map 0.2: a reply renders only by rendersReply(ask, resolution) — the same rule
   // replay applies — so each resolution is paired with the ask it answered
   const replyMessages: string[] = [];
+  // HOW-125: the answer this render logged it carried (`answered`), recomputed by the same rule
+  let answer: OperatorAnswer | undefined;
   let ask: Extract<LoggedEvent, { type: "attention-raised" }> | null = null;
   for (const e of events) {
     if (e.seq >= render.seq) break;
     if (e.type === "attention-raised") ask = e;
     else if (e.type === "operator-jump") ask = null;
     else if (e.type === "attention-resolved") {
-      const message = e.node === render.node ? rendersReply(ask, e) : null;
-      if (message !== null) replyMessages.unshift(message); // most recent first, as with jumps
+      const rendered = e.node === render.node ? rendersReply(ask, e) : null;
+      if (rendered && "message" in rendered) replyMessages.unshift(rendered.message); // most recent first, as with jumps
+      if (rendered && "answer" in rendered && e.seq === render.answered) answer = rendered.answer;
       ask = null;
     }
   }
@@ -585,12 +589,16 @@ export function reconstructRender(runDir: string, renderedHashWanted: string): R
     // nor is a repair-scope briefing (v9)
     (render.repair_scope === undefined || builders.repairScopeInstruction) &&
     // nor a not-proven disclosure (v11)
-    (render.not_proven === undefined || builders.notProvenInstruction)
+    (render.not_proven === undefined || builders.notProvenInstruction) &&
+    // nor an answer (v12) this version cannot word, or whose resolution no longer renders one
+    (render.answered === undefined || (builders.answerInstruction && answer !== undefined))
   ) {
     const suffixVersion = render.suffix_version;
     const assemble = (jumpMessage?: string, replyMessage?: string, refusalMessage?: string) =>
       assemblePrompt({
         body: plain, jumpMessage, replyMessage, refusalMessage,
+        // HOW-125: the answer is a recorded input (`answered`), not another candidate axis
+        ...(answer ? { answer } : {}),
         // HOW-14: LOGGED, not guessed — so it is the same input for every candidate, not another axis
         reentryAfterVisit: render.reentry_after_visit,
         // HOW-36: re-derived from the very events the engine derived it from (all before the render)

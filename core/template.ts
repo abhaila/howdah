@@ -61,6 +61,7 @@ import { createHash } from "node:crypto";
 import { harnessSpec, isHarness } from "./harnesses";
 import { INCLUDE_REF, TEMPLATE_FILTERS, ifBlockPattern, isEngineNamespace, templateRefPattern } from "./template-refs";
 import type { Harness } from "./graph";
+import type { OperatorAnswer } from "./answer";
 
 /**
  * HOW-22: the reference grammar itself lives in core/template-refs.ts, which is node-free so
@@ -199,7 +200,7 @@ export function operatorInstructionSuffix(message: string): string {
 // ---- suffixes (system-map 0.1) ---------------------------------------------------
 
 /** The suffix wording new renders use. Bump it — and add a builder set — to reword. */
-export const SUFFIX_VERSION = 11;
+export const SUFFIX_VERSION = 12;
 
 /**
  * HOW-36: what a context-exhausted visit had done, as data — derived by engine/handoff.ts from
@@ -270,6 +271,12 @@ export interface SuffixBuilders {
    * the PR description. Absent from v1–v10.
    */
   notProvenInstruction?(rows: readonly NotProven[]): string;
+  /**
+   * HOW-125 (CP-5, R6b): the operator's answer to the question this step's previous visit
+   * asked (an `awaiting-answer` park) — its kind, typed part and drawn part, each marked.
+   * Absent from v1–v11.
+   */
+  answerInstruction?(answer: OperatorAnswer): string;
 }
 
 /** HOW-72: a criterion still failing at publish and the plain-words reason (core/acceptance.ts notProven) */
@@ -490,9 +497,38 @@ const V11: SuffixBuilders = {
     rows.map((r) => `- ${r.text} — ${r.reason}`).join("\n"),
 };
 
-const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11 };
+/** a part of an answer, quoted line by line — so nothing inside it can open a new section */
+const quoteLines = (text: string): string =>
+  text.trim() === "" ? "(none)" : text.trim().split("\n").map((l) => `> ${l}`).join("\n");
+
+const ANSWER_KIND_SENTENCE: Record<OperatorAnswer["kind"], string> = {
+  "answer": "they answered it.",
+  "skip": "they skipped it — do not ask it again now; move on to a different question.",
+  "show-me": "they asked you to show them — explain or demonstrate what the question was getting at, then ask again.",
+  "look-again": "they asked you to look again — re-read what you were given (it may have changed) before you ask your next question.",
+};
+
+/**
+ * v12 (HOW-125) = v11 + the ANSWER builder: an `awaitsAnswer` step's previous visit asked the
+ * operator a question and the run parked; this is their answer. Unlike the v2 reply builder it
+ * does not say the previous attempt failed — it succeeded, and this is a new visit reached by
+ * routing. The kind is a sentence; the typed and drawn parts are each quoted under their own
+ * label, so a marker typed inside the text stays inside the typed quote. NEVER edit a
+ * published version.
+ */
+const V12: SuffixBuilders = {
+  ...V11,
+  answerInstruction: (a) =>
+    `\n\n## The operator answered your question\n` +
+    `The operator answered your question: ${ANSWER_KIND_SENTENCE[a.kind]}\n` +
+    `Kind: ${a.kind}\n` +
+    `Typed part (the operator's own words):\n${quoteLines(a.typed)}\n` +
+    `Drawn part (what they changed in the drawing):\n${quoteLines(a.drawn)}`,
+};
+
+const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11, 12: V12 };
 /** the builders new renders use; bump together with SUFFIX_VERSION */
-const CURRENT: SuffixBuilders = V11;
+const CURRENT: SuffixBuilders = V12;
 
 /** The builders a logged `suffix_version` pins, or undefined for a version this code never had. */
 export function suffixBuilders(version: number): SuffixBuilders | undefined {
@@ -532,6 +568,8 @@ export interface PromptParts {
    * message; the version's replyInstruction builder words it.
    */
   replyMessage?: string;
+  /** HOW-125 (v12): the operator's answer to the question this step's previous visit asked */
+  answer?: OperatorAnswer;
   /** system-map 1c: the validator's refusal of the previous attempt's proposal — raw text */
   refusalMessage?: string;
   /** HOW-14: the visit of this node whose context window filled — renders the re-entry briefing */
@@ -557,7 +595,8 @@ export interface PromptParts {
 
 /**
  * The ONE assembly of a prompt as sent. Fixed order:
- *   template body → stacked briefing (HOW-57) → repair scope (v9) → not proven (HOW-72) → operator jump → operator reply (0.2) → proposal refusal (1c)
+ *   template body → stacked briefing (HOW-57) → repair scope (v9) → not proven (HOW-72) → operator jump → operator reply (0.2)
+ *   → operator answer (HOW-125, v12) → proposal refusal (1c)
  *   → context re-entry (HOW-14) → resume after operator stop (HOW-48) → carried operator steers
  *   (HOW-47) → skill hint → outputs contract.
  * Throws on a suffix version with no builders — the engine only ever passes SUFFIX_VERSION,
@@ -587,6 +626,11 @@ export function assemblePrompt(parts: PromptParts): string {
     if (!builders.replyInstruction) throw new Error(`suffix version ${parts.suffixVersion} has no reply builder`);
     reply = builders.replyInstruction(parts.replyMessage);
   }
+  let answer = "";
+  if (parts.answer !== undefined) {
+    if (!builders.answerInstruction) throw new Error(`suffix version ${parts.suffixVersion} has no answer builder`);
+    answer = builders.answerInstruction(parts.answer);
+  }
   let refusal = "";
   if (parts.refusalMessage !== undefined) {
     if (!builders.refusalInstruction) throw new Error(`suffix version ${parts.suffixVersion} has no refusal builder`);
@@ -614,6 +658,7 @@ export function assemblePrompt(parts: PromptParts): string {
     notProven +
     (parts.jumpMessage !== undefined ? operatorInstructionSuffix(parts.jumpMessage) : "") +
     reply +
+    answer +
     refusal +
     reentry +
     stopResume +

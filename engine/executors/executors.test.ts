@@ -870,7 +870,7 @@ describe("the prompt proof covers what is sent (system-map 0.1)", () => {
       sent.forEach((text, i) => expect(renderedHash(text)).toBe(renders[i]!.rendered_hash));
       // the contract is inside the proof, not bolted on afterwards
       expect(sent[0]).toContain(buildOutputInstruction(["doc_summary"]));
-      expect(renders[0]).toMatchObject({ output_keys: ["doc_summary"], suffix_version: 11, harness });
+      expect(renders[0]).toMatchObject({ output_keys: ["doc_summary"], suffix_version: 12, harness });
     }, 15000);
   }
 
@@ -999,5 +999,61 @@ describe("the prompt proof covers what is sent (system-map 0.1)", () => {
     } finally {
       delete process.env.FAKE_CODEX_TURN_START_ERROR;
     }
+  }, 20000);
+});
+
+/**
+ * HOW-125 (D8): on a graph that refuses mid-turn asks (`midTurnAsks: "refuse"`) a question for
+ * the operator is answered by the EXECUTOR with "put your question in your output" — it never
+ * parks, nothing rings, and the turn carries on to its outputs. Without the opt-in the HOW-25
+ * tests above still park.
+ */
+describe("mid-turn asks on a graph that refuses them (HOW-125, D8)", () => {
+  const refusing = () => defineGraph<Ctx>({ ...miniGraph().def, midTurnAsks: "refuse" });
+  const text = (engine: Engine, kinds: string[] = ["text"]) =>
+    engine.log.read().filter((e: any) => e.type === "chunk" && kinds.includes(e.kind)).map((e: any) => e.content).join("");
+
+  test("claude: AskUserQuestion is denied with the refusal, no park, no ring, the turn succeeds", async () => {
+    const { ASK_IN_OUTPUT_REFUSAL } = await import("../../core/answer");
+    const dir = mkdtempSync(join(tmpdir(), "howdah-d8-claude-"));
+    const captured = join(dir, "answer.txt");
+    const rung: unknown[] = [];
+    Object.assign(process.env, { FAKE_CLAUDE_QUESTION: "1", FAKE_CLAUDE_ASK: "0", FAKE_CAPTURE_ANSWER: captured });
+    const engine = new Engine(refusing(), {
+      dir, promptsDir: promptDir(),
+      executors: { agent: claudeExecutor({ attentionDir: join(dir, "attn"), binary: FAKE, askPollMs: 20, askTimeoutMs: 2000, notifiers: [async (n: unknown) => { rung.push(n); }] }) },
+    });
+    let result;
+    try {
+      result = await engine.start({ goal: "ask me something" });
+    } finally {
+      for (const k of ["FAKE_CLAUDE_QUESTION", "FAKE_CLAUDE_ASK", "FAKE_CAPTURE_ANSWER"]) delete process.env[k];
+    }
+    expect(result).toEqual({ state: "finished", outcome: "success" });
+    expect(engine.log.read().some((e) => e.type === "attention-raised")).toBe(false);
+    expect(rung).toEqual([]);
+    expect(readFileSync(captured, "utf8")).toBe(ASK_IN_OUTPUT_REFUSAL); // the model was told why
+    expect(text(engine, ["tool_result"])).toContain("refused: AskUserQuestion — ask your question in your output");
+  }, 20000);
+
+  test("codex: request_user_input is refused on the wire with the reason, no park, the turn succeeds", async () => {
+    const { ASK_IN_OUTPUT_REFUSAL } = await import("../../core/answer");
+    chmodSync(FAKE_CODEX, 0o755);
+    const dir = mkdtempSync(join(tmpdir(), "howdah-d8-codex-"));
+    process.env.FAKE_CODEX_ASK = "1";
+    const engine = new Engine(refusing(), {
+      dir, promptsDir: promptDir(),
+      executors: { agent: codexExecutor({ attentionDir: join(dir, "attn"), binary: FAKE_CODEX, notifiers: [], askPollMs: 30, askTimeoutMs: 2000 }) },
+    });
+    let result;
+    try {
+      result = await engine.start({ goal: "ask" });
+    } finally {
+      delete process.env.FAKE_CODEX_ASK;
+    }
+    expect(result).toEqual({ state: "finished", outcome: "success" });
+    expect(engine.log.read().some((e) => e.type === "attention-raised")).toBe(false);
+    expect(text(engine)).toContain(`[fake: question refused: ${ASK_IN_OUTPUT_REFUSAL}]`);
+    expect(text(engine)).toContain("refused: this step asks its question in its output");
   }, 20000);
 });

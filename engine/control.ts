@@ -41,6 +41,7 @@
  * Engine.start/resume take it, and a loser returns `busy` without touching the log.
  */
 import { answersToReplyText, askQuestions, validateAnswers, type AskAnswer } from "../core/ask";
+import { ANSWER_KINDS, answerReplyText, parseOperatorAnswer, type OperatorAnswer } from "../core/answer";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { inputKeys, nodeReads, seededInputs, type Graph } from "../core/graph";
@@ -472,6 +473,12 @@ const loginThenRetry: Rule = (ask) => {
   return { ...r, message: `log the harness in first, then ${r.message}` };
 };
 
+/**
+ * HOW-125: an asking step's question. The answer is not a retry — routing, not maxVisits,
+ * decides the next visit — so only a node with a prompt to carry it may be answered.
+ */
+const answerQuestion: Rule = (ask) => retryWithReply({ ...ask, retryOverBudget: undefined });
+
 const useJump: Rule = ({ run }) => ({
   accept: false,
   message: `a reply cannot change where the graph routes; use ${jumpVerb(run)} to restart at a node with your instruction`,
@@ -546,6 +553,8 @@ export const REPLY_RULES: Readonly<Record<ParkCode, Rule>> = {
       `(or in the Acceptance card), or \`jump ${run} implementation.local_review\` to review again`,
   }),
   "executor-threw": retryWithReply,
+  // HOW-125: the answer routes on from the finished step and reaches its next visit (suffix v12)
+  "awaiting-answer": answerQuestion,
   "max-visits": useJump,
   "no-edge": useJump,
   "max-steps": useJump,
@@ -595,6 +604,11 @@ export interface ReplyOpts {
 export interface ReplyInput {
   text: string;
   answers?: unknown;
+  /**
+   * HOW-125 (R6b): the structured answer to an `awaiting-answer` park — `{kind, typed, drawn}`
+   * (core/answer.ts), validated here. Absent: the text is the typed part of an `answer`.
+   */
+  answer?: unknown;
 }
 
 /**
@@ -667,12 +681,29 @@ export function decideReply(
     answers = validated;
     reply = answersToReplyText(questions, validated);
   }
+  // HOW-125 (R6b): an asking step's question takes a structured answer — or the text, as a
+  // typed answer. A kind-only reply (Skip with blank text) is an answer; a blank `answer` is not.
+  let answer: OperatorAnswer | undefined;
+  if (input.answer !== undefined && ask.code !== "awaiting-answer")
+    return { event: null, result: { ok: false, malformed: true, code: ask.code,
+      message: "this park is not waiting for an answer to a question — reply with text" } };
+  if (ask.code === "awaiting-answer") {
+    const parsed = input.answer !== undefined ? parseOperatorAnswer(input.answer) : parseOperatorAnswer({ kind: "answer", typed: text });
+    if (!parsed)
+      return { event: null, result: { ok: false, malformed: true, code: ask.code,
+        message: input.answer !== undefined
+          ? `the answer is not one this question takes — kind must be one of ${ANSWER_KINDS.join(", ")}, typed and drawn must be text, and an "answer" must say something`
+          : "an answer must say something — or skip the question" } };
+    answer = parsed;
+    reply = answerReplyText(parsed);
+  }
 
   // no code: a legacy park, or a live mid-node harness permission ask (claude.ts / codex.ts
   // poll the log for this very event) — both keep their pre-0.2 meaning: logged, not rendered
   const event = {
     type: "attention-resolved", node: ask.node, visit: ask.visit, reply, source: "operator",
     ...(answers ? { answers } : {}),
+    ...(answer ? { answer } : {}),
   } as const;
   return {
     event,

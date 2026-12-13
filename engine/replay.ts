@@ -56,6 +56,12 @@
  * state, so resume routes from the step instead. A park after the finish clears it (the park
  * decides what resume does), and node-started, edge-taken and operator-jump replace `position`.
  *
+ * Awaiting an answer (HOW-125, CP-5): the one park after a finish that KEEPS `finishedVisit`.
+ * An `awaitsAnswer` step succeeded and asked a question; the park is a pause between its finish
+ * and its routing. While it stands, resume re-parks it (D2: no turn, no routing); once an
+ * operator answers, `parked` is null and resume routes on from the finished visit (R6a), and
+ * the answer becomes `answerNote` for the asking step's next visit (suffix v12).
+ *
  * Effect-resolved parks (HOW-3): the same rule for `ambiguous-effect`. An operator's
  * `side-effect-resolved` answers the park it was raised for as soon as it lands — every
  * intent the park named is gone from `pendingIntents`, so there is nothing left to be
@@ -65,6 +71,7 @@
  */
 import { resolutionSource, type LoggedEvent, type ParkCode, type RunEvent } from "../log/events";
 import { decisionAnswers } from "./slice-decision";
+import type { OperatorAnswer } from "../core/answer";
 
 /**
  * Park codes whose reply is carried into the retried prompt. Whether the node can carry it
@@ -92,23 +99,40 @@ export const RENDERABLE_REPLY_CODES: ReadonlySet<ParkCode> = new Set<ParkCode>([
 const REASON_CARRYING_CODES: ReadonlySet<ParkCode> = new Set<ParkCode>(["stuck", "turn-timeout"]);
 
 type Ask = Extract<LoggedEvent, { type: "attention-raised" }>;
-type Resolution = Pick<Extract<RunEvent, { type: "attention-resolved" }>, "node" | "reply" | "source">;
+type Resolution = Pick<Extract<RunEvent, { type: "attention-resolved" }>, "node" | "reply" | "source" | "answer">;
 
 /**
- * THE reply-rendering rule: does this resolution of this ask put the reply into the next
- * prompt? Only an operator's non-blank reply, to a park with a renderable code, on the
- * same node. Returns the message to render, or null.
+ * What a resolution puts into the next prompt (rendersReply): the operator's words for a retry
+ * (the v2 reply builder), or — HOW-125 — the operator's ANSWER to an `awaiting-answer` park
+ * (the v12 answer builder), which a kind-only reply (Skip with blank text) still carries.
  */
-export function rendersReply(ask: Ask | null, resolution: Resolution): string | null {
-  const message = resolution.reply;
-  if (message === undefined || message.trim() === "") return null;
+export type ReplyRender = { message: string } | { answer: OperatorAnswer };
+
+/**
+ * THE reply-rendering rule: does this resolution of this ask put anything into the next
+ * prompt? Only an operator's resolution, on the same node: a non-blank reply to a park with a
+ * renderable code renders as `message`; any operator reply to an `awaiting-answer` park renders
+ * as `answer` — the structured one when the resolution carries it, else its prose as a typed
+ * answer — even when its text is blank (R6b). Returns null otherwise.
+ */
+export function rendersReply(ask: Ask | null, resolution: Resolution): ReplyRender | null {
   if (resolutionSource(resolution) !== "operator") return null;
-  if (!ask || ask.code === undefined || !RENDERABLE_REPLY_CODES.has(ask.code) || ask.node !== resolution.node) return null;
-  if (REASON_CARRYING_CODES.has(ask.code)) return `${message}\n\n(The previous attempt was stopped by the harness — ${ask.reason})`;
-  return message;
+  if (!ask || ask.code === undefined || ask.node !== resolution.node) return null;
+  const message = resolution.reply;
+  if (ask.code === "awaiting-answer") {
+    if (resolution.answer) return { answer: resolution.answer };
+    if (message === undefined || message.trim() === "") return null;
+    return { answer: { kind: "answer", typed: message, drawn: "" } };
+  }
+  if (message === undefined || message.trim() === "") return null;
+  if (!RENDERABLE_REPLY_CODES.has(ask.code)) return null;
+  if (REASON_CARRYING_CODES.has(ask.code)) return { message: `${message}\n\n(The previous attempt was stopped by the harness — ${ask.reason})` };
+  return { message };
 }
 
 type Note = { node: string; message: string };
+/** HOW-125: an operator's answer waiting for the asking step's next visit, and the resolution it came from */
+export type AnswerNote = { node: string; seq: number; answer: OperatorAnswer };
 
 export interface ReplayedState {
   started: Extract<LoggedEvent, { type: "run-started" }> | null;
@@ -145,12 +169,19 @@ export interface ReplayedState {
   replyNote: { node: string; message: string } | null;
   /** system-map 1c: why the node's last proposal was refused, for its next attempt */
   refusalNote: { node: string; message: string } | null;
+  /**
+   * HOW-125: an operator's answer to an `awaiting-answer` park, not yet consumed by the next
+   * visit of the step that asked — the same lifecycle as `replyNote` (in flight at node-started,
+   * gone at its node-finished, restored for a re-attempt of an attempt that died, dropped by a
+   * jump), carried past the steps routing visits on the way back (they never take it).
+   */
+  answerNote: AnswerNote | null;
 }
 
 export const effectKey = (attemptId: string, effect: string): string => `${attemptId}\0${effect}`;
 
 /** the note an attempt of `node` carries: a pending one, else the unfinished one it is re-attempting */
-function takeNote(pending: Note | null, inFlight: Note | null, node: string): Note | null {
+function takeNote<N extends { node: string }>(pending: N | null, inFlight: N | null, node: string): N | null {
   if (pending?.node === node) return pending;
   if (inFlight?.node === node) return inFlight;
   return null;
@@ -187,6 +218,7 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
     jumpNote: null,
     replyNote: null,
     refusalNote: null,
+    answerNote: null,
   };
   const intents = new Map<string, Extract<LoggedEvent, { type: "side-effect-intent" }>>();
   // notes taken by an attempt in flight, BY STEP (HOW-73: several branches can be in flight) —
@@ -194,6 +226,7 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
   const inFlightJump = new Map<string, Note>();
   const inFlightReply = new Map<string, Note>();
   const inFlightRefusal = new Map<string, Note>();
+  const inFlightAnswer = new Map<string, AnswerNote>();
   // steps that started and have not finished: where a crash leaves notes to restore
   const open = new Set<string>();
   // asks still standing, oldest first (HOW-73: two branches may ask at once)
@@ -216,7 +249,7 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         // a re-attempt of an attempt that crashed keeps that attempt's unfinished note:
         // two crashes in a row must not lose the operator's words (node-finished and
         // operator-jump are what clear an in-flight note)
-        const take = (pending: Note | null, inFlight: Map<string, Note>): boolean => {
+        const take = <N extends { node: string }>(pending: N | null, inFlight: Map<string, N>): boolean => {
           const note = takeNote(pending, inFlight.get(e.node) ?? null, e.node);
           if (note) inFlight.set(e.node, note);
           return note !== null;
@@ -224,6 +257,7 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         if (take(state.jumpNote, inFlightJump)) state.jumpNote = null;
         if (take(state.replyNote, inFlightReply)) state.replyNote = null;
         if (take(state.refusalNote, inFlightRefusal)) state.refusalNote = null;
+        if (take(state.answerNote, inFlightAnswer)) state.answerNote = null;
         break;
       }
       case "node-finished": {
@@ -237,6 +271,7 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         }
         inFlightJump.delete(e.node);
         inFlightReply.delete(e.node);
+        inFlightAnswer.delete(e.node);
         const refusal = inFlightRefusal.get(e.node);
         if (e.status === "failed" && e.refused !== undefined) state.refusalNote = { node: e.node, message: e.refused };
         // kept until a proposal is ACCEPTED: an attempt that failed for another reason (it
@@ -267,8 +302,10 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         break;
       }
       case "attention-raised":
-        // HOW-89: a park after the finish (no-edge, no-progress) keeps its re-attempt on resume
-        if (state.position?.node === e.node) delete state.position.finishedVisit;
+        // HOW-89: a park after the finish (no-edge, no-progress) keeps its re-attempt on resume.
+        // HOW-125: except `awaiting-answer` — a pause BETWEEN the finish and its routing, so an
+        // answered one routes on from the finished visit (R6a) instead of re-entering the step
+        if (state.position?.node === e.node && e.code !== "awaiting-answer") delete state.position.finishedVisit;
         // an ENGINE park (it has a code) is raised only once no turn is live, so it is the one
         // thing standing — exactly the old single-ask rule. A mid-turn ask (no code) stands
         // beside other steps' mid-turn asks (HOW-73) and replaces an older one of its own step.
@@ -278,8 +315,9 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         // the ask it answers: the one on its own step@visit (HOW-73), else — a resolution that
         // names nothing standing, as resume's bookkeeping can — the latest, as before
         const answered = asks.findLast((a) => a.node === e.node && a.visit === e.visit) ?? asks.at(-1) ?? null;
-        const message = rendersReply(answered, e);
-        if (message !== null) state.replyNote = { node: e.node, message };
+        const rendered = rendersReply(answered, e);
+        if (rendered && "message" in rendered) state.replyNote = { node: e.node, message: rendered.message };
+        if (rendered && "answer" in rendered) state.answerNote = { node: e.node, seq: e.seq, answer: rendered.answer };
         asks = answered && answered.node === e.node && answered.visit === e.visit
           ? asks.filter((a) => !(a.node === e.node && a.visit === e.visit))
           : [];
@@ -297,8 +335,9 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         asks = []; // the jump supersedes whatever the run was stuck on
         state.replyNote = null; // ...and whatever the operator replied to it
         state.refusalNote = null; // ...and a refused draft the operator walked away from
+        state.answerNote = null; // ...and an answer to a question the run has moved away from
         // an abandoned attempt's notes go with it
-        inFlightJump.clear(); inFlightReply.clear(); inFlightRefusal.clear(); open.clear();
+        inFlightJump.clear(); inFlightReply.clear(); inFlightRefusal.clear(); inFlightAnswer.clear(); open.clear();
         // system-map 0.3: every node, not just the target — the operator owns the run now.
         // A node never visited has visits 0 = no floor, so iterating visits covers them all.
         if (e.reset_budgets) for (const [node, v] of Object.entries(state.visits)) state.floors[node] = v;
@@ -319,6 +358,8 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
       if (jump) state.jumpNote = jump;
       if (reply) state.replyNote = reply;
       if (refusal) state.refusalNote = refusal;
+      const answer = inFlightAnswer.get(node);
+      if (answer) state.answerNote = answer;
     }
   }
   return state;

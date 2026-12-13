@@ -30,6 +30,7 @@ import { readLog } from "../log/write";
 import { replayState } from "./replay";
 import { runnerHolder } from "./control";
 import { AttentionCenter, formatWait, RUNLESS_NODES, type AttentionRecord } from "./attention";
+import { isPageScoped } from "../core/page-scope";
 
 /** re-exported from engine/attention.ts, which needs it to decide a record's deep link */
 export { RUNLESS_NODES };
@@ -131,6 +132,9 @@ export function inboxItems(opts: { runsDir: string; attentionDir: string; clock?
   const items: InboxItem[] = [];
   for (const r of center.pending()) {
     if (!stillNeedsHuman(opts.runsDir, r, readRunEvents)) continue;
+    // HOW-125 (D4): a page-scoped ask waits on its own page — not in Needs you, not in the nav
+    // count, and (since both are fed by this list) never the browser Notification or the chime
+    if (isPageScoped(r)) continue;
     items.push({
       id: r.id,
       run: r.run,

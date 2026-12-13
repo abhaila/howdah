@@ -13,7 +13,7 @@
  *   POST /api/runs                 {graph, inputs, workspace?, name?, overrides?} → launch detached; a bad name is 400 before the spawn (HOW-18)
  *   GET  /api/runs/:id/events?since=N   SSE of events with seq > N, each framed `id: <seq>`;
  *                                       a Last-Event-ID header (reconnect) beyond N wins (HOW-95)
- *   POST /api/runs/:id/reply       {text?, answers?} → resolveReply (system-map 0.2): 200 + record cleared, or 409 naming
+ *   POST /api/runs/:id/reply       {text?, answers?, answer?} → resolveReply (system-map 0.2): 200 + record cleared, or 409 naming
  *                                  the next step. `answers` is the HOW-25 question card's structured pick.
  *   POST /api/runs/:id/comments    {entity_id, text, proposal_id?} → pin a comment to the current proposal round
  *   POST /api/runs/:id/approval    {approved, proposal_id} → approve, or send the round's comments as feedback
@@ -1143,7 +1143,9 @@ export function createHowdahServer(opts: ServerOpts) {
         if (answers !== undefined && !Array.isArray(answers))
           return json({ error: "answers must be an array" }, 400);
         // system-map 0.2: one shared rule set with `howdah reply`; refusals name the next step
-        const result = resolveReply(join(opts.runsDir, id), { text, answers }, { graphs: (await registry()).graphs });
+        // HOW-125 (R6b): an asking step's answer {kind, typed, drawn}, checked in decideReply
+        const answer = (body as { answer?: unknown }).answer;
+        const result = resolveReply(join(opts.runsDir, id), { text, answers, ...(answer !== undefined ? { answer } : {}) }, { graphs: (await registry()).graphs });
         // a body that does not fit the questions is the caller's error; everything else a
         // reply can be refused for is a fact about the park, which is a 409 naming the next step
         if (!result.ok) return json({ error: result.message, code: result.code }, result.malformed ? 400 : 409);
