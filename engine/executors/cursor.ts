@@ -27,7 +27,7 @@
  * read and classified (harness-failure.ts) so a logged-out CLI is reported as a login
  * problem rather than blamed on the model.
  */
-import { environmentFiles } from "./agent-env";
+import { agentEnvironment, environmentFiles } from "./agent-env";
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Executor } from "../run";
@@ -38,6 +38,7 @@ import type { MaterialiseBodies } from "../../core/graph-spec";
 import { classifyHarnessExit } from "./harness-failure";
 import { harnessSpec } from "../../core/harnesses";
 import { effectiveCwd } from "./worktree";
+import { readWorktreeRecord } from "./worktree-record";
 import { killGroup } from "./shell";
 import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
 
@@ -54,6 +55,8 @@ export interface CursorExecutorOpts {
   readOnly?: boolean;
   /** HOW-38: config.json `stuck` thresholds */
   stuck?: StuckThresholds;
+  /** HOW-80: extra environment variable names the workspace at this path passes to its agents (agent-env.ts) */
+  agentEnvFor?: (repoPath: string) => string[];
 }
 
 /**
@@ -80,7 +83,11 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
     const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
     // HOW-55: cursor has no switch for the operator's own config, so what it reads regardless is
     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
+    // HOW-80: an allowlist, never the runner's whole environment; the names (not values) are recorded
+    const repoPath = readWorktreeRecord(dirname(log.path))?.repo ?? cwd;
+    const allowed = agentEnvironment("cursor", repoPath !== undefined ? (opts.agentEnvFor?.(repoPath) ?? []) : []);
     log.append({ type: "agent-environment", node: nodeId, visit, harness: "cursor", setting_sources: null, inherits_user: true,
+      env_names: allowed.names,
       files: environmentFiles("cursor", effectiveCwd(log.path, cwd), true) });
     const prompt = renderedPrompt ?? ""; // exactly what rendered_hash covers (system-map 0.1)
     const binary = opts.binary ?? harnessSpec("cursor").binary;
@@ -109,7 +116,7 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
     const runTurn = async (text: string, resume?: string) => {
       const proc = Bun.spawn([binary, ...cursorArgs({ prompt: text, model: agentConfig?.model ?? opts.model, resume, approvalFlags })], {
         cwd: workdir,
-        env: { ...process.env },
+        env: allowed.env,
         stdin: "ignore", // the prompt is argv (adapter/cursor.ts cursorArgs), not stdin
         stdout: "pipe",
         stderr: "pipe",

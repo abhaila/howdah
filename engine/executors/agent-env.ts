@@ -101,3 +101,48 @@ export function userHookReport(
     detail: total ? `inherits ${total} user hook${total === 1 ? "" : "s"}: ${listing}` : "inherits your user settings (no user hooks configured)",
   }));
 }
+
+/**
+ * HOW-80: what an agent's PROCESS environment may hold. Before this every agent got the runner's
+ * whole `process.env` — GitHub, cloud and API tokens included — so a prompt injection from repo
+ * content or a PR comment could read them and send them out. Now an agent gets:
+ *
+ *   base       what a shell and its tools need to work (and macOS needs to find the keychain
+ *              that holds claude's subscription login: HOME, USER, LOGNAME)
+ *   harness    `harnessSpec(h).agentEnv` — the harness's own auth/config names (core/harnesses.ts)
+ *   workspace  config.json `agentEnv` on the workspace the run works in (config/config.ts)
+ *   run        HOWDAH_AGENT_ENV_EXTRA, comma-separated, from the runner's environment (the
+ *              variable itself is not passed)
+ *
+ * Each entry is an exact name or a trailing-`*` prefix. GH_TOKEN/GITHUB_TOKEN are in no default
+ * list: `gh` works from its own keyring config under HOME. HOWDAH_* names the runner merely
+ * inherits are NOT passed — an executor adds the ones it sets on purpose after this filter.
+ * `names` (sorted, never values) is what `agent-environment.env_names` records.
+ */
+export const BASE_AGENT_ENV: readonly string[] = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_*"];
+export const AGENT_ENV_EXTRA_VAR = "HOWDAH_AGENT_ENV_EXTRA";
+
+/** an exact name, or a pattern ending in `*` matching every name that starts with what precedes it */
+export function matchesEnvName(name: string, pattern: string): boolean {
+  return pattern.endsWith("*") ? pattern.length > 1 && name.startsWith(pattern.slice(0, -1)) : name === pattern;
+}
+
+export function agentEnvironment(
+  harness: string,
+  extra: readonly string[] = [],
+  source: Record<string, string | undefined> = process.env,
+): { env: Record<string, string>; names: string[] } {
+  const runExtra = (source[AGENT_ENV_EXTRA_VAR] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const patterns = [
+    ...BASE_AGENT_ENV,
+    ...harnessSpec(isHarness(harness) ? harness : "claude").agentEnv,
+    ...extra.map((s) => s.trim()).filter(Boolean),
+    ...runExtra,
+  ];
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value === undefined || name === AGENT_ENV_EXTRA_VAR) continue;
+    if (patterns.some((p) => matchesEnvName(name, p))) env[name] = value;
+  }
+  return { env, names: Object.keys(env).sort() };
+}

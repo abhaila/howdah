@@ -121,6 +121,13 @@ export interface HarnessSpec {
    * `~` is the operator's home.
    */
   userConfig: readonly string[];
+  /**
+   * HOW-80: the environment variables this harness needs to find its own login and config,
+   * passed to a spawned agent on top of the base allowlist (engine/executors/agent-env.ts). An
+   * entry is an exact name or a trailing-`*` prefix. Everything else in the runner's environment
+   * (GitHub, cloud and API tokens) stays out of the agent's reach.
+   */
+  agentEnv: readonly string[];
   status: HarnessStatus;
 }
 
@@ -149,6 +156,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
     settingSources: { flag: "--setting-sources", isolated: "project,local", withUser: "user,project,local" },
     // controlled by the flag above; listed so an opt-in run hashes what it inherited
     userConfig: ["~/.claude/settings.json", "~/.claude/CLAUDE.md"],
+    agentEnv: ["ANTHROPIC_*", "CLAUDE_*"], // CLAUDE_CONFIG_DIR, CLAUDE_CODE_*; the login itself is in the keychain under HOME
     status: "core",
   },
   codex: {
@@ -169,6 +177,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
     steer: null, // app-server has turn/steer-shaped methods, unprobed — not until a fixture pins one
     settingSources: null, // codex reads its own config and global instructions whatever we pass
     userConfig: ["~/.codex/config.toml", "~/.codex/AGENTS.md"],
+    agentEnv: ["CODEX_HOME", "OPENAI_*"],
     status: "core",
   },
   cursor: {
@@ -191,6 +200,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
     steer: null,
     settingSources: null,
     userConfig: ["~/.cursor/cli-config.json", "~/.cursor/mcp.json"],
+    agentEnv: ["CURSOR_*"],
     status: "optional",
   },
   opencode: {
@@ -210,6 +220,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
     steer: "stdin", // the claude executor and the claude binary: the same channel
     settingSources: { flag: "--setting-sources", isolated: "project,local", withUser: "user,project,local" },
     userConfig: ["~/.claude/settings.json", "~/.claude/CLAUDE.md"],
+    agentEnv: ["ANTHROPIC_*", "CLAUDE_*"], // the claude binary, so claude's login
     status: "internal",
   },
 };

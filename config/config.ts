@@ -37,6 +37,16 @@ export interface RepoWorkspace {
   /** HOW-55: agents in this workspace load the operator's USER-level settings too (default: project only) */
   inheritUserSettings?: true;
   /**
+   * HOW-80: extra environment variable names (exact, or a trailing-`*` prefix like `"AWS_*"`)
+   * passed to this workspace's agents beyond the default allowlist (engine/executors/agent-env.ts).
+   */
+  agentEnv?: string[];
+  /**
+   * HOW-80: codex runs in `workspace-write` by default; this opts the workspace back in to
+   * `danger-full-access` (a node can opt in alone with `permissionMode: "bypassPermissions"`).
+   */
+  codexSandbox?: "danger-full-access";
+  /**
    * HOW-57 (G10): exits 0 once this repo's merged work is PUBLISHED as a package another repo
    * consumes (e.g. `npm view @acme/api-client@$(jq -r .version openapi/package.json)`). A
    * slice that depends on one of this repo's slices `until: "package"` waits for it. Run in the
@@ -49,6 +59,10 @@ export interface PlainWorkspace {
   path: string;
   /** HOW-55: as on a repo workspace */
   inheritUserSettings?: true;
+  /** HOW-80: as on a repo workspace */
+  agentEnv?: string[];
+  /** HOW-80: as on a repo workspace */
+  codexSandbox?: "danger-full-access";
 }
 
 export interface HowdahConfig {
@@ -188,6 +202,22 @@ export function defaultBranchFor(config: HowdahConfig, repoPath: string): string
  */
 export function inheritsUserSettings(config: HowdahConfig, path: string): boolean {
   return [...Object.values(config.repos), ...Object.values(config.folders)].some((w) => w.path === path && w.inheritUserSettings === true);
+}
+
+/**
+ * HOW-80: the extra environment variable names the workspace at this path passes to its agents,
+ * matched by path like inheritsUserSettings. Default none: the allowlist alone.
+ */
+export function agentEnvFor(config: HowdahConfig, path: string): string[] {
+  const w = [...Object.values(config.repos), ...Object.values(config.folders)].find((w) => w.path === path && Array.isArray(w.agentEnv));
+  return (w?.agentEnv ?? []).filter((n): n is string => typeof n === "string" && n.trim() !== "");
+}
+
+/** HOW-80: the workspace's codex sandbox opt-in at this path, else undefined (codex then runs in workspace-write) */
+export function codexSandboxFor(config: HowdahConfig, path: string): "danger-full-access" | undefined {
+  return [...Object.values(config.repos), ...Object.values(config.folders)].some((w) => w.path === path && w.codexSandbox === "danger-full-access")
+    ? "danger-full-access"
+    : undefined;
 }
 
 /** HOW-55: opt a workspace in to (or out of) the operator's user-level settings */

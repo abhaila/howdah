@@ -42,7 +42,7 @@
  * `turn error` carrying codex's own message, gets no repair turn, and when codex says the
  * context window filled (`contextWindowExceeded`) it fails `context-exhausted` instead.
  */
-import { environmentFiles } from "./agent-env";
+import { agentEnvironment, environmentFiles } from "./agent-env";
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Executor } from "../run";
@@ -61,6 +61,7 @@ import { AttentionCenter, osNotifier, type Notifier } from "../attention";
 import { readLog } from "../../log/write";
 import { isAllowReply } from "./reply";
 import { effectiveCwd } from "./worktree";
+import { readWorktreeRecord } from "./worktree-record";
 import { killGroup } from "./shell";
 import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
 
@@ -71,7 +72,16 @@ export interface CodexExecutorOpts {
   binary?: string;
   model?: string;
   effort?: string;
-  sandbox?: string; // default danger-full-access: Howdah-owned Codex runs get full access
+  /**
+   * a FIXED sandbox for every thread this executor opens (the read-only variant passes
+   * "read-only"). Unset: codexSandbox() decides per attempt — `workspace-write` by default
+   * (HOW-80), `danger-full-access` only on an explicit opt-in.
+   */
+  sandbox?: string;
+  /** HOW-80: the per-workspace opt-in — config.json `codexSandbox: "danger-full-access"` on the workspace at this path */
+  sandboxFor?: (repoPath: string) => string | undefined;
+  /** HOW-80: extra environment variable names the workspace at this path passes to its agents (agent-env.ts) */
+  agentEnvFor?: (repoPath: string) => string[];
   askPollMs?: number;
   /** how long a park may wait for an answer before the attempt fails with that reason; default forever */
   askTimeoutMs?: number;
@@ -85,11 +95,14 @@ export interface CodexExecutorOpts {
  * The thread's sandbox. Codex has no permission MODES, so the one mode that must hold is
  * mapped here: "plan" (a `readOnly` node, system-map 1a D6/5A — resolveAgentConfig forces it
  * over every override, and over the Claude→Codex fallback) opens a read-only sandbox, never
- * the full-access default. Every other mode gets the configured sandbox.
+ * a writable one. HOW-80: everything else defaults to `workspace-write`; full access is an
+ * explicit opt-in — a node's `permissionMode: "bypassPermissions"` (codex has no forced mode,
+ * so a node's setting reaches here) or the workspace's configured `codexSandbox`.
  */
 export function codexSandbox(permissionMode: string | undefined, configured?: string): string {
   if (permissionMode === "plan") return "read-only";
-  return configured ?? "danger-full-access";
+  if (permissionMode === "bypassPermissions") return "danger-full-access";
+  return configured ?? "workspace-write";
 }
 
 /**
@@ -132,7 +145,13 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
     // HOW-55: codex has no switch for the operator's own config, so what it reads regardless is
     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
+    // HOW-80: an allowlist, never the runner's whole environment; the names (not values) and the
+    // sandbox the thread opens are recorded with the rest of the agent's environment
+    const repoPath = readWorktreeRecord(dirname(log.path))?.repo ?? cwd;
+    const allowed = agentEnvironment("codex", repoPath !== undefined ? (opts.agentEnvFor?.(repoPath) ?? []) : []);
+    const sandbox = codexSandbox(agentConfig?.permissionMode, opts.sandbox ?? (repoPath !== undefined ? opts.sandboxFor?.(repoPath) : undefined));
     log.append({ type: "agent-environment", node: nodeId, visit, harness: "codex", setting_sources: null, inherits_user: true,
+      permission_mode: sandbox, env_names: allowed.names,
       developer_instructions: CODEX_SKILL_INSTRUCTIONS,
       files: environmentFiles("codex", effectiveCwd(log.path, cwd), true) });
     const prompt = renderedPrompt ?? ""; // exactly what rendered_hash covers (system-map 0.1)
@@ -143,7 +162,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     // twice in one visit. The operator's own codex keeps them; the override is per spawn.
     const proc = Bun.spawn([opts.binary ?? "codex", "app-server", "-c", "features.apps=false"], {
       cwd: effectiveCwd(log.path, cwd) ?? dirname(log.path),
-      env: { ...process.env },
+      env: allowed.env,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe", // verbose traces incl. full system prompts — file only, never UI
@@ -435,7 +454,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       const thread = await request("thread/start", {
         cwd: effectiveCwd(log.path, cwd) ?? dirname(log.path),
         approvalPolicy: "on-request",
-        sandbox: codexSandbox(agentConfig?.permissionMode, opts.sandbox),
+        sandbox,
         developerInstructions: CODEX_SKILL_INSTRUCTIONS,
         ...((agentConfig?.model ?? opts.model) ? { model: agentConfig?.model ?? opts.model } : {}),
       });

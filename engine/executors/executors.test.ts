@@ -472,7 +472,7 @@ describe("claude executor — asking the operator a question (HOW-25)", () => {
 });
 
 describe("codex executor over the fake app-server wire", () => {
-  test("starts codex with a full-access sandbox by default", async () => {
+  test("starts codex with a workspace-write sandbox by default (HOW-80)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "howdah-codex-"));
     const capture = join(dir, "thread-start.json");
     chmodSync(FAKE_CODEX, 0o755);
@@ -489,7 +489,7 @@ describe("codex executor over the fake app-server wire", () => {
 
     expect(result).toEqual({ state: "finished", outcome: "success" });
     const params = JSON.parse(readFileSync(capture, "utf8"));
-    expect(params.sandbox).toBe("danger-full-access");
+    expect(params.sandbox).toBe("workspace-write");
     // a skill mandate from a hook must be satisfiable on a harness with no Skill tool
     expect(params.developerInstructions).toBe(CODEX_SKILL_INSTRUCTIONS);
     delete process.env.FAKE_CODEX_CAPTURE;
