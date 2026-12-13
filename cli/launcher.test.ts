@@ -228,7 +228,7 @@ describe("launch API", () => {
     expect(r.status).toBe(202);
   });
 
-  test("POST with a name records it; the id is still <graph>-<base36> (HOW-18)", async () => {
+  test("POST with a name records it; the id is still <graph>-<base36>-<suffix> (HOW-18, HOW-120)", async () => {
     const r = await fetch(url("/api/runs"), {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -236,7 +236,7 @@ describe("launch API", () => {
     });
     expect(r.status).toBe(202);
     const { id } = (await r.json()) as { id: string };
-    expect(id).toMatch(/^research-[0-9a-z]+$/);
+    expect(id).toMatch(/^research-[0-9a-z]+-[0-9a-z]{5}$/);
     let started: any;
     for (let i = 0; i < 50 && !started; i++) {
       await Bun.sleep(100);
