@@ -171,7 +171,7 @@ export async function raiseCorruptLog(attentionDir: string, notifiers: Notifier[
  * Returns null on success, else who holds it. Release with releaseRunner().
  */
 export function claimRunner(runDir: string): RunnerHolder | null {
-  const r = tryAcquireLock(runnerPidPath(runDir), RUNNER_LOCK_STALE_MS);
+  const r = tryAcquireLock(runnerPidPath(runDir), RUNNER_LOCK_STALE_MS, { durable: true });
   if (r.ok) return null;
   const state = inspectLock(runnerPidPath(runDir), RUNNER_LOCK_STALE_MS);
   return describeHolder(runDir, state.kind === "held" ? state.holder : undefined);

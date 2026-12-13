@@ -103,7 +103,7 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
     let index = 0;
     let turnNo = 1; // HOW-34: the outputs-repair spawn is turn 2
     const chunk = (kind: "text" | "thinking" | "tool_call" | "tool_result", content: string, tool?: { id?: string; name?: string; input_hash?: string; is_error?: boolean }) =>
-      log.append({
+      log.stream({
         type: "chunk", node: nodeId, visit, turn: turnNo, index: index++, kind, content, tool_id: tool?.id, tool_name: tool?.name,
         ...(tool?.input_hash !== undefined ? { input_hash: tool.input_hash } : {}),
         ...(tool?.is_error !== undefined ? { is_error: tool.is_error } : {}),

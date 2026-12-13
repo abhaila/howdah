@@ -250,7 +250,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
      */
     let selfExit: number | null = null;
     const chunk = (kind: "text" | "thinking" | "tool_call" | "tool_result", content: string, tool?: { id?: string; name?: string; input_hash?: string; is_error?: boolean }) =>
-      log.append({
+      log.stream({
         type: "chunk", node: nodeId, visit, turn: Math.max(turn, 1), index: index++, kind, content, tool_id: tool?.id, tool_name: tool?.name,
         ...(tool?.input_hash !== undefined ? { input_hash: tool.input_hash } : {}),
         ...(tool?.is_error !== undefined ? { is_error: tool.is_error } : {}),
