@@ -484,6 +484,23 @@ Break one of these and the design stops working, so check them before changing t
   declares one — Claude always runs in `auto`, Codex in a `workspace-write` sandbox (HOW-80), cursor with
   `--force`. `readOnly: true` is applied last and beats everything, the fallback included:
   `plan` for Claude, a read-only sandbox for Codex, no auto-approve flag for cursor.
+- **No agent merges a pull request; the harness enables auto-merge (HOW-82).** Every claude-binary
+  agent (claude, opencode) is spawned with `core/harnesses.ts` `MERGE_DENY` in
+  `--disallowedTools` — `gh pr merge` in any form, `gh api` on the REST merge endpoint, and the
+  `mergePullRequest` / `enablePullRequestAutoMerge` GraphQL mutations — whatever the node's own
+  `tools` say, read-only nodes included. It is applied where the argv is built
+  (`claudeToolFlags`, engine/executors/claude.ts), never folded into the resolved config, or
+  `toolsGate` would read every node as restricted and park every codex step `tools-unsupported`.
+  Codex and cursor have no tool flag, so they keep only the prompt and suffix v10. Auto-merge
+  itself is the `pr:auto-merge` step after every publish (`delivery.auto_merge`): the forge's own
+  auto-merge, only on an open PR whose base is the default branch, never a direct merge, and a
+  refusal leaves the PR for a human. It is enabled through the `enablePullRequestAutoMerge`
+  mutation, never `gh pr merge --auto`, which merges a PR that is mergeable now; a PR whose merge
+  state says it would merge at once is skipped and left for a human. It is a step after publish,
+  not part of `probe:pr`, because the five-minute poll would re-enable an auto-merge a human
+  switched off, and turn it on for a stacked PR the moment `git:restack` retargets it; for the
+  same reason a later visit leaves alone a PR this run already turned it on for (read from the
+  log's `side-effect-done` proofs — a refusal or a skip is not final).
 - **A parent launches children exactly-once; it never supervises them (HOW-23).** The
   `runs:launch` built-in fans a `plan-feature` decomposition out into one run per approved
   slice — ALL at once — and then the parent FINISHES. A child is an ordinary independent run
@@ -727,7 +744,9 @@ from decision events; agent nodes may declare `requires: { approvalOf }` (a pre-
 that also re-checks the live worktree fingerprint) and `readOnly: true` (plan mode that no
 override can raise). Command built-ins beside `probe:pr`: `map:extract`, `map:reextract`,
 `map:drift` (`engine/executors/map.ts`), `runs:launch` (`engine/executors/launch.ts`),
-`runs:await` and `git:restack` (HOW-57, `engine/executors/await.ts` / `restack.ts`) and
+`runs:await` and `git:restack` (HOW-57, `engine/executors/await.ts` / `restack.ts`),
+`pr:auto-merge` (HOW-82, `engine/executors/auto-merge.ts`: the forge's auto-merge on a
+default-branch PR, retried like `probe:pr` when the forge is unreachable) and
 `verify:run` (HOW-12, `engine/executors/verify.ts`), which runs the repo workspace's
 `verifyCommand` (config.json; `workspace add … --verify "<cmd>"` / `workspace verify <name>
 <cmd>`) in the worktree and publishes `verify.result` — `pass`, `fail` (the attempt still

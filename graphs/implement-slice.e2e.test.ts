@@ -73,7 +73,8 @@ function e2e(turns: Turn[], opts: { approval?: Executor } = {}) {
       promptsDir: PROMPTS,
       executors: {
         worktree: worktreeExecutor({ reposDir: join(home, "repos") }),
-        command: commandExecutor({ map: { workers: 0 }, prProbe: () => ({ state: "MERGED", url: "https://example.test/pr/7" }) }),
+        // HOW-82: delivery.auto_merge runs for real, its forge reads stubbed so gh is never called
+        command: commandExecutor({ map: { workers: 0 }, prProbe: () => ({ state: "MERGED", url: "https://example.test/pr/7" }), autoMerge: { repoView: () => ({ defaultBranch: "main" }), prView: () => null } }),
         agent: claudeExecutor({ attentionDir: join(home, "attention"), binary: FAKE, notifiers: [] }),
         approval: opts.approval ?? approvalExecutor,
         wait: async () => ({ status: "succeeded", writes: {} }),

@@ -431,8 +431,13 @@ describe("builtinReads — the other half of a built-in's contract", () => {
     expect(builtinReads({ id: "c", kind: "command", run: "git:restack", reads: [], writes: [] })).toEqual(["deps.base", "deps.base_merged", "pr.approved"]);
   });
 
+  // HOW-82: pr:auto-merge reads the publish's summary BY NAME to find this run's PRs
+  test("pr:auto-merge names its read too", () => {
+    expect(builtinReads({ id: "c", kind: "command", run: "pr:auto-merge", reads: [], writes: [] })).toEqual(["publication_summary"]);
+  });
+
   test("every other built-in works from its cwd, so its reads are the operator's own business", () => {
-    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed"].includes(x.run)))
+    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge"].includes(x.run)))
       expect(builtinReads({ id: "c", kind: "command", run: b.run, reads: [], writes: [] }), b.run).toBeUndefined();
     expect(builtinReads({ id: "c", kind: "command", run: "./ci.sh", reads: [], writes: [] })).toBeUndefined();
     expect(builtinReads({ id: "a", kind: "agent", prompt: "x.a", reads: [], writes: [] })).toBeUndefined();

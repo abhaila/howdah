@@ -29,6 +29,11 @@
  * declare `changesFiles: false` and `delivery.repair_check` (`repair:changed`) sends an
  * unchanged one to the wait instead of review + publish — as in implement-ticket
  * (graphs/delivery.ts explains the loop).
+ *
+ * HOW-82, a behaviour change: the shared delivery.publish prompt (v5) no longer enables
+ * auto-merge — no agent may run `gh pr merge` in any form — so publish → probe_pr became
+ * publish → delivery.auto_merge (`pr:auto-merge`) → probe_pr, as in implement-ticket. Without
+ * it this graph's PRs would silently never get auto-merge.
  */
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
 import type { PrState } from "./implement-ticket";
@@ -101,6 +106,8 @@ export const spec: GraphSpec = {
 
     // v2, shared with implement-ticket
     { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work"], writes: ["publication_summary"], changesFiles: false, class: deliv },
+    // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
+    { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
     { id: "delivery.probe_pr", kind: "command", run: "probe:pr", reads: ["publication_summary"], writes: ["pr.state", "pr.review_activity"], class: deliv },
     { id: "delivery.address_reviews", kind: "agent", prompt: "delivery.address_reviews", reads: ["goal", "work", "publication_summary", "review_verdict", "review_findings", "pr.review_activity"], writes: ["repair_summary"], changesFiles: false, class: deliv },
@@ -131,7 +138,8 @@ export const spec: GraphSpec = {
     { from: "implementation.plan_review", to: "implementation.implement_review" },
     { from: "implementation.implement_review", to: "implementation.local_review" },
 
-    { from: "delivery.publish", to: "delivery.probe_pr" },
+    { from: "delivery.publish", to: "delivery.auto_merge" },
+    { from: "delivery.auto_merge", to: "delivery.probe_pr" },
     { from: "delivery.probe_pr", to: "cleanup", when: { op: "equals", key: "pr.state", value: "MERGED" } },
     { from: "delivery.probe_pr", to: "cleanup", when: { op: "equals", key: "pr.state", value: "CLOSED" } },
     { from: "delivery.probe_pr", to: "delivery.resolve_conflicts", when: { op: "equals", key: "pr.state", value: "CONFLICTS" } },

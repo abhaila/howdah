@@ -12,12 +12,14 @@ import {
   BUILT_IN_DEFAULT_HARNESS,
   DEFAULT_FALLBACK_CHAIN,
   defaultHarness,
+  effectiveDeny,
   effortFor,
   fallbackChain,
   harnessNames,
   harnessSpec,
   harnessSpecForCommand,
   isHarness,
+  MERGE_DENY,
   resolveFallbackChain,
 } from "./harnesses";
 import { modelFitsHarness, resolveAgentConfigLayers } from "./graph";
@@ -218,5 +220,24 @@ describe("HOW-47: the steer channel is a per-harness fact", () => {
     expect(harnessSpec("opencode").steer).toBe("stdin");
     expect(harnessSpec("codex").steer).toBeNull();
     expect(harnessSpec("cursor").steer).toBeNull();
+  });
+});
+
+// HOW-82: the always-deny lives in the harness table, and only where a tool flag can carry it
+describe("effectiveDeny", () => {
+  test("claude and opencode carry the merge rules; codex and cursor have no flag to carry them", () => {
+    expect(effectiveDeny("claude")).toEqual([...MERGE_DENY]);
+    expect(effectiveDeny("opencode")).toEqual([...MERGE_DENY]);
+    expect(effectiveDeny("codex", { deny: ["x"] })).toEqual([]);
+    expect(effectiveDeny("cursor")).toEqual([]);
+  });
+  test("the node's deny follows, de-duplicated, and the allow list is not touched", () => {
+    expect(effectiveDeny("claude", { allow: ["Read"], deny: ["WebFetch", "Bash(gh pr merge:*)"] })).toEqual([...MERGE_DENY, "WebFetch"]);
+  });
+  test("every harness that declares alwaysDeny also has the flag to pass it", () => {
+    for (const name of harnessNames()) {
+      const spec = harnessSpec(name);
+      if (spec.alwaysDeny?.length) expect(spec.toolFlags).not.toBeNull();
+    }
   });
 });

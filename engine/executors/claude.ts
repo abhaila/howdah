@@ -52,6 +52,7 @@ import { JsonlChunkParser } from "../../adapter/parse";
 import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, claudeArgs } from "../../adapter/claude";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
 import type { MaterialiseBodies } from "../../core/graph-spec";
+import type { AgentConfig } from "../../core/graph";
 import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
 import { readLog } from "../../log/write";
@@ -61,7 +62,7 @@ import { diagnosticsSettings } from "../hooks/diagnostics";
 import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
 import { readWorktreeRecord } from "./worktree-record";
 import { agentEnvironment, environmentFiles, injectedRecord } from "./agent-env";
-import { harnessSpec, isHarness } from "../../core/harnesses";
+import { effectiveDeny, harnessSpec, isHarness } from "../../core/harnesses";
 import { isAllowReply } from "./reply";
 import { READ_ONLY_REFUSAL, STOP_GRACE_TOOL_CALLS, STOP_MESSAGE, steerTurnText, stopTurnText } from "../../core/steer";
 import {
@@ -114,6 +115,22 @@ export function turnShare(cumulative: number, before: number): number {
   return cumulative >= before ? Math.round((cumulative - before) * 1e9) / 1e9 : cumulative;
 }
 
+/**
+ * The tool flags a claude-binary agent is spawned with. HOW-41: the node's resolved set
+ * (readOnly already stripped any allowance). HOW-82: plus the harness's always-deny — no agent
+ * merges a PR (core/harnesses.ts MERGE_DENY) — whatever the node says, read-only nodes too.
+ * Applied HERE, never folded into the resolved config, so the engine's toolsGate does not read
+ * an unrestricted node as a restricted one. Exported so a test can walk every built-in node
+ * through the exact function the spawn uses.
+ */
+export function claudeToolFlags(agentConfig: AgentConfig | undefined): { allowedTools?: string[]; disallowedTools: string[] } {
+  const harness = agentConfig?.harness;
+  return {
+    ...(agentConfig?.tools?.allow ? { allowedTools: agentConfig.tools.allow } : {}),
+    disallowedTools: effectiveDeny(isHarness(harness) ? harness : "claude", agentConfig?.tools),
+  };
+}
+
 export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
   return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
     if (def.kind !== "agent") throw new Error("claudeExecutor on non-agent node");
@@ -157,9 +174,8 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
         // HOW-33: resolved for THIS harness (effortFor) — undefined when inert, never dropped
         // silently: the inert reason is on this attempt's prompt-rendered
         effort: agentConfig?.effort,
-        // HOW-41: resolved (readOnly already stripped any allowance), translated per core/harnesses.ts
-        allowedTools: agentConfig?.tools?.allow,
-        disallowedTools: agentConfig?.tools?.deny,
+        // HOW-41 + HOW-82: the node's tool set plus the harness's always-deny (claudeToolFlags)
+        ...claudeToolFlags(agentConfig),
         // HOW-39: resolved by the engine only when the node, the harness and the workspace all say yes
         ...(agentConfig?.diagnosticsCommand ? { settings: diagnosticsSettings(opts.diagnosticsTimeoutMs) } : {}),
         settingSources,

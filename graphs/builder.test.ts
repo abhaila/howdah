@@ -26,6 +26,8 @@ import { AWAIT_PRODUCES, AWAIT_PROBE_PRODUCES, AWAIT_READS, RESTACK_PRODUCES, RE
 import { REPAIR_CHECK_BUILTIN, REPAIR_CHECK_PRODUCES, REPAIR_CHECK_READS } from "../core/repair-stall";
 import { EVIDENCE_BUILTIN } from "../engine/executors/evidence";
 import { GRAPHS_CATALOG_BUILTIN } from "../engine/executors/catalog";
+import { AUTO_MERGE_BUILTIN } from "../engine/executors/auto-merge";
+import { AUTO_MERGE_PRODUCES, AUTO_MERGE_READS } from "../core/auto-merge";
 // the reducer is plain data over core/ — no React, no DOM — so the browser's verdict can be
 // driven from here and compared against this file's gate, which is the whole point below
 import { PRESETS, bySeverity, draftProblems, draftReducer, newStep, pickPrompts, type Draft, type DraftAction } from "../web/app/lib/spec-draft";
@@ -386,7 +388,7 @@ describe("what an executor can emit — the table checked against the executors 
    * returns undefined, which MEANS "anything the operator declares is legal".
    */
   test("every built-in the command executor dispatches is in the table", () => {
-    expect([...MAP_BUILTINS, LAUNCH_BUILTIN, VERIFY_BUILTIN, EVIDENCE_BUILTIN, AWAIT_BUILTIN, RESTACK_BUILTIN, GRAPHS_CATALOG_BUILTIN, REPAIR_CHECK_BUILTIN, "probe:pr"].sort()).toEqual(COMMAND_BUILTINS.map((b) => b.run).sort());
+    expect([...MAP_BUILTINS, LAUNCH_BUILTIN, VERIFY_BUILTIN, EVIDENCE_BUILTIN, AWAIT_BUILTIN, RESTACK_BUILTIN, GRAPHS_CATALOG_BUILTIN, REPAIR_CHECK_BUILTIN, AUTO_MERGE_BUILTIN, "probe:pr"].sort()).toEqual(COMMAND_BUILTINS.map((b) => b.run).sort());
   });
 
   // HOW-56 T4. core/catalog.ts carries the key the row produces, so what is pinned here is
@@ -427,6 +429,18 @@ describe("what an executor can emit — the table checked against the executors 
     expect(m, "no declaredWrites(REPAIR_CHECK_BUILTIN, def, { [KEY]: … }) call found").not.toBeNull();
     expect(m![1]).toBe("REPAIR_CHANGED_KEY");
     expect(executor("worktree.ts")).toContain("if (isRepairCheckBuiltin(def.run)) return repairCheckBuiltin(args);");
+  });
+
+  // HOW-82: pr:auto-merge publishes nothing and reads the publish's summary; pin the executor to it
+  test("pr:auto-merge publishes — and works from — exactly what the table claims", () => {
+    const row = COMMAND_BUILTINS.find((b) => b.run === AUTO_MERGE_BUILTIN)!;
+    expect(row.produces).toEqual([...AUTO_MERGE_PRODUCES]);
+    expect(row.produces).toEqual([]);
+    expect(row.reads).toEqual([...AUTO_MERGE_READS]);
+    const src = executor("auto-merge.ts");
+    expect(src).toContain("for (const key of AUTO_MERGE_READS)");
+    expect(src).toContain('return { status: "succeeded", writes: {} };');
+    expect(executor("worktree.ts")).toContain("if (isAutoMergeBuiltin(def.run)) return autoMergeBuiltin(args);");
   });
 
   test("git:restack publishes — and works from — exactly what the table claims", () => {

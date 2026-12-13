@@ -137,6 +137,8 @@ function world() {
     prProbe: forge.probe,
     await: { runsDir, prView: forge.view, packageCheckFor: (repo) => (repo === api.clone ? `test -f '${marker}'` : undefined) },
     restack: { prView: forge.view, retarget: forge.retarget },
+    // HOW-82: delivery.auto_merge runs for real, but its forge reads are stubbed so gh is never called
+    autoMerge: { repoView: () => ({ defaultBranch: "main" }), prView: () => null },
   });
   const worktree = worktreeExecutor({ reposDir: join(home, "repos") });
   const agent = scriptedAgent(forge, prompts);

@@ -17,7 +17,7 @@
  * harness Select), exactly like core/clock-time.ts. Anything this file imported would ship
  * to the browser with it, so `PermissionMode` comes in as a type only.
  */
-import type { Effort, PermissionMode } from "./graph";
+import type { AgentTools, Effort, PermissionMode } from "./graph";
 
 /**
  * Every harness, in preference order. This IS the order the viewer offers, doctor checks,
@@ -128,8 +128,37 @@ export interface HarnessSpec {
    * (GitHub, cloud and API tokens) stays out of the agent's reach.
    */
   agentEnv: readonly string[];
+  /**
+   * HOW-82: tool rules this harness ALWAYS denies, whatever the node's own `tools` says, in the
+   * harness's own rule syntax (so it only exists where `toolFlags` does). Applied where the argv
+   * is built (effectiveDeny), never folded into the resolved `tools` config — that would make
+   * every node look restricted and park `tools-unsupported` on a harness with no flag.
+   */
+  alwaysDeny?: readonly string[];
   status: HarnessStatus;
 }
+
+/**
+ * HOW-82: merging is never an agent's to do. Only prompt text used to stop it: suffix v10's
+ * never-merge sentence was added after a stacked PR's `gh pr merge --auto` merged into its
+ * unprotected base at once, twice (#14969/#14971, then #15104 into #15102), and a builder agent
+ * on a repo whose protection asks for no approval could land a change one model wrote and
+ * reviewed on green CI alone. Enabling auto-merge is now a deterministic step
+ * (`pr:auto-merge`, engine/executors/auto-merge.ts), so no agent needs any of these.
+ *
+ * Claude permission-rule syntax, probed against claude 2.1.346 with `--disallowedTools`: each
+ * of these refused the command (`gh pr merge` with any flag, `cd x && gh pr merge`, the REST
+ * merge endpoint with `-X PUT` before or after the path, both GraphQL mutations) while
+ * `gh pr view` and `gh api repos/o/r/pulls/3` still ran. What a pattern cannot see — a token
+ * handed to curl, a script file that runs gh — is not covered; codex and cursor have no tool
+ * flag at all and keep only the prompt and suffix v10.
+ */
+export const MERGE_DENY: readonly string[] = [
+  "Bash(gh pr merge:*)",
+  "Bash(gh api *pulls/*/merge*)",
+  "Bash(gh api graphql*mergePullRequest*)",
+  "Bash(gh api graphql*enablePullRequestAutoMerge*)",
+];
 
 /** claude 2.1.296's built-in tools (`claude --help` / the tool list its init event reports) */
 const CLAUDE_TOOLS = [
@@ -157,6 +186,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
     // controlled by the flag above; listed so an opt-in run hashes what it inherited
     userConfig: ["~/.claude/settings.json", "~/.claude/CLAUDE.md"],
     agentEnv: ["ANTHROPIC_*", "CLAUDE_*"], // CLAUDE_CONFIG_DIR, CLAUDE_CODE_*; the login itself is in the keychain under HOME
+    alwaysDeny: MERGE_DENY,
     status: "core",
   },
   codex: {
@@ -221,6 +251,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
     settingSources: { flag: "--setting-sources", isolated: "project,local", withUser: "user,project,local" },
     userConfig: ["~/.claude/settings.json", "~/.claude/CLAUDE.md"],
     agentEnv: ["ANTHROPIC_*", "CLAUDE_*"], // the claude binary, so claude's login
+    alwaysDeny: MERGE_DENY, // the claude binary: the same rules, the same syntax
     status: "internal",
   },
 };
@@ -275,6 +306,18 @@ export function effortFor(harness: HarnessName, effort: string | undefined): { e
 export function toolBaseName(tool: string): string {
   const i = tool.indexOf("(");
   return (i < 0 ? tool : tool.slice(0, i)).trim();
+}
+
+/**
+ * HOW-82: the deny list an agent of this harness is spawned with — the harness's `alwaysDeny`
+ * first, then the node's own `tools.deny`, de-duplicated. Empty for a harness with no tool flag
+ * (there is nothing to pass it to). A read-only node gets it too: plan mode refuses edits, not
+ * shell commands the classifier lets through.
+ */
+export function effectiveDeny(harness: string, tools?: AgentTools): string[] {
+  const spec = isHarness(harness) ? SPECS[harness] : undefined;
+  if (spec && spec.toolFlags === null) return [];
+  return [...new Set([...(spec?.alwaysDeny ?? []), ...(tools?.deny ?? [])])];
 }
 
 /** the built-in default, used when neither the environment nor config.json names one */

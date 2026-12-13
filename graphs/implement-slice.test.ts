@@ -126,8 +126,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //           delivery.publish and writes `change_map` (sticky), which the run report draws
     //   HOW-72  delivery.publish no longer `requiresAcceptance`: the criteria stop gating
     //           publish and the rows still failing are disclosed in the PR (suffix v11)
+    //   HOW-82  `delivery.auto_merge` (pr:auto-merge) runs between delivery.publish and
+    //           delivery.probe_pr: the harness, not the publish agent, enables auto-merge
     const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
-    expect(createHash("sha256").update(s).digest("hex")).toBe("9c68629049eb25fbe149f42129e64f535e047067431d8377afc86a0d8ea4c96f");
+    expect(createHash("sha256").update(s).digest("hex")).toBe("6a4cbf5fad0d8ee404be98857cf4319eb99d20730e05e1c91c514e0eaac8280b");
   });
 ;
 

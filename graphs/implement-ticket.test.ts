@@ -43,7 +43,9 @@ function engineFor(dir: string, script: Script, prompts: Map<string, string>, ex
       // publishes its own fact. HOW-75: every stubbed repair "changed" something, so the loops
       // below go round through review_repairs and publish as they always did
       command: async ({ nodeId }) =>
-        nodeId === "delivery.repair_check"
+        nodeId === "delivery.auto_merge" // HOW-82: publishes nothing
+          ? ok()
+          : nodeId === "delivery.repair_check"
           ? ok({ "repair.changed": true })
           : nodeId === "verify.run"
           ? ok({ "verify.result": script.verify?.() ?? VERIFY_PASS })

@@ -6,11 +6,11 @@
  * the prompt store holds — currently v2, the first accepted reviser proposal.
  *
  *   create_worktree → plan → criteria → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
- *            ▲                                          ▲                                 └─pass───▶ report → publish → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
- *            │                                          └────────────────────────────────────────────────────────────────┘(loop)    ├─ CLOSED ─▶ cleanup_closed ─▶ closed
- *                                                                                      ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ review_repairs ─┬─pass─▶ publish
- *                                                                                      │                                    └─no change─▶ wait 5m      └─reject─▶ revise ─▶ publish
- *                                                                                      └─ (fallback) wait 5m ─▶ probe_pr
+ *            ▲                                          ▲                                 └─pass───▶ report → publish → auto_merge → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
+ *            │                                          └────────────────────────────────────────────────────────────────┘(loop)                 ├─ CLOSED ─▶ cleanup_closed ─▶ closed
+ *                                                                                                   ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ review_repairs ─┬─pass─▶ publish
+ *                                                                                                   │                                    └─no change─▶ wait 5m      └─reject─▶ revise ─▶ publish
+ *                                                                                                   └─ (fallback) wait 5m ─▶ probe_pr
  *
  * Loop bounds (system-map 0.3): every agent-driven loop parks for the operator instead of
  * spinning to maxSteps — plan_review ≤ 3 (local review keeps rejecting), revise_repairs ≤ 3
@@ -184,6 +184,8 @@ export const spec: GraphSpec = {
     // `acceptance` makes this the step the engine hands the "Not proven by this run" list to
     // (suffix v11), and the PR description carries it
     { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
+    // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
+    { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
     { id: "delivery.probe_pr", kind: "command", run: "probe:pr", reads: ["publication_summary"], writes: ["pr.state", "pr.review_activity"], class: deliv },
     { id: "delivery.address_reviews", kind: "agent", prompt: "delivery.address_reviews", reads: ["goal", "work", "publication_summary", "review_verdict", "review_findings", "pr.review_activity"], writes: ["repair_summary"], changesFiles: false, class: deliv },
@@ -218,7 +220,8 @@ export const spec: GraphSpec = {
     { from: "implementation.plan_review", to: "implementation.implement_review" },
     { from: "implementation.implement_review", to: "verify.run" },
 
-    { from: "delivery.publish", to: "delivery.probe_pr" },
+    { from: "delivery.publish", to: "delivery.auto_merge" },
+    { from: "delivery.auto_merge", to: "delivery.probe_pr" },
     { from: "delivery.probe_pr", to: "complete_ticket", when: { op: "equals", key: "pr.state", value: "MERGED" } },
     { from: "delivery.probe_pr", to: "cleanup_closed", when: { op: "equals", key: "pr.state", value: "CLOSED" } },
     { from: "delivery.probe_pr", to: "delivery.resolve_conflicts", when: { op: "equals", key: "pr.state", value: "CONFLICTS" } },
