@@ -175,10 +175,6 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
 
   // the opening tab, once the phase is known
   useEffect(() => { if (view && tab === null) setTabState(openingTab(id, view.phase.kind)); }, [view, tab, id]);
-  const setTab = useCallback((t: FeatureTab) => {
-    setTabState(t);
-    try { sessionStorage.setItem(tabKey(id), t); } catch { /* unremembered is fine */ }
-  }, [id]);
 
   // ---- layout: the panel beside the canvas, or a drawer (FCD-11)
   const page = useRef<HTMLDivElement | null>(null);
@@ -207,6 +203,16 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   }, [id]);
   useEffect(() => { if (tab === "plan" && planLoad.kind === "loading" && planKey === 0) void loadPlan(); }, [tab, planLoad.kind, planKey, loadPlan]);
 
+  // HOW-119: Build unmounts the Plan canvas, and Plan comes back as a NEW canvas. Handed
+  // `planLoad.scene` — the drawing this page OPENED on — it showed that, and the autosave that
+  // lived through the trip read the stale drawing's onChange as an edit and saved it over the
+  // operator's work. So leaving Plan keeps where it left off, pending edit included
+  // (`change` runs synchronously in onSceneChange), and Plan reopens on that. It is tagged with
+  // the load it belongs to, so anything that loads a new drawing (Reload, Restore, the previous
+  // drawing, close/reopen) supersedes it without having to remember to. It is NOT written back
+  // into `planLoad`: that would recreate the autosave on a stale base and a false R9 refusal.
+  const [planReturn, setPlanReturn] = useState<{ load: SceneLoad; scene: CanvasScene } | null>(null);
+
   const [save, setSave] = useState<SaveState | null>(null);
   const autosave = useRef<Autosave | null>(null);
   const [base, setBase] = useState<string | null>(null);
@@ -224,6 +230,15 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     return () => { window.removeEventListener("pagehide", onHide); void a.flush(); a.dispose(); };
   }, [planLoad, closed, id, base]);
   const flush = useCallback(async () => (autosave.current ? autosave.current.flush() : planLoad.kind === "ready" ? planLoad.hash : null), [planLoad]);
+
+  const setTab = useCallback((t: FeatureTab) => {
+    if (tab === "plan" && t !== "plan" && planLoad.kind === "ready") {
+      const d = autosave.current?.latest();
+      if (d) setPlanReturn({ load: planLoad, scene: d as unknown as CanvasScene });
+    }
+    setTabState(t);
+    try { sessionStorage.setItem(tabKey(id), t); } catch { /* unremembered is fine */ }
+  }, [id, tab, planLoad]);
 
   // OV-12: a copy kept on the last pagehide, offered when it differs from the latest scene
   const [kept, setKept] = useState<KeptCopy | null>(null);
@@ -366,11 +381,16 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       {conflict && <ConflictNotice drawing={autosave.current?.latest() ?? null} featureName={view.state.name} onReload={() => { setBase(null); void loadPlan(); }} />}
       {kept && !conflict && (
         <KeptNotice
-          onRestore={() => {
+          onRestore={async () => {
             const k = kept;
             setKept(null);
             forgetKeptCopy(id);
-            setPlanLoad({ kind: "ready", hash: planLoad.kind === "ready" ? planLoad.hash : null, scene: { elements: k.elements, files: k.files as CanvasScene["files"] } });
+            // HOW-119: the kept copy saves on top of what the server has NOW — an edit made since
+            // the page opened has moved it past `planLoad.hash`, and that stale base was a false
+            // "changed in another tab" on the next save
+            const hash = (await flush()) ?? (planLoad.kind === "ready" ? planLoad.hash : null);
+            setBase(null);
+            setPlanLoad({ kind: "ready", hash, scene: { elements: k.elements, files: k.files as CanvasScene["files"] } });
             setPlanKey((n) => n + 1);
           }}
           onDiscard={() => { setKept(null); forgetKeptCopy(id); }}
@@ -388,10 +408,10 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     canvas = planLoad.kind === "loading" ? <CanvasSkeleton />
       : planLoad.kind === "unreadable" ? <Unreadable load={planLoad} onOpenPrevious={() => { setBase(planLoad.unreadable); void loadPlan(planLoad.previous); }} />
       : planLoad.kind === "error" ? <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="Could not load the drawing" actions={<Button variant="outline" onClick={() => void loadPlan()}>Retry</Button>}><span role="alert">{planLoad.message}</span></EmptyState></div>
-      : <Canvas key={`plan-${planKey}`} initialScene={planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} />;
+      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} />;
   } else {
     canvas = approved === null
-      ? <div className="flex flex-1 items-center justify-center p-6" data-slot="build-empty"><EmptyState title="Nothing approved yet">The Build tab shows the approved picture with each box's runs. Approve a revision on Plan first.</EmptyState></div>
+      ? <div className="flex flex-1 items-center justify-center p-6" data-slot="build-empty"><EmptyState title="Nothing approved yet">Bind boxes and links on Plan, then Approve, and each box's runs show here.</EmptyState></div>
       : buildLoad.kind === "loading" ? <CanvasSkeleton />
       : buildLoad.kind === "ready" ? <Canvas key={`build-${approved}`} initialScene={buildLoad.scene} readOnly overlay={overlay} />
       : <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="The approved drawing cannot be read"><span role="alert">{buildLoad.kind === "unreadable" ? buildLoad.reason : buildLoad.message}</span></EmptyState></div>;

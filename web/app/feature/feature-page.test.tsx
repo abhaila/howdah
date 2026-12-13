@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { allShortcuts, resetShortcutsForTest } from "@/lib/shortcuts";
 import { approve, bindBox, bindLink, createFeature, handleFeatureRoute, saveScene, type FeatureCtx, type RunInfo } from "../../feature";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "./excalidraw-host";
+import { keptKey, type KeptCopy } from "./autosave";
 import { ConflictNotice, FeaturePage, openingTab, tabKey } from "../screens/feature";
 import { FeaturesList } from "../screens/features";
 import type { FeatureRunStatus } from "../../../core/feature";
@@ -323,5 +324,39 @@ describe("Plan → Build → Plan keeps the drawing (HOW-119)", () => {
     expect(el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-elements")).toBe("e-1,e-2");
     const after = await (await globalThis.fetch(`/api/features/${id}/scene`)).json() as { elements: unknown[] };
     expect(after.elements.length).toBe(2);
+  }, 15000);
+
+  test("Restore a kept copy: a round trip before it does not cover it, and one after it keeps its edits", async () => {
+    const id = feature("Restored trip");
+    await drawn(id, [rect("e-1")]);
+    const keptCopy: KeptCopy = { base: null, elements: [rect("k-1"), rect("k-2", 300)], files: {}, at: "2026-12-13T00:00:00Z" };
+    localStorage.setItem(keptKey(id), JSON.stringify(keptCopy));
+    const puts = recordPuts();
+    const { Canvas, seen } = echoingCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    const shown = () => el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-elements");
+    expect(el.querySelector('[data-slot="kept-copy"]')).not.toBeNull();
+    // an edit, and a round trip, before Restore: Plan comes back on the edit
+    await act(async () => { seen.at(-1)!.onSceneChange!({ elements: [{ ...rect("e-1"), version: 2, versionNonce: 2 }, rect("e-9", 600)], files: {} } as unknown as CanvasScene); });
+    await switchTab(el, "Build");
+    await switchTab(el, "Plan");
+    expect(shown()).toBe("e-1,e-9");
+    // Restore loads a new drawing: the snapshot from before it must not cover the kept copy
+    const restore = [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Restore it")!;
+    await act(async () => { restore.click(); });
+    for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
+    expect(shown()).toBe("k-1,k-2");
+    // an edit to the restored copy survives the next round trip, pending at the switch
+    await act(async () => { seen.at(-1)!.onSceneChange!({ elements: [rect("k-1"), rect("k-2", 300), rect("k-3", 600)], files: {} } as unknown as CanvasScene); });
+    await switchTab(el, "Build");
+    await switchTab(el, "Plan");
+    expect(shown()).toBe("k-1,k-2,k-3");
+    await idle();
+    expect(puts.at(-1)!.elements.map((e) => e.id)).toEqual(["k-1", "k-2", "k-3"]);
+    // nothing older than the restored copy was ever saved over it after Restore
+    const sinceRestore = puts.slice(puts.findIndex((p) => p.elements.some((e) => e.id.startsWith("k-"))));
+    expect(sinceRestore.map((p) => p.elements.length).filter((n) => n < 3)).toEqual([]);
+    const after = await (await globalThis.fetch(`/api/features/${id}/scene`)).json() as { elements: Array<{ id: string }> };
+    expect(after.elements.map((e) => e.id)).toEqual(["k-1", "k-2", "k-3"]);
   }, 15000);
 });
