@@ -274,6 +274,28 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
     expect((await center2.reRaise(30 * 60_000)).map((r) => r.id)).toEqual(["r:n:1"]);
   });
 
+  test("HOW-94: a reminder still rings through the OS while a viewer tab stays open", async () => {
+    // The operator dismissed the browser's one notification and walked away; the tab stays
+    // open, so the viewer keeps beating. The 30-minute reminder must still reach them.
+    const home = dir();
+    const spawned: string[][] = [];
+    let now = t0;
+    const os = makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null, env: {} });
+    const center = new AttentionCenter(join(home, "attention"), [os], { clock: () => now, viewerBase: "http://localhost:4711" });
+
+    writePresence(home, { notify: true }, () => now);
+    await center.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
+    expect(spawned).toHaveLength(0); // the first ring is the browser's: fine
+
+    now = at(31 * 60_000);
+    writePresence(home, { notify: true }, () => now); // the tab is still open and beating
+    const due = await center.reRaise(30 * 60_000);
+    expect(due.map((r) => r.id)).toEqual(["r:n:1"]);
+    await center.notify(due);
+    expect(spawned).toHaveLength(1); // the reminder went through the OS
+    expect(center.pending()[0]!.notified_via).toBeUndefined();
+  });
+
   test("deep links follow the viewer's real port, not :4711", async () => {
     const home = dir();
     expect(resolveViewerBase(home, {})).toBe("http://localhost:4711");
