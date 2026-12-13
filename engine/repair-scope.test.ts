@@ -142,3 +142,93 @@ describe("the engine briefs a reviewsWorkOf step with the repair's real start co
     expect(r.text).toBe(sent.get("review@2")!);
   });
 });
+
+describe("HOW-87: a rebase repair is briefed with only the repair's own changes", () => {
+  test("after the repair rebases onto an upstream commit, the briefing's command shows the repair and not upstream's commit; reconstruction is VERIFIED", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-rs87-"));
+    const prompts = mkdtempSync(join(tmpdir(), "howdah-rs87-p-"));
+    for (const id of ["doc.draft", "doc.review"]) writeFileSync(join(prompts, `${id}.md`), `---\nid: ${id}\nversion: 1\n---\nDo {{ context.goal }}.\n`);
+    // a bare origin, the run's clone (cwd), and a teammate's clone that lands a commit on main mid-repair
+    const origin = mkdtempSync(join(tmpdir(), "howdah-rs87-origin-"));
+    git(origin, "init", "-q", "--bare", "-b", "main");
+    const cwd = mkdtempSync(join(tmpdir(), "howdah-rs87-repo-"));
+    git(cwd, "init", "-q", "-b", "main");
+    writeFileSync(join(cwd, "a.txt"), "a\n");
+    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "init");
+    git(cwd, "remote", "add", "origin", origin);
+    git(cwd, "push", "-q", "-u", "origin", "main");
+    git(cwd, "fetch", "-q", "origin");
+    const graph = defineGraph<C>({
+      name: "scoped-rebase", entry: "implement", inputs: ["goal"],
+      nodes: {
+        implement: { kind: "agent", prompt: "doc.draft", reads: ["goal"], writes: { summary: { scope: "sticky" } } },
+        review: { kind: "agent", prompt: "doc.review", reads: ["goal", "summary"], writes: { review_verdict: { scope: "cleared" }, review_findings: { scope: "cleared" } }, readOnly: true, reviewsWorkOf: ["repair"] },
+        repair: { kind: "agent", prompt: "doc.draft", reads: ["goal", "review_findings"], writes: { summary: { scope: "sticky" } }, maxVisits: 3 },
+        done: { kind: "terminal", outcome: "success" },
+      },
+      edges: [
+        { from: "implement", to: "review" },
+        { from: "review", to: "repair", condition: { reads: ["review_verdict"], test: (v) => v.review_verdict === "reject", label: "reject" }, weight: 2 },
+        { from: "review", to: "done", condition: { reads: ["review_verdict"], test: (v) => v.review_verdict === "pass", label: "pass" }, weight: 1 },
+        { from: "repair", to: "review" },
+      ],
+    });
+    let reviews = 0;
+    const sent = new Map<string, string>();
+    const engine: Engine = new Engine(graph, {
+      dir, promptsDir: prompts, cwd, folderKind: "repo",
+      beforeNode: async (nodeId, def) => {
+        const r = await new Reconciler(cwd).reconcile(def);
+        engine.log.append({ type: "reconciled", node: nodeId, git: r.git, intended: undefined, disagreements: r.disagreements });
+      },
+      executors: {
+        agent: async ({ nodeId, visit, renderedPrompt }) => {
+          sent.set(`${nodeId}@${visit}`, renderedPrompt ?? "");
+          if (nodeId === "implement") {
+            writeFileSync(join(cwd, "feature.ts"), "export const f = 1;\n");
+            git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "feature");
+            return ok({ summary: "built" });
+          }
+          if (nodeId === "review") return ok(reviews++ === 0 ? { review_verdict: "reject", review_findings: ["also g"] } : { review_verdict: "pass", review_findings: [] });
+          // the repair (resolve_conflicts' preferred shape): upstream moved, so rebase onto it, then fix
+          const mate = mkdtempSync(join(tmpdir(), "howdah-rs87-mate-"));
+          spawnSync("git", ["clone", "-q", origin, mate]);
+          writeFileSync(join(mate, "upstream.txt"), "someone else's work\n");
+          git(mate, "add", "-A"); git(mate, "commit", "-q", "-m", "upstream change");
+          git(mate, "push", "-q", "origin", "main");
+          git(cwd, "fetch", "-q", "origin");
+          git(cwd, "rebase", "-q", "origin/main");
+          writeFileSync(join(cwd, "feature.ts"), "export const f = 1, g = 2;\n");
+          git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "repair: add g");
+          return ok({ summary: "repaired" });
+        },
+      },
+    });
+    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
+    const renders = engine.log.read().filter((e): e is Extract<LoggedEvent, { type: "prompt-rendered" }> => e.type === "prompt-rendered" && e.node === "review");
+    expect(renders).toHaveLength(2);
+    const scope = renders[1]!.repair_scope!;
+    expect(scope).toBeDefined();
+    // the bug's premise: the start commit is no longer an ancestor, so a plain diff from it drags in upstream's commit
+    expect(spawnSync("git", ["merge-base", "--is-ancestor", scope.sha, "HEAD"], { cwd }).status).toBe(1);
+    expect(git(cwd, "diff", "--stat", scope.sha)).toContain("upstream.txt");
+    // the briefing: the command it tells the reviewer to judge must show the repair, and only the repair
+    const briefing = sent.get("review@2")!;
+    const section = briefing.slice(briefing.indexOf("## Repair scope"));
+    expect(section.startsWith("## Repair scope")).toBe(true);
+    const judge = /judge only[^`]*`(git [^`]+)`/i.exec(section);
+    expect(judge).not.toBeNull();
+    const args = judge![1]!.split(/\s+/).slice(1);
+    const shown = spawnSync("git", ["-c", "core.pager=cat", ...args], { cwd, encoding: "utf8" });
+    expect(shown.status).toBe(0);
+    // the repair is visible — as its change (a diff) or its commit (a range-diff lists a new commit by subject)
+    expect(shown.stdout.includes("g = 2") || shown.stdout.includes("repair: add g")).toBe(true);
+    expect(shown.stdout).not.toContain("upstream.txt");
+    expect(shown.stdout).not.toContain("upstream change");
+    expect(shown.stdout).not.toContain("someone else's work");
+    // reconstruction rebuilds the same briefing from the log
+    const r = reconstructRender(dir, renders[1]!.rendered_hash)!;
+    expect(r.verified).toBe(true);
+    expect(r.text).toBe(briefing);
+  });
+});
