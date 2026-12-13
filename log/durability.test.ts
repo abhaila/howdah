@@ -56,6 +56,11 @@ describe("HOW-92: sync cost follows what the event is", () => {
   test.skipIf(process.platform !== "darwin")(
     "a control event pays the full sync (F_FULLFSYNC) that a chunk does not",
     () => {
+      // the suite's preload downgrades the full sync (HOWDAH_LOG_FULLSYNC=off); this test is
+      // about the real one
+      const saved = process.env.HOWDAH_LOG_FULLSYNC;
+      delete process.env.HOWDAH_LOG_FULLSYNC;
+      restore = () => { if (saved !== undefined) process.env.HOWDAH_LOG_FULLSYNC = saved; };
       const log = new EventLog(join(dir(), "run.jsonl"));
       log.append({ type: "run-started", graph: "g", inputs: {}, pinned_prompts: {} });
       const control: number[] = [];
@@ -185,7 +190,7 @@ describe("HOW-92: sync levels", () => {
 
 describe("HOW-92: streamed chunks", () => {
   const indexes = (events: readonly { type: string }[]) =>
-    events.filter((e) => e.type === "chunk").map((e) => (e as { index: number }).index);
+    events.filter((e) => e.type === "chunk").map((e) => (e as unknown as { index: number }).index);
 
   test("streamed chunks land in ONE write ahead of the next append, synced by it", () => {
     const { log, calls } = seeded({ flushMs: 60_000 });
@@ -233,6 +238,20 @@ describe("HOW-92: streamed chunks", () => {
     const text = readFileSync(log.path, "utf8");
     expect(text.split("\n").filter(Boolean)).toHaveLength(3);
     expect(calls).toEqual([]);
+  });
+
+  test("a timed flush into a directory that was deleted drops the queue and does not throw", async () => {
+    const d = dir();
+    const log = new EventLog(join(d, "run.jsonl"), undefined, { flushMs: 10 });
+    log.stream(chunk(0));
+    fs.rmSync(d, { recursive: true, force: true });
+    const write = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await Bun.sleep(60);
+      expect(write.mock.calls.some((c) => String(c[0]).includes("dropped 1 streamed events"))).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   test("256 queued events are written without waiting for the timer", () => {
@@ -293,4 +312,25 @@ describe("HOW-92: streamed chunks", () => {
       }
     });
   }, 30_000);
+});
+
+describe("HOW-92: a paused runner keeps its streamed tail", () => {
+  test("SIGTERM writes the queued stream, then the process still dies of SIGTERM", async () => {
+    const p = join(dir(), "run.jsonl");
+    const file = join(dir(), "streamer.ts");
+    writeFileSync(file, `
+      import { EventLog } from ${JSON.stringify(join(import.meta.dir, "write.ts"))};
+      const log = new EventLog(process.argv[2], undefined, { flushMs: 60000 });
+      for (let i = 0; i < 20; i++) log.stream({ type: "chunk", node: "n", visit: 1, turn: 1, index: i, kind: "text", content: "x" });
+      console.log("ready");
+      setInterval(() => {}, 1000);
+    `);
+    const proc = Bun.spawn([process.execPath, file, p], { stdout: "pipe" });
+    const reader = proc.stdout.getReader();
+    await reader.read(); // "ready"
+    proc.kill("SIGTERM");
+    await proc.exited;
+    expect(proc.signalCode).toBe("SIGTERM");
+    expect(readLog(p).map((e) => e.seq)).toEqual([...Array(20).keys()].map((i) => i + 1));
+  }, 15_000);
 });

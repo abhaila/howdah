@@ -21,7 +21,7 @@
  * is written as one batch: every `flushMs` (250 ms), at 256 queued events, before ANY other
  * append to that log in this process (in the same single write, ahead of it — so a
  * `turn-finalized`, a `node-finished` or a park always lands after the chunks that preceded it),
- * before any read of it in this process, and on process exit. The queue is a pre-write buffer,
+ * before any read of it in this process, and on exit or SIGTERM/SIGINT/SIGHUP. The queue is a pre-write buffer,
  * never a store: nothing reads it except to write it, seq and ts are stamped under the lock at
  * write time, and the file stays the only record. What it costs: a SIGKILL or a power loss can
  * drop the last ≤250 ms of streamed chunks (the ticket's trade), and a write from ANOTHER process
@@ -99,11 +99,13 @@ export interface Syncer {
   dir(path: string): void;
 }
 
+/** HOWDAH_LOG_FULLSYNC=off downgrades the full sync to fsync (the test suite's preload sets it) */
+const fullSyncOn = () => process.env.HOWDAH_LOG_FULLSYNC !== "off";
+
 export const defaultSyncer: Syncer = {
-  // HOWDAH_LOG_FULLSYNC=off downgrades to fsync (an escape hatch, e.g. a slow test machine)
-  full: (fd) => { if (process.env.HOWDAH_LOG_FULLSYNC === "off") fsyncSync(fd); else fullSync(fd); },
+  full: (fd) => { if (fullSyncOn()) fullSync(fd); else fsyncSync(fd); },
   data: (fd) => fsyncSync(fd),
-  dir: (path) => syncDir(path),
+  dir: (path) => syncDir(path, fullSyncOn()),
 };
 
 export interface EventLogOptions {
@@ -137,6 +139,21 @@ interface Pending {
 }
 const pending = new Map<string, Pending>();
 let exitHooked = false;
+
+/**
+ * Pause and abort stop a live runner with SIGTERM (engine/control.ts interruptRunner), and its
+ * default action skips the "exit" event, so the turn the operator paused would lose its last
+ * streamed chunks. The stream's hook writes them, then — if nothing else in the process handles
+ * the signal — removes itself and re-raises it, so the default action (die) still happens.
+ */
+const TERMINATING: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
+function onTerminatingSignal(sig: NodeJS.Signals): void {
+  flushAllStreams();
+  if (process.listenerCount(sig) === 1) {
+    process.removeListener(sig, onTerminatingSignal);
+    process.kill(process.pid, sig);
+  }
+}
 
 /** write every log's queued stream; the exit hook, and for tests */
 export function flushAllStreams(): void {
@@ -203,30 +220,39 @@ export class EventLog<E extends { type: string } = RunEvent> {
     if (!exitHooked) {
       exitHooked = true;
       process.on("exit", flushAllStreams);
+      for (const sig of TERMINATING) process.on(sig, onTerminatingSignal);
     }
     if (p.events.length >= MAX_PENDING && !held.has(this.lockPath)) {
       this.flush();
       return;
     }
-    if (p.timer === undefined) {
-      const timer = setTimeout(() => {
-        const q = pending.get(this.key);
-        if (q === undefined) return;
-        q.timer = undefined;
-        try {
-          q.log.flush();
-        } catch (err) {
-          // the lock is busy past its timeout: keep the events and try again later
-          process.stderr.write(`howdah: could not flush streamed events to ${this.path}: ${String(err)}\n`);
-          if (pending.get(this.key) === q && q.timer === undefined) {
-            q.timer = setTimeout(() => this.flush(), this.flushMs);
-            q.timer.unref?.();
-          }
+    if (p.timer === undefined) this.scheduleFlush(p);
+  }
+
+  /**
+   * The stream's timer. A failed write (the lock busy past its timeout) keeps the queue and tries
+   * again; a log whose directory is gone has nowhere to be written, so its queue is dropped with
+   * a line on stderr rather than retried forever. Never throws: it runs from a timer.
+   */
+  private scheduleFlush(p: Pending): void {
+    const timer = setTimeout(() => {
+      if (pending.get(this.key) !== p) return;
+      p.timer = undefined;
+      try {
+        p.log.flush();
+      } catch (err) {
+        if (!existsSync(dirname(this.key))) {
+          if (pending.get(this.key) === p) pending.delete(this.key);
+          process.stderr.write(`howdah: dropped ${p.events.length} streamed events, ${dirname(this.key)} is gone\n`);
+          return;
         }
-      }, this.flushMs);
-      timer.unref?.(); // never keeps a process alive; the exit hook writes what is left
-      p.timer = timer;
-    }
+        process.stderr.write(`howdah: could not flush streamed events to ${this.path}: ${String(err)}\n`);
+        const now = pending.get(this.key);
+        if (now !== undefined && now.timer === undefined) this.scheduleFlush(now);
+      }
+    }, this.flushMs);
+    timer.unref?.(); // never keeps a process alive; the exit hook writes what is left
+    p.timer = timer;
   }
 
   /** Write whatever this process has streamed to this log. A no-op when nothing is queued. */

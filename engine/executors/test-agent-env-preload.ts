@@ -13,3 +13,12 @@ process.env.HOWDAH_AGENT_ENV_EXTRA ??= "FAKE_*";
  * otherwise (engine/executors/harness-failure.ts readyHarnesses reads this first).
  */
 process.env.HOWDAH_READY_HARNESSES ??= "";
+
+/**
+ * HOW-92: control events take F_FULLFSYNC on macOS, which costs milliseconds (more on a busy
+ * disk). The engine tests drive hundreds of steps in-process and blew their 5s timeouts on it,
+ * so the suite downgrades the full sync to fsync. log/durability.test.ts still runs the real
+ * one: it calls `fullSync` directly, injects a syncer to see each write's level, and clears this
+ * for its timing test.
+ */
+process.env.HOWDAH_LOG_FULLSYNC ??= "off";

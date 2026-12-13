@@ -50,11 +50,12 @@ export function fullSync(fd: number): "fullfsync" | "fsync" {
   return "fsync";
 }
 
-/** Sync a directory, so the entries created in it survive power loss. */
-export function syncDir(dir: string): void {
+/** Sync a directory, so the entries created in it survive power loss. `full: false` is fsync. */
+export function syncDir(dir: string, full = true): void {
   const fd = openSync(dir, "r");
   try {
-    fullSync(fd);
+    if (full) fullSync(fd);
+    else fsyncSync(fd);
   } finally {
     closeSync(fd);
   }

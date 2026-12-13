@@ -164,6 +164,8 @@ instead of spawning real agents — how tests and dry runs avoid spending tokens
 still recorded, as `notified_via: "suppressed"`),
 `HOWDAH_MODEL` (run-level model default), `HOWDAH_HARNESS` (run-level harness default, beats
 config.json `defaultHarness`), `HOWDAH_PORT` (viewer port, default 4711),
+`HOWDAH_LOG_FULLSYNC=off` (HOW-92: the log's control events take fsync instead of macOS's
+F_FULLFSYNC; the test preload sets it, because the engine tests drive hundreds of steps),
 `HOWDAH_AGENT_ENV_EXTRA` (HOW-80: comma-separated extra env names/`PREFIX_*` patterns passed to
 every agent of a run; the test preload sets it to `FAKE_*` so the fakes still get their switches).
 
@@ -189,8 +191,11 @@ resume — `up`, a decision route, the viewer — appended).
 
 Break one of these and the design stops working, so check them before changing these files:
 
-- **The log is the only storage.** `log/write.ts` fsyncs every append; readers tolerate one
-  torn final line. Everything else — run status, thread, timeline, usage, context — is
+- **The log is the only storage.** `log/write.ts` syncs every append by what it is (HOW-92:
+  F_FULLFSYNC for control events, fsync for the rest, nothing for a chunk — the page cache
+  survives a crash, and the next sync takes it to disk); a harness's chunks are `stream`ed, a
+  per-path pre-write queue written in batches and ahead of any other append, never a store.
+  Readers tolerate one torn final line. Everything else — run status, thread, timeline, usage, context — is
   *derived* (`engine/replay.ts` for the engine, `web/derive.ts` + `log/coalesce.ts` for the
   UI). Never add a mutable sidecar record of something the log already implies; add an event
   type to `log/events.ts` instead. Events are never edited or deleted — late facts (a PR
