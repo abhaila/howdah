@@ -1,6 +1,6 @@
 /**
  * HOW-18: the one rule for an operator's run name. A run name is a display label only — the
- * run id (`<graph>-<base36 time>`) stays identity for the run dir, the worktree and the
+ * run id (`<graph>-<base36 time>-<suffix>`, core/run-id.ts) stays identity for the run dir, the worktree and the
  * `howdah/<run-id>` branch, because free text is not a safe path segment. The CLI (`run
  * --name`) and the launch route (POST /api/runs) both call this, so a name the web form sends
  * is refused with the same words as one typed at the shell; the route has to refuse BEFORE it

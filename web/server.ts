@@ -108,6 +108,7 @@ import { acceptProposal, listProposals, proposalsDir, rejectProposal, viewPropos
 import { evidenceSource, loadFeedback } from "../reviser/revise";
 import { isPartialId } from "../core/template";
 import { normalizeRunName } from "../core/run-name";
+import { newRunId } from "../core/run-id";
 import { launchArgs, type LaunchRequest } from "../core/launch-args";
 
 /** POST /api/runs body — what the Start-a-run form sends */
@@ -913,7 +914,7 @@ export function createHowdahServer(opts: ServerOpts) {
         // HOW-18: refuse a bad name HERE — past the spawn, the CLI's refusal is invisible
         const named = normalizeRunName(body.name);
         if (!named.ok) return json({ error: named.error }, 400);
-        const runId = `${body.graph}-${Date.now().toString(36)}`;
+        const runId = newRunId(body.graph);
         // validated against the table, not passed through: --harness reaches a spawn
         const harness = body.overrides?.harness;
         if (harness !== undefined && !isHarness(harness))
@@ -1032,7 +1033,7 @@ export function createHowdahServer(opts: ServerOpts) {
             workspaceFor: (cwd) => workspaceNameFor(config, cwd),
           });
           if (!r.ok) return json({ error: r.error }, r.status);
-          const childId = `${r.request.graph}-${Date.now().toString(36)}`;
+          const childId = newRunId(r.request.graph);
           startRun(r.request, childId);
           return json({ id: childId }, 202);
         }

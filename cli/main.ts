@@ -48,6 +48,7 @@ import { promptSearchPath } from "../graphs/local";
 import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
 import { loadTuning } from "../config/tuning";
 import { normalizeRunName } from "../core/run-name";
+import { newRunId } from "../core/run-id";
 import { isPageScoped } from "../core/page-scope";
 import {
   readControl, writeControl, clearControl, interruptRunner, markPaused, abortRun, resolveReply, runnerAlive, supervisorShouldResume, jumpMissingReads, jumpRefusal, forceReleaseRunner,
@@ -229,7 +230,7 @@ export async function runCommand(argv: string[]): Promise<string> {
     folderKind = ws.kind;
   }
 
-  const runId = id ?? `${graphName}-${Date.now().toString(36)}`;
+  const runId = id ?? newRunId(graphName!) // graph resolved above, so graphName is set;
   const runDir = join(runsDir, runId);
   const engine: Engine = new Engine(graph, {
     dir: runDir, executors: executors(), cwd, folderKind, name, parent, overrides,
