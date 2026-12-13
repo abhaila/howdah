@@ -25,21 +25,28 @@
  * of that name, an inherited member (the caller's class has supertypes → same-class only), or a
  * Kotlin lambda's implicit receiver (`with(sb) { append(…) }` → no edge). SCIP owns the rest.
  *
+ * TS imports (HOW-103) resolve through `map/ts-resolve.ts`: relative paths as always, plus
+ * tsconfig `paths` aliases and workspace packages — but only when the captured tsconfig*.json and
+ * package.json manifests PROVE the target (an unreadable or package `extends`, a `baseUrl`, a
+ * duplicate package name, an unmodelled `exports` shape → no edge). The same resolver feeds block
+ * import edges and TS call resolution; `map/score.ts` measures it against the compiler in CI.
+ * An unproven NON-relative import is an `unresolvedImports` row carrying its evidence and the
+ * resolver's reason — never an edge and never silent (the map invariant). Calls resolved through
+ * the same import add no row: the import statement already carries the record.
+ *
  * A missing/corrupt object or build-manifest blob never crashes assembly: the file is reported
  * `not-checked` with the reason.
  */
 
-import { posix } from "node:path";
 import { adapterInfo, refName } from "./adapters";
 import { joinFetch, type RouteRef } from "./join";
 import { edgeKey, fetchSiteKey, joinPaths, jvmBlockKey, jvmFunctionKey, normTemplate, routeKey, tsBlockKey, tsFunctionKey, tsModulePath, TS_MODULE_LEVEL } from "./keys";
 import { familyOf } from "./languages";
 import { gradleBuilds, jvmModuleOf, projectInfos, tsPackageDirOf } from "./modules";
 import { manifestHash, type MapStore } from "./store";
-import type { AssembledFile, AssembledMap, Block, DeclFact, Declaration, Edge, EdgeKind, Entity, FileCoverage, FileFacts, HandlerRef, Join, Manifest, MountFact, NotCheckedFile, OwnerRef, RefSite, RouteFact } from "./types";
+import { manifestTsResolver } from "./ts-resolve";
+import type { AssembledFile, AssembledMap, Block, DeclFact, Declaration, Edge, EdgeKind, Entity, FileCoverage, FileFacts, HandlerRef, Join, Manifest, MountFact, NotCheckedFile, OwnerRef, RefSite, RouteFact, UnresolvedImport } from "./types";
 import { byPath, cmpStr } from "./util";
-
-const TS_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
 interface FileCtx {
   file: AssembledFile;
@@ -54,15 +61,6 @@ interface FileCtx {
 
 function ev(file: string, line: number): string {
   return `${file}:${line}`;
-}
-
-function resolveTsImport(from: string, source: string, files: Set<string>): string | null {
-  if (!source.startsWith(".")) return null;
-  const base = posix.normalize(posix.join(posix.dirname(from), source));
-  const stem = base.replace(/\.(m?js|cjs|jsx)$/, "");
-  const tries = [base, ...TS_EXTS.map((e) => stem + e), ...TS_EXTS.map((e) => `${base}/index${e}`)];
-  for (const t of tries) if (files.has(t)) return tsModulePath(t);
-  return null;
 }
 
 function fnKeyOf(f: FileCtx, d: DeclFact): string {
@@ -570,6 +568,16 @@ export function assemble(manifest: Manifest, store: MapStore): AssembledMap {
   const builds = gradleBuilds(settings);
   const packageJsons = manifestPaths.filter((p) => /(^|\/)package\.json$/.test(p));
   const sourcePaths = new Set(Object.keys(manifest.files));
+  // HOW-103: TS specifiers resolve through relative paths, tsconfig `paths` and workspace
+  // packages — read from the captured manifests, and only where proven (map/ts-resolve.ts).
+  const resolver = manifestTsResolver(manifest, blob);
+  const resolveTsImport = (from: string, source: string): string | null => {
+    const r = resolver.resolve(from, source);
+    return r.ok ? tsModulePath(r.path) : null;
+  };
+  // HOW-103 / map invariant: a non-relative import nothing proves is a row naming why — never an
+  // edge, never dropped. Relative misses stay unrecorded, as before HOW-103.
+  const unresolvedImports = new Map<string, UnresolvedImport>();
 
   // ── files and blocks ──
   const ctxs: FileCtx[] = [];
@@ -760,7 +768,7 @@ export function assemble(manifest: Manifest, store: MapStore): AssembledMap {
       if (imp.source === undefined || imp.names === undefined) continue;
       const binding = imp.names.find((b) => (receiver === null ? b.local === name && b.imported !== "*" : b.imported === "*" && b.local === receiver));
       if (binding === undefined) continue;
-      const target = resolveTsImport(f.file.path, imp.source, sourcePaths);
+      const target = resolveTsImport(f.file.path, imp.source);
       if (target === null) return null;
       const key = tsFunctionKey(target, receiver === null ? binding.imported : name);
       return entityKeys.has(key) ? key : null;
@@ -809,9 +817,21 @@ export function assemble(manifest: Manifest, store: MapStore): AssembledMap {
     for (const imp of f.facts.imports) {
       if (f.file.module !== undefined) {
         if (imp.source === undefined) continue;
-        const target = resolveTsImport(path, imp.source, sourcePaths);
-        const tf = target === null ? undefined : byModule.get(target);
+        const r = resolver.resolve(path, imp.source);
+        const tf = r.ok ? byModule.get(tsModulePath(r.path)) : undefined;
         if (tf !== undefined) addEdge(block, tf.file.block, "import", ev(path, imp.line));
+        else if (!imp.source.startsWith(".")) {
+          const key = `${path}\u0000${imp.line}\u0000${imp.source}`;
+          if (!unresolvedImports.has(key))
+            unresolvedImports.set(key, {
+              file: path,
+              line: imp.line,
+              specifier: imp.source,
+              ...(r.ok ? { reason: "entry-not-source" as const, detail: `${r.path} resolved but is not a mapped module` } : { reason: r.reason, detail: r.detail }),
+              tier: "unresolved",
+              evidence: ev(path, imp.line),
+            });
+        }
       } else if (imp.path !== undefined) {
         const segsOf = imp.path.split(".");
         for (let n = imp.wildcard === true ? segsOf.length : segsOf.length - 1; n >= 1; n--) {
@@ -922,5 +942,6 @@ export function assemble(manifest: Manifest, store: MapStore): AssembledMap {
     notChecked: notChecked.sort(byPath),
     adapters: adapterInfo(),
     declarations,
+    unresolvedImports: [...unresolvedImports.values()].sort((a, b) => cmpStr(a.file, b.file) || a.line - b.line || cmpStr(a.specifier, b.specifier)),
   };
 }

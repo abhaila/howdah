@@ -135,3 +135,9 @@ test("item 11: a tracked file reached through a symlinked dir that escapes the r
   git(repo, "add", "real/b.ts");
   expect(selectFiles(openRepo(repo).entries).sources.map((s) => s.path)).toContain("real/b.ts");
 });
+
+test("HOW-103: tsconfig variants are build manifests (a common `extends` target), other JSON is not", () => {
+  const e = (path: string) => ({ path, size: 10, type: "file" as const });
+  const sel = selectFiles([e("tsconfig.base.json"), e("apps/web/tsconfig.app.json"), e("tsconfig.json"), e("data.json"), e("mytsconfig.json")]);
+  expect(sel.manifests.map((m) => m.path)).toEqual(["apps/web/tsconfig.app.json", "tsconfig.base.json", "tsconfig.json"]);
+});

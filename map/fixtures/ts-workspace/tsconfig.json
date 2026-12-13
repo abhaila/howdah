@@ -1,0 +1,15 @@
+{
+  // JSONC, as real tsconfigs are: a comment and trailing commas.
+  "compilerOptions": {
+    "strict": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "paths": {
+      "@ui/*": ["./packages/ui/src/*"],
+      // first target names nothing, so the second wins (TS's rule)
+      "@multi/*": ["./missing/*", "./packages/ui/src/*"],
+    },
+  },
+  "include": ["apps", "packages", "tools"],
+}

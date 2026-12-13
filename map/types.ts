@@ -393,6 +393,39 @@ export interface AssembledMap {
    * Optional so hand-built maps stay valid; `assemble()` always sets it.
    */
   declarations?: Declaration[];
+  /**
+   * HOW-103: every NON-relative TS/JS import the syntactic tier could not prove a target for —
+   * an alias, a workspace package or a bare name — with its evidence and the reason it was
+   * refused. Never an edge, and never silent (the map invariant). Optional so hand-built maps
+   * stay valid; `assemble()` always sets it.
+   */
+  unresolvedImports?: UnresolvedImport[];
+}
+
+/** Why `map/ts-resolve.ts` refused a specifier; one code per refusal site. */
+export type TsUnresolvedReason =
+  | "external"
+  | "not-workspace-member"
+  | "duplicate-package-name"
+  | "package-json-unreadable"
+  | "exports-unmodelled"
+  | "entry-not-source"
+  | "tsconfig-unreadable"
+  | "extends-unknown"
+  | "base-url"
+  | "alias-target-not-source"
+  | "alias-no-target"
+  | "relative-not-found";
+
+export interface UnresolvedImport {
+  file: string;
+  line: number;
+  specifier: string;
+  reason: TsUnresolvedReason;
+  /** Plain words: what was looked at and why it did not prove a target. */
+  detail: string;
+  tier: "unresolved";
+  evidence: string;
 }
 
 export interface Declaration {
