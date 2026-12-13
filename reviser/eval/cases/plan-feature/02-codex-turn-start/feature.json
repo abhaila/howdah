@@ -1,0 +1,20 @@
+{
+  "ticket": "HOW-97",
+  "title": "A codex turn/start that returns an error hangs the run forever",
+  "goal": "Codex turn/start dont result in forever runs",
+  "boxes": [
+    { "slug": "codex-run", "name": "Codex / Run" },
+    { "slug": "codex", "name": "Codex" },
+    { "slug": "raise-error", "name": "Raise error" }
+  ],
+  "links": [
+    { "from": "codex-run", "to": "codex", "label": null },
+    { "from": "codex", "to": "codex-run", "label": null },
+    { "from": "codex-run", "to": "raise-error", "label": null }
+  ],
+  "unbound_arrows": [
+    { "from": "Raise error", "to": "Raise error", "comment": "a self-loop; not bound" }
+  ],
+  "notes": ["Command to codex", "Reject"],
+  "drawing_comment": "'Raise error' is an action or outcome, not a part of the product the operator sees."
+}

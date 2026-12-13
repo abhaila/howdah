@@ -1,0 +1,1 @@
+**In plain words:** a pull request can show "CI failed" while CI is still running. Howdah then starts "fixing CI" for a problem that does not exist yet. What you'd notice: a run's pull request, its CI status, and a needless fix-CI step in the run.

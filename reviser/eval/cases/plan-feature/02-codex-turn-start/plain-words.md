@@ -1,0 +1,1 @@
+**In plain words:** when codex refuses to start a turn (a setting it doesn't accept, or out of quota), the run says "running" forever. It never fails and never asks you anything. What you'd notice: a run stuck on running, nothing in Needs you, and the error codex gave hidden from you.

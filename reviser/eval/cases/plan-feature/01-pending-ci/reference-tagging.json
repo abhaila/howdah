@@ -1,0 +1,51 @@
+{
+  "pr": 66,
+  "url": "https://github.com/abhaila/howdah/pull/66",
+  "title": "fix(probe): A pending required check is no longer read as CI failed (HOW-88)",
+  "note": "One agent's tagging, transcribed from the PR's '## Where this sits (S3)' table. Scored in docs/designs/feature-canvas-s3.md; not ground truth.",
+  "rows": [
+    {
+      "component": "Required-check reading in the PR probe (`engine/executors/worktree.ts`)",
+      "files": [
+        "engine/executors/worktree.ts"
+      ],
+      "box": "gh-pr",
+      "neighbours": [
+        "run"
+      ],
+      "why": "Reads GitHub's answer about required checks and decides whether CI has given a verdict, which the run then routes on.",
+      "changed_lines": 16,
+      "is_test": false
+    },
+    {
+      "component": "Probe tests with a fake `gh` (`engine/executors/worktree.test.ts`)",
+      "files": [
+        "engine/executors/worktree.test.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Tests that pin the pending, failing and unavailable cases.",
+      "changed_lines": 85,
+      "is_test": true
+    }
+  ],
+  "none_share": {
+    "lines_none": 85,
+    "lines_none_tests": 85,
+    "lines_none_not_tests": 0,
+    "lines_total": 101,
+    "reported": "About 84% of changed lines (85 of 101) sit under `none`."
+  },
+  "files": [
+    {
+      "path": "engine/executors/worktree.test.ts",
+      "additions": 85,
+      "deletions": 0
+    },
+    {
+      "path": "engine/executors/worktree.ts",
+      "additions": 13,
+      "deletions": 3
+    }
+  ]
+}

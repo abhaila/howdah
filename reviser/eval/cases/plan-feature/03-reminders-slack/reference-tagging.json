@@ -1,0 +1,203 @@
+{
+  "pr": 68,
+  "url": "https://github.com/abhaila/howdah/pull/68",
+  "title": "fix(attention): Reminders ring through the OS while a viewer is open, and Slack escalates (HOW-94)",
+  "note": "One agent's tagging, transcribed from the PR's '## Where this sits (S3)' table. Scored in docs/designs/feature-canvas-s3.md; not ground truth.",
+  "rows": [
+    {
+      "component": "engine/attention.ts",
+      "files": [
+        "engine/attention.ts"
+      ],
+      "box": "notifications-centre",
+      "neighbours": [
+        "to-be-runs",
+        "to-be-dashboard",
+        "slack"
+      ],
+      "why": "Decides who gets each ring, records acknowledgements and escalates to Slack.",
+      "changed_lines": 181,
+      "is_test": false
+    },
+    {
+      "component": "engine/viewer-presence.ts",
+      "files": [
+        "engine/viewer-presence.ts"
+      ],
+      "box": "notifications-centre",
+      "neighbours": [
+        "to-be-dashboard"
+      ],
+      "why": "Tracks whether a viewer tab is open; now written safely.",
+      "changed_lines": 24,
+      "is_test": false
+    },
+    {
+      "component": "watchdog/check.ts",
+      "files": [
+        "watchdog/check.ts"
+      ],
+      "box": "notifications-centre",
+      "neighbours": [
+        "slack"
+      ],
+      "why": "The background check that re-rings missed asks and posts to Slack.",
+      "changed_lines": 45,
+      "is_test": false
+    },
+    {
+      "component": "web/server.ts (acknowledge route)",
+      "files": [
+        "web/server.ts"
+      ],
+      "box": "notifications-centre",
+      "neighbours": [
+        "to-be-dashboard"
+      ],
+      "why": "Receives the viewer's \"I showed this\".",
+      "changed_lines": 17,
+      "is_test": false
+    },
+    {
+      "component": "web/app/lib/attention-ack.ts, attention-sound.ts, notify.ts, main.tsx",
+      "files": [
+        "web/app/lib/attention-ack.ts",
+        "web/app/lib/attention-sound.ts",
+        "web/app/lib/notify.ts",
+        "web/app/main.tsx"
+      ],
+      "box": "to-be-dashboard",
+      "neighbours": [
+        "notifications-centre"
+      ],
+      "why": "The tab works out what it showed and acknowledges it.",
+      "changed_lines": 96,
+      "is_test": false
+    },
+    {
+      "component": "engine/atomic-write.ts",
+      "files": [
+        "engine/atomic-write.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "A helper that writes a file all at once.",
+      "changed_lines": 26,
+      "is_test": false
+    },
+    {
+      "component": "engine/attention.test.ts, engine/attention-escalation.test.ts",
+      "files": [
+        "engine/attention.test.ts",
+        "engine/attention-escalation.test.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Tests for reminders, acknowledgement and Slack escalation.",
+      "changed_lines": 279,
+      "is_test": true
+    },
+    {
+      "component": "web/attention.test.ts, web/app/attention-ack.test.ts",
+      "files": [
+        "web/attention.test.ts",
+        "web/app/attention-ack.test.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Tests for the guarded acknowledge route and the viewer's decision.",
+      "changed_lines": 110,
+      "is_test": true
+    },
+    {
+      "component": "CLAUDE.md",
+      "files": [
+        "CLAUDE.md"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Documents the new attention rules.",
+      "changed_lines": 13,
+      "is_test": false
+    }
+  ],
+  "none_share": {
+    "lines_none": 428,
+    "lines_none_tests": 389,
+    "lines_none_not_tests": 39,
+    "lines_total": 791,
+    "reported": "About 54% of the changed lines (428 of 791 added plus removed) sit under `none`, mostly tests."
+  },
+  "files": [
+    {
+      "path": "CLAUDE.md",
+      "additions": 11,
+      "deletions": 2
+    },
+    {
+      "path": "engine/atomic-write.ts",
+      "additions": 26,
+      "deletions": 0
+    },
+    {
+      "path": "engine/attention-escalation.test.ts",
+      "additions": 171,
+      "deletions": 0
+    },
+    {
+      "path": "engine/attention.test.ts",
+      "additions": 66,
+      "deletions": 42
+    },
+    {
+      "path": "engine/attention.ts",
+      "additions": 148,
+      "deletions": 33
+    },
+    {
+      "path": "engine/viewer-presence.ts",
+      "additions": 8,
+      "deletions": 16
+    },
+    {
+      "path": "watchdog/check.ts",
+      "additions": 42,
+      "deletions": 3
+    },
+    {
+      "path": "web/app/attention-ack.test.ts",
+      "additions": 51,
+      "deletions": 0
+    },
+    {
+      "path": "web/app/lib/attention-ack.ts",
+      "additions": 61,
+      "deletions": 0
+    },
+    {
+      "path": "web/app/lib/attention-sound.ts",
+      "additions": 5,
+      "deletions": 3
+    },
+    {
+      "path": "web/app/lib/notify.ts",
+      "additions": 13,
+      "deletions": 4
+    },
+    {
+      "path": "web/app/main.tsx",
+      "additions": 10,
+      "deletions": 0
+    },
+    {
+      "path": "web/attention.test.ts",
+      "additions": 59,
+      "deletions": 0
+    },
+    {
+      "path": "web/server.ts",
+      "additions": 17,
+      "deletions": 0
+    }
+  ]
+}

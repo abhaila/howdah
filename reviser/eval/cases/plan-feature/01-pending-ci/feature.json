@@ -1,0 +1,17 @@
+{
+  "ticket": "HOW-88",
+  "title": "A pending required check can be read as CI_FAILED",
+  "goal": "Fix CI failures for Codex",
+  "goal_note": "The goal as drawn is wrong. The ticket is about a pending CI run being read as failed, not about codex. Kept verbatim: a planner given this fixture should rely on the plain-words paragraph, and a drawing co-pilot (HOW-123) should have questioned it.",
+  "boxes": [
+    { "slug": "run", "name": "Run" },
+    { "slug": "gh-pr", "name": "GH PR" }
+  ],
+  "links": [
+    { "from": "run", "to": "gh-pr", "label": null },
+    { "from": "gh-pr", "to": "run", "label": null }
+  ],
+  "unbound_arrows": [],
+  "notes": ["Query", "Pending CI run \nshouldn't trigger fix CI failures"],
+  "notes_comment": "'Query' sits beside the Run -> GH PR arrow but is free text, not the arrow's bound label."
+}
