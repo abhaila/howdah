@@ -217,6 +217,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       reason: string,
       ask: Record<string, unknown>,
     ): Promise<{ ok: true; reply: string; answers?: unknown } | { ok: false; reason: string }> => {
+      // HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106)
       const center = new AttentionCenter(opts.attentionDir, opts.notifiers ?? [osNotifier], { viewerBase: opts.viewerBase });
       // durable BEFORE delivered (engine/attention.ts): the record outlives a kill -9
       const raised = log.append({ type: "attention-raised", node: nodeId, visit, reason, ask });
