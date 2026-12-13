@@ -115,6 +115,9 @@ bun cli/main.ts run plan-feature -i goal=... -i work=... -i child_graph=<local g
 bun cli/main.ts feature new <name> --workspace <w> [--workspace <w2>] --goal <text>
                                              # HOW-114: a Feature (a drawing that plans work across
                                              # one or more workspaces); prints its id and viewer URL
+bun cli/main.ts feature launch <id> [--retry] # HOW-115: claim and start the approved revision's plan — the
+                                             # same claimAndLaunchPlan Approve runs; --retry restarts a claim
+                                             # whose run never started ("Launch did not start")
 bun cli/main.ts setup                        # create $HOWDAH_HOME's layout (config.json, runs/, repos/, attention/)
 bun cli/main.ts runs | graphs | doctor
 bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes if the runner died
@@ -802,9 +805,25 @@ Break one of these and the design stops working, so check them before changing t
   which box is `box-bound` / `link-bound` in the log, NEVER data in the scene — `link-bound`
   carries only the arrow's element id, and its ends are read from the scene each time
   (`core/feature.ts` `resolvePicture`), so Approve can refuse a broken picture by naming each
-  problem. Approve stops at `feature-approved`; launching a plan from it is HOW-115. A feature's
-  runs are found from `run-started.feature` (else `inputs.feature`) on each run's first line —
-  lineage, never control, like `run-spawned`.
+  problem. A feature's runs are found from `run-started.feature` (else `inputs.feature`) on each
+  run's first line — lineage, never control, like `run-spawned`.
+  HOW-115: APPROVE LAUNCHES THE PLAN EXACTLY ONCE. After `feature-approved` the route calls
+  `claimAndLaunchPlan` (web/feature.ts), which `feature launch` also calls. It appends
+  `plan-launch-claimed` under the feature log's lock, one claim per revision and the first one
+  stands. Only then does it spawn plan-feature on the deterministic id `feature--<id>--r<rev>`,
+  and it records `plan-launched`. The plan's own `run.jsonl` existing is the proof of launch.
+  With no run log, a claim younger than a minute is "starting" and an older one is "unknown":
+  nothing respawns by itself, and Retry (`--retry`) starts it once. plan-feature's first step
+  is `feature:check-claim`. A run given a feature whose log did not claim THIS run id parks
+  `feature-unclaimed`, naming `feature launch`. With no feature the step does nothing.
+  `feature`, `qa_case` and `feature_box` are OPTIONAL INPUTS (`GraphDef.optionalInputs`, a
+  default each, ""). So a graph without a feature renders every prompt byte-identically.
+  `graphs/feature-additive.test.ts` holds that against `fixtures/pre-feature-renders.json`, and
+  holds the shape change to exactly `graphs/feature-additions.ts`. `pre-spec-shapes.json` is
+  untouched; the three graphs are pinned in the sibling `feature-shapes.json`. A slice names
+  its workspace (required with a feature) and the boxes it changes (`[]` allowed, never
+  forced) and its neighbours. runs:launch tags each child through `featureInput`, the one way
+  a run is tagged.
 
 ### Module map
 

@@ -1297,26 +1297,28 @@ Synthesized from this review's findings. Each task derives from a specific findi
   - Surfaced by: D9, OV-12, 1-8, SC-3 (`suspendOverCanvas`, not `scope`)
   - Files: web/app/feature/, web/app/lib/shortcuts.ts, web/app/main.tsx
   - Verify: happy-dom tests + tools/visual analyze.py STANDARDS: PASS
-- [ ] **T8 (P1, human: ~1d / CC: ~1h)** — launch — claimAndLaunchPlan + `feature launch` CLI
+- [x] **T8 (P1, human: ~1d / CC: ~1h)** — launch — claimAndLaunchPlan + `feature launch` CLI
   - Surfaced by: R6/D10, 1-3
   - Files: web/feature.ts, cli/main.ts, engine/executors/launch.test.ts
   - Verify: double Approve → one claim; missing run.jsonl → unknown, no respawn
-- [ ] **T9 (P1, human: ~1d / CC: ~1h)** — feature:check-claim built-in in plan-feature
+- [x] **T9 (P1, human: ~1d / CC: ~1h)** — feature:check-claim built-in in plan-feature
   - Surfaced by: R18/D22
   - Files: engine/executors/, core/graph-spec.ts COMMAND_BUILTINS, graphs/plan-feature.ts
   - Verify: graphs/builder.test.ts pin; raw launch parks naming `feature launch`
-- [ ] **T10 (P1, human: ~2d / CC: ~3h)** — engine — optional inputs with defaults; feature/qa_case/feature_box through plan-feature, runs:launch, implement-ticket
+- [x] **T10 (P1, human: ~2d / CC: ~3h)** — engine — optional inputs with defaults; feature/qa_case/feature_box through plan-feature, runs:launch, implement-ticket
   - Surfaced by: FC-5, D20, D12 (neighbours as `reused`)
   - Files: core/graph.ts, core/validate.ts, graphs/, graphs/slice-plan.ts, prompts/
   - Verify: `bun test graphs/ engine/`
-- [ ] **T11 (P1, human: ~1d / CC: ~1h)** — regression — additive proof for implement-ticket / implement-stacked / plan-feature
+- [x] **T11 (P1, human: ~1d / CC: ~1h)** — regression — additive proof for implement-ticket / implement-stacked / plan-feature
   - Surfaced by: R10/D14 narrowed by R13/D17
   - Files: graphs/feature-additive.test.ts, graphs/fixtures/ (new sibling shape; pre-spec-shapes.json untouched)
   - Verify: hashes identical except delivery.publish + ticket.local_review (diff = QA section); old log resumes
-- [ ] **T12 (P2, human: ~1d / CC: ~1h + tokens)** — eval — plan-feature box coverage
+  - Done (HOW-115): every hash is identical, these two included. Their QA section is 3a's, so this change adds nothing to them. `graphs/feature-additive.test.ts`; the declared additions are `graphs/feature-additions.ts`; the sibling shape is `graphs/fixtures/feature-shapes.json`
+- [x] **T12 (P2, human: ~1d / CC: ~1h + tokens)** — eval — plan-feature box coverage
   - Surfaced by: R11/D15
   - Files: reviser/eval/cases/plan-feature/, scorer
   - Verify: `bun reviser/eval/ab.ts --cases reviser/eval/cases/plan-feature` (HOWDAH_STUB=1 dry run first)
+  - Done (HOW-115): its own runner, not ab.ts, because the cases have no oracle graph to A/B. `bun reviser/eval/plan-feature.eval.ts --score-only` (scorer `plan-feature-score.ts`, S3's three exceptions per case in `scoring.json`; fairness pinned by `plan-feature.eval.test.ts`); baseline in `plan-feature.baseline.json`
 - [ ] **T13 (P1, human: ~3d / CC: ~4h)** — Where + Why lens
   - Surfaced by: FC-6, FC-7, D11, D12, OV-8
   - Files: web/app/feature/, core/feature.ts
@@ -1466,7 +1468,7 @@ Synthesized from this review's findings. Effort assumes features ~30x, tests ~50
 - [ ] **DT5 (P1, human: ~1d / CC: ~30min)** — web/app/feature/canvas — Excalidraw trim/restyle, no-amber palette, theme prop (FCD-6, FCD-8)
   - Files: web/app/feature/canvas.tsx, web/public/howdah.css (layout only)
   - Verify: S1 checklist; captures in both themes; css-contract.test.ts still passes
-- [ ] **DT6 (P1, human: ~1d / CC: ~30min)** — web/app/feature — plan-ask link and slice highlighting after Approve (FCD-4)
+- [x] **DT6 (P1, human: ~1d / CC: ~30min)** — web/app/feature — plan-ask link and slice highlighting after Approve (FCD-4)
   - Verify: test that the Feature page renders no ask card and links to the plan run's `#needs-input`
 - [ ] **DT7 (P1, human: ~1d / CC: ~30min)** — web/app/feature — split/drawer at 1024, Esc order, region and keyboard path (FCD-11, FCD-12)
   - Verify: Esc-order unit test; 1024×640 captures; `?` sheet lists the canvas Esc order
