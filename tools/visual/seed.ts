@@ -782,6 +782,7 @@ const FEAT = {
   empty: "team-billing-fc0001", bound: "sso-account-linking-fc0002", blocked: "usage-alerts-fc0003",
   unapproved: "invoice-exports-fc0004", corrupt: "audit-trail-fc0005", building: "checkout-redesign-fc0006",
   closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
+  planning: "account-deletion-fc0009", launchLost: "seat-limits-fc0010",
 };
 const featureNamed = (name: string, id: string, goal: string, workspaces = ["acme-api"]) => {
   const r = F.createFeature(FEATURES, { name, goal, workspaces }, ["acme-api", "acme-web", "a-workspace-with-a-deliberately-long-name-to-expose-truncation", "notes"], fixedSuffix(id.slice(-6)));
@@ -866,6 +867,58 @@ const bindThree = (id: string) => {
   featureNamed("Legacy importer", FEAT.closed, "Import accounts from the 2019 CSV format.");
   await save(FEAT.closed, threeBoxes(), null);
   must("close", F.closeFeature(FEATURES, FEAT.closed));
+  // HOW-115 (FCD-4): approved, and Approve claimed and started the plan — a REAL plan-feature run
+  // (feature.check_claim proves the claim) parked on a proposal whose slices name boxes: one
+  // changes API and names Database as a neighbour, one changes Web app, one names no box
+  featureNamed("Account deletion", FEAT.planning, "Let a user delete their account, with a 30-day grace period and the data gone after it.", ["acme-api", "acme-web"]);
+  const h9 = await save(FEAT.planning, threeBoxes(), null);
+  bindThree(FEAT.planning);
+  must("approve 9", F.approve(FEATURES, FEAT.planning, { scene_hash: h9 }));
+  const planArgv: string[][] = [];
+  must("claim 9", F.claimAndLaunchPlan({ featuresDir: FEATURES, runsDir: RUNS, repoNames: () => ["acme-api", "acme-web"], spawnRun: (a) => void planArgv.push(a) }, FEAT.planning));
+  const argv9 = planArgv[0]!;
+  const input9 = (k: string) => argv9.find((a, i) => argv9[i - 1] === "-i" && a.startsWith(`${k}=`))!.slice(k.length + 1);
+  const planId9 = argv9[argv9.indexOf("--id") + 1]!;
+  const featurePlan = {
+    feature: "Account deletion",
+    slices: [
+      slice("api-delete", "DELETE /api/users/{id} with a 30-day grace period", { workspace: "acme-api", boxes: ["api"], neighbours: ["database"], qa_case: { path: "Delete my account", steps: [{ do: "DELETE /api/users/42 as user 42", expect: "202, and the account reads as scheduled for deletion" }] } }),
+      slice("web-settings", "Delete-account button in settings", { workspace: "acme-web", boxes: ["web-app"], neighbours: ["api"], depends_on: [{ slice: "api-delete", until: "merged" }], qa_case: { path: "Delete my account", steps: [{ do: "Settings → Delete account → confirm", expect: "a banner says the account goes in 30 days" }] } }),
+      slice("purge-check", "A nightly check that purged accounts left no rows behind", { workspace: "acme-api", boxes: [], neighbours: [], depends_on: [{ slice: "api-delete", until: "merged" }] }),
+    ],
+    out_of_scope: ["the admin console"], risks: ["the purge is not reversible"],
+  };
+  const r9 = await new Engine(planFeature, {
+    dir: join(RUNS, planId9), cwd: API, folderKind: "repo", promptsDir: PROMPTS, name: "Plan Account deletion",
+    executors: {
+      worktree: worktreeExecutor({ reposDir: join(HOME, "repos"), repoName: () => "acme-api" } as any),
+      command: commandExecutor({ map: { workers: 0 }, featureClaim: { featuresDir: FEATURES } } as any),
+      agent: scriptedAgent((node) => node === "plan.propose"
+        ? { steps: [think("The drawing has three boxes. The API change and the settings button are two slices; the purge check touches no box."), text("Reading where a DELETE route would mount next to `getUser`.")], say: "Proposed plan below.", writes: { "plan.slices": featurePlan } }
+        : undefined),
+      approval: approvalExecutor,
+      wait: async () => ok(),
+    },
+  }).start({ goal: input9("goal"), work: input9("work"), feature: input9("feature") });
+  if ((r9 as any).code !== "awaiting-approval") throw new Error(`plan 9: ${JSON.stringify(r9)}`);
+  retime(join(RUNS, planId9), 90, 60);
+  await ring(planId9);
+  note(planId9, `HOW-115 plan launched from a feature, awaiting approval → ${JSON.stringify({ state: r9.state, code: (r9 as any).code })}`);
+  // HOW-115 (FCD-3): Approve claimed the plan and the spawn was recorded, but the run never
+  // started — an hour ago, so the claim is past its minute: "Launch did not start" + Retry
+  featureNamed("Seat limits", FEAT.launchLost, "Stop a team adding seats past its plan's limit, and say why.", ["acme-api"]);
+  const h10 = await save(FEAT.launchLost, threeBoxes(), null);
+  bindThree(FEAT.launchLost);
+  must("approve 10", F.approve(FEATURES, FEAT.launchLost, { scene_hash: h10 }));
+  must("claim 10", F.claimAndLaunchPlan({ featuresDir: FEATURES, runsDir: RUNS, repoNames: () => ["acme-api"], spawnRun: () => {} }, FEAT.launchLost));
+  {
+    // SEAM: back-dates the feature's last two lines (the claim and the spawn's proof) by an hour
+    const logPath = F.featurePaths(FEATURES, FEAT.launchLost).log;
+    const lines = readFileSync(logPath, "utf8").trimEnd().split("\n").map((l) => JSON.parse(l));
+    const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+    for (const e of lines) if (e.type === "plan-launch-claimed" || e.type === "plan-launched") e.ts = hourAgo;
+    writeFileSync(logPath, lines.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  }
   // the one shoot.mjs draws on and saves into (Not saved, stale save): kept apart so no other state moves
   featureNamed("Scratch pad", FEAT.scratch, "Somewhere for the capture harness to draw.", ["notes"]);
   await save(FEAT.scratch, threeBoxes(), null);
