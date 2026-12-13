@@ -76,6 +76,25 @@ describe("run view cache", () => {
     expect(view.turns[0]!.parts.map((p) => p.content).join("")).toBe("Hello ");
   });
 
+  test("HOW-93 a read that ends inside a multi-byte character loses no event", () => {
+    const { path } = writeLog(body.slice(0, 2));
+    const [line1, line2] = stamped([
+      ...body.slice(0, 2),
+      { type: "chunk", node: "doc.draft", visit: 1, turn: 1, index: 0, kind: "text", content: "café" },
+      { type: "attention-raised", node: "doc.draft", visit: 1, reason: "needs your reply" },
+    ]).slice(2).map((e) => Buffer.from(JSON.stringify(e) + "\n"));
+    const cut = line1!.indexOf(0xc3) + 1; // between the two bytes of "é"
+    expect(cut).toBeGreaterThan(0);
+    const cache = new RunViewCache();
+    appendFileSync(path, line1!.subarray(0, cut));
+    cache.fold(path);
+    appendFileSync(path, Buffer.concat([line1!.subarray(cut), line2!]));
+    const view = cache.fold(path);
+    expect(view.turns.flatMap((t) => t.parts.map((p) => p.content)).join("")).toContain("café");
+    expect(view.lastSeq).toBe(4);
+    expect(view.notices.map((r) => r.type)).toEqual(["attention-raised"]);
+  });
+
   test("the transcript is a tail window and the log page omits the stored event", () => {
     const { path, events } = writeLog(body);
     const cache = new RunViewCache();

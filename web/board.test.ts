@@ -3,7 +3,7 @@
  * budget that keeps it fast with hundreds of runs.
  */
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog } from "../log/write";
@@ -144,6 +144,23 @@ describe("the fold is incremental", () => {
     expect(second.events.map((e) => e.type)).toEqual(["run-started", "node-started", "run-finished"]); // the chunk was folded, not kept
     writeFileSync(p, readLog(p).slice(0, 1).map((e) => JSON.stringify(e) + "\n").join(""));
     expect(cache.fold(p).events).toHaveLength(1);
+  });
+
+  test("HOW-93 a read that ends inside a multi-byte character loses no event", () => {
+    const p = runLog([START, node("build")]);
+    const ts = new Date().toISOString();
+    const line1 = Buffer.from(JSON.stringify({ type: "attention-raised", node: "build", visit: 1, reason: "café?", code: "attempt-failed", seq: 3, ts }) + "\n");
+    const cut = line1.indexOf(0xc3) + 1; // between the two bytes of "é"
+    expect(cut).toBeGreaterThan(0);
+    const cache = new BoardCache();
+    appendFileSync(p, line1.subarray(0, cut));
+    cache.fold(p);
+    appendFileSync(p, Buffer.concat([line1.subarray(cut), Buffer.from(JSON.stringify({ type: "run-finished", outcome: "success", seq: 4, ts }) + "\n")]));
+    const f = cache.fold(p);
+    expect(f.events.map((e) => e.type)).toEqual(["run-started", "node-started", "attention-raised", "run-finished"]);
+    expect(f.events.find((e) => e.type === "attention-raised")).toMatchObject({ reason: "café?" });
+    expect(f.offset).toBe(statSync(p).size);
+    expect(f.pending.length).toBe(0);
   });
 });
 
