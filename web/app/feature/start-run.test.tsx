@@ -134,14 +134,18 @@ describe("the Feature page's Start a run (HOW-122)", () => {
     const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
     const start = el.querySelector<HTMLElement>('[data-slot="start-run"]')!;
     // the Tooltip primitive ties its text to ITS trigger (the span around the button) by
-    // aria-describedby; read exactly that element, and wait for it rather than a fixed sleep —
-    // a full suite on a loaded CI runner opened it later than 700ms, and the old fallback then
-    // read whichever tooltip happened to be first in the document
+    // aria-describedby, so read exactly that element. Open it by HOVERING the trigger: a
+    // disabled button cannot take focus, and off macOS Base UI opens on focus only when the
+    // target matches :focus-visible — focus passed locally and never opened on Linux CI.
     const trigger = start.closest<HTMLElement>('[data-slot="tooltip-trigger"]')!;
     expect(trigger).not.toBeNull();
-    await act(async () => { start.focus(); start.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); });
+    await act(async () => {
+      trigger.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
+      trigger.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+      trigger.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    });
     let described: string | null = null;
-    for (let i = 0; i < 100 && !described; i++) {
+    for (let i = 0; i < 40 && !described; i++) {
       await act(async () => { await Bun.sleep(50); });
       described = trigger.getAttribute("aria-describedby");
     }
