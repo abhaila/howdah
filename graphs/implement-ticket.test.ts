@@ -129,6 +129,33 @@ describe("a repair that changed the worktree is re-verified before it is reviewe
   });
 });
 
+describe("the PR description discloses the harness's own test run (HOW-113)", () => {
+  test("delivery.publish is shown verify.result: the HEAD outcome, its failing output, the base outcome and every integrity finding", async () => {
+    const prompts = new Map<string, string>();
+    const red: VerifyResult = {
+      outcome: "fail", command: "bun test", exit_code: 1, commit: "def456", dirty: false,
+      output_tail: "1 fail: HOW113 session cookie survives logout",
+      base: { outcome: "pass", commit: "b45e000", ref: "origin/main", output_tail: "12 pass" },
+      integrity: { checked: true, base_commit: "b45e000", findings: [{ kind: "deleted-test", file: "auth/how113-logout.test.ts", detail: "test file deleted" }] },
+    };
+    const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => "MERGED", verify: () => red }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    const publish = prompts.get("delivery.publish@1") ?? "";
+    expect(publish).toContain("1 fail: HOW113 session cookie survives logout");
+    expect(publish).toContain("b45e000");
+    expect(publish).toContain("auth/how113-logout.test.ts");
+    expect(publish).toContain("deleted-test");
+  });
+
+  test("a not-checked verify result reaches delivery.publish with its reason", async () => {
+    const prompts = new Map<string, string>();
+    const unrun: VerifyResult = { outcome: "not-checked", output_tail: "", reason: "HOW113: no verify command is configured for this workspace" };
+    const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => "MERGED", verify: () => unrun, flips: false }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    expect(prompts.get("delivery.publish@1") ?? "").toContain("HOW113: no verify command is configured for this workspace");
+  });
+});
+
 describe("implement-ticket loop bounds (system-map 0.3)", () => {
   test("an always-rejecting local reviewer parks the plan_review loop after 3 visits", async () => {
     const engine = engineFor(tmp(), { localReview: () => "reject" }, new Map());
