@@ -390,7 +390,7 @@ export const ghPrProbe = (cwd: string, prRef: string, since: string | null = nul
   const fetched = j.state === "OPEN" ? reviewActivity(cwd, j.url) : null;
   const { items, skipped, awaiting, lastReviewAt } = fetched
     ? newReviewActivity(fetched.pr, j.url, since, { logins: [fetched.pr.author?.login ?? "", fetched.viewer ?? ""] })
-    : { items: [], skipped: { bot: 0, howdah: 0 }, awaiting: [], lastReviewAt: null };
+    : { items: [], skipped: { bot: 0, howdah: 0, untrusted: 0 }, awaiting: [], lastReviewAt: null };
   return {
     state: derivePrState({ ...j, failedChecks, newReviewActivity: items.length > 0 }),
     url: j.url,
@@ -524,6 +524,7 @@ export function commandExecutor(opts: CommandExecutorOpts = {}): Executor {
         const skips = [
           ...(pr.skipped?.bot ? [`${pr.skipped.bot} by a bot`] : []),
           ...(pr.skipped?.howdah ? [`${pr.skipped.howdah} of Howdah's own replies`] : []),
+          ...(pr.skipped?.untrusted ? [`${pr.skipped.untrusted} from an account without write access`] : []),
           ...(pr.skipped?.awaiting ? [`${pr.skipped.awaiting} answered and waiting on the reviewer`] : []),
         ];
         if (skips.length) chunk("text", `not counted as review activity: ${skips.join(", ")} (core/review-activity.ts)`);
