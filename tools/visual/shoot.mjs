@@ -291,6 +291,7 @@ const FEAT = {
   unapproved: "invoice-exports-fc0004", corrupt: "audit-trail-fc0005", building: "checkout-redesign-fc0006",
   closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
   planning: "account-deletion-fc0009", launchLost: "seat-limits-fc0010",
+  copilotClean: "status-page-fc0011", copilotGaps: "webhook-retries-fc0012",
 };
 /** open a feature on a tab, and wait for its drawing (or the state that stands in for it) */
 async function openFeature(page, go, id, tabName) {
@@ -415,6 +416,9 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     // HOW-115 (FCD-4, FCD-3): the plan's ask after Approve, and a launch that never started
     ["planning", FEAT.planning, ["build", "plan"]],
     ["launch-lost", FEAT.launchLost, ["build"]],
+    // HOW-124 (CP-3): the co-pilot's Picture section with gaps and with none ("first-visit" is its empty state)
+    ["copilot-gaps", FEAT.copilotGaps, ["plan"]],
+    ["copilot-no-gaps", FEAT.copilotClean, ["plan"]],
   ];
   for (const [name, id, tabs] of states) for (const t of tabs) {
     await step(`feature-${name}-${t}`, async () => {
@@ -435,6 +439,36 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     await page.locator("[data-slice=api-delete]").click();
     await page.waitForSelector("[data-slot=proposal-outline][data-strong]", { timeout: 3000 });
     await snap("feature-planning-slice-selected", { ...aud, wait: 400 });
+  });
+  // HOW-124: select a gap kind — its shapes are ringed through the overlay; and Approve with gaps
+  // asks first, listing them (closed again with Esc: nothing is approved)
+  await step("feature-copilot-gap-selected", async () => {
+    await openFeature(page, go, FEAT.copilotGaps, "plan");
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    await page.locator("[data-slot=copilot-list] [data-kind=arrow-not-linked]").click();
+    await page.waitForSelector("[data-slot=gap-outline]:not([hidden])", { timeout: 3000 });
+    await snap("feature-copilot-gap-selected", { ...aud, wait: 400 });
+  });
+  // the 300px column stands beside the Plan panel only from 1350px of pane: shown on a wide window
+  if (!floor) await step("feature-copilot-column-wide", async () => {
+    await page.setViewportSize({ width: 1728, height: 1000 });
+    try {
+      for (const [name, id] of [["gaps", FEAT.copilotGaps], ["no-gaps", FEAT.copilotClean], ["empty", FEAT.empty]]) {
+        await openFeature(page, go, id, "plan");
+        await page.waitForSelector("[data-slot=copilot-column]", { timeout: 3000 });
+        if (name === "gaps") await page.locator("[data-slot=copilot-list] [data-kind=arrow-self-loop]").click();
+        await snap(`feature-copilot-${name}-1728x1000`, { ...aud, wait: 500 });
+      }
+    } finally {
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+  });
+  await step("feature-approve-gaps-confirm", async () => {
+    await openFeature(page, go, FEAT.copilotGaps, "plan");
+    await page.locator("[data-slot=approve]").click();
+    await page.waitForSelector("dialog[open]", { timeout: 3000 });
+    await snap("feature-approve-gaps-confirm", { ...aud, wait: 300 });
+    await page.keyboard.press("Escape");
   });
   // HOW-122: Start a run on the Feature page (disabled before approval, with why), the run's
   // "Part of <feature>" chip, and New run with a feature attached (chip + box checklist) or picked

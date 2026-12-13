@@ -16,8 +16,8 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { isBoundChord, isTextEntry } from "@/lib/shortcuts";
 import { StatusGlyph } from "../status";
-import { glyphPoint, outlineRect } from "./overlay-place";
-import { proposalOutlines } from "../screens/feature";
+import { elementBounds, glyphPoint, outlineRect } from "./overlay-place";
+import { gapOutlines, mergeOutlines, proposalOutlines } from "../screens/feature";
 import { buildOverlay } from "./overlay";
 import type { FeatureRunView } from "../../feature";
 
@@ -191,5 +191,61 @@ describe("HOW-115 (FCD-4): the proposal's rings are overlay too", () => {
     const boxes = [{ slug: "api", name: "API", element_id: "box-api" }];
     expect(proposalOutlines(null, boxes, null)).toEqual([]);
     expect(proposalOutlines({ run_id: "p", slices: [{ id: "s", title: "Wiring", boxes: [], neighbours: [] }] }, boxes, "s")).toEqual([]);
+  });
+});
+
+describe("HOW-124: the co-pilot's gap rings are overlay too (FCD-7)", () => {
+  test("an arrow's ring follows its points, drawn leftward and upward too", () => {
+    // Excalidraw keeps an arrow's (x, y) at its FIRST point; this one runs up and to the left
+    const a = { id: "arr", x: 400, y: 300, width: 150, height: 120, points: [[0, 0], [-150, -120]] };
+    expect(elementBounds(a)).toEqual({ x: 250, y: 180, width: 150, height: 120 });
+    const r = outlineRect(a, { scrollX: 10, scrollY: 0, zoom: { value: 2 } })!;
+    expect(r).toEqual({ x: (250 + 10) * 2 - 6, y: 180 * 2 - 6, width: 300 + 12, height: 240 + 12 });
+    // a shape has no points: its own rectangle, as before
+    expect(elementBounds({ id: "b", x: 1, y: 2, width: 3, height: 4 })).toEqual({ x: 1, y: 2, width: 3, height: 4 });
+  });
+
+  test("gap rings are drawn, placed through scroll and zoom, and the scene hash never moves", async () => {
+    state = { scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
+    const arrowEl = { id: "arr", type: "arrow", x: 400, y: 300, width: 150, height: 120, points: [[0, 0], [-150, -120]], version: 1, versionNonce: 13 } as unknown as SceneElement;
+    elements.push(arrowEl);
+    try {
+      const gaps = [
+        { kind: "arrow-not-linked" as const, element_ids: ["arr", "box-api", "box-db"], message: 'The arrow "API" → "DB" is drawn but not linked.' },
+        { kind: "box-unconnected" as const, element_ids: ["box-db"], message: '"DB" has nothing connected to it.' },
+      ];
+      const outlines = mergeOutlines(proposalOutlines({ run_id: "p", slices: [{ id: "s", title: "S", boxes: ["db"], neighbours: [] }] }, [{ slug: "db", name: "DB", element_id: "box-db" }], null), gapOutlines(gaps, "arrow-not-linked"));
+      expect(outlines.map((o) => [o.elementId, o.kind ?? "proposal"])).toEqual([["arr", "gap"], ["box-db", "proposal"]]);
+      const before = await hashNow();
+      const sceneChanges: unknown[] = [];
+      el = document.createElement("div");
+      document.body.appendChild(el);
+      root = createRoot(el);
+      await act(async () => {
+        root!.render(<FeatureCanvas host={{ Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry }} initialScene={{ elements: elements as unknown as Record<string, unknown>[], files: {} }} outlines={outlines} onSceneChange={(x) => sceneChanges.push(x)} />);
+      });
+      await act(async () => { await Bun.sleep(5); });
+      const ring = el.querySelector<HTMLElement>('[data-slot="gap-outline"]')!;
+      expect(ring.dataset.outlineFor).toBe("arr");
+      expect(ring.hidden).toBe(false);
+      expect(ring.getAttribute("aria-label")).toBe('The arrow "API" → "DB" is drawn but not linked.');
+      expect(ring.className).not.toMatch(/attention|amber/);
+      expect(el.querySelectorAll('[data-slot="proposal-outline"]')).toHaveLength(1);
+      const expectRect = () => {
+        const r = outlineRect(arrowEl as never, state)!;
+        return [`translate(${Math.round(r.x)}px, ${Math.round(r.y)}px)`, `${Math.round(r.width)}px`, `${Math.round(r.height)}px`];
+      };
+      expect([ring.style.transform, ring.style.width, ring.style.height]).toEqual(expectRect());
+      for (const [x, y, z] of [[-50, 20, 1.5], [200, -10, 0.5]] as const) {
+        state = { ...state, scrollX: x, scrollY: y, zoom: { value: z } };
+        await act(async () => { for (const f of scrolls) f(x, y, { value: z }); });
+        expect([ring.style.transform, ring.style.width, ring.style.height]).toEqual(expectRect());
+      }
+      expect(sceneChanges).toEqual([]);
+      expect(await hashNow()).toBe(before);
+      expect(elements.some((e) => String(e.id).includes("outline") || String(e.id).includes("gap"))).toBe(false);
+    } finally {
+      elements.splice(elements.indexOf(arrowEl), 1);
+    }
   });
 });

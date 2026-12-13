@@ -783,6 +783,7 @@ const FEAT = {
   unapproved: "invoice-exports-fc0004", corrupt: "audit-trail-fc0005", building: "checkout-redesign-fc0006",
   closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
   planning: "account-deletion-fc0009", launchLost: "seat-limits-fc0010",
+  copilotClean: "status-page-fc0011", copilotGaps: "webhook-retries-fc0012",
 };
 const featureNamed = (name: string, id: string, goal: string, workspaces = ["acme-api"]) => {
   const r = F.createFeature(FEATURES, { name, goal, workspaces }, ["acme-api", "acme-web", "a-workspace-with-a-deliberately-long-name-to-expose-truncation", "notes"], fixedSuffix(id.slice(-6)));
@@ -799,6 +800,8 @@ const boxEl = (id: string, label: string, x: number, y: number, w = 180, h = 80)
 /** an arrow from the right edge of one box to the left edge of another (null = a loose end) */
 const arrowEl = (id: string, x: number, y: number, dx: number, dy: number, from: string | null, to: string | null) =>
   ({ ...elBase(), id, type: "arrow", x, y, width: Math.abs(dx), height: Math.abs(dy), roundness: { type: 2 }, boundElements: null, points: [[0, 0], [dx, dy]], lastCommittedPoint: null, startBinding: from ? { elementId: from, focus: 0, gap: 6 } : null, endBinding: to ? { elementId: to, focus: 0, gap: 6 } : null, startArrowhead: null, endArrowhead: "arrow", elbowed: false });
+/** HOW-124: an arrow's label — text Excalidraw binds to the arrow (its `containerId`) */
+const arrowLabelEl = (arrowId: string, text: string, cx: number, cy: number) => ({ ...elBase(), id: `${arrowId}-t`, type: "text", x: cx - 4.5 * text.length, y: cy - 10, width: 9 * text.length, height: 20, roundness: null, boundElements: null, text, originalText: text, fontSize: 16, fontFamily: 5, textAlign: "center", verticalAlign: "middle", containerId: arrowId, autoResize: true, lineHeight: 1.25 });
 const noteEl = (id: string, text: string, x: number, y: number) => ({ ...elBase(), id, type: "text", x, y, width: 9.5 * text.length, height: 20, roundness: null, boundElements: null, text, originalText: text, fontSize: 16, fontFamily: 5, textAlign: "left", verticalAlign: "top", containerId: null, autoResize: true, lineHeight: 1.25 });
 /** the three-box picture most features start from: Web → API → Database */
 const threeBoxes = (extra: Record<string, unknown>[] = []) => [
@@ -919,6 +922,35 @@ const bindThree = (id: string) => {
     for (const e of lines) if (e.type === "plan-launch-claimed" || e.type === "plan-launched") e.ts = hourAgo;
     writeFileSync(logPath, lines.map((e) => JSON.stringify(e)).join("\n") + "\n");
   }
+  // HOW-124 (CP-3): the co-pilot's Picture checks — a drawing with no gaps (every arrow labelled,
+  // every box connected), and one with an example of every structural kind, whose picture is
+  // still sound for Approve (so Approve opens the gaps confirm rather than being disabled)
+  featureNamed("Status page", FEAT.copilotClean, "A public status page that shows each service's health from its last check.", ["acme-web"]);
+  await save(FEAT.copilotClean, [
+    ...boxEl("b-web", "Web app", 0, 0), ...boxEl("b-api", "API", 300, 0), ...boxEl("b-db", "Database", 600, 0),
+    { ...arrowEl("a-web-api", 186, 40, 108, 0, "b-web", "b-api"), boundElements: [{ type: "text", id: "a-web-api-t" }] }, arrowLabelEl("a-web-api", "status", 240, 40),
+    { ...arrowEl("a-api-db", 486, 40, 108, 0, "b-api", "b-db"), boundElements: [{ type: "text", id: "a-api-db-t" }] }, arrowLabelEl("a-api-db", "last check", 540, 40),
+  ], null);
+  bindThree(FEAT.copilotClean);
+  featureNamed("Webhook retries", FEAT.copilotGaps, "Retry a failed webhook delivery with backoff, and tell the tenant when it gives up.", ["acme-api"]);
+  await save(FEAT.copilotGaps, [
+    ...boxEl("b-web", "Web app", 0, 0), ...boxEl("b-api", "API", 300, 0),
+    // two unnamed rectangles stacked behind Database (the 2026-12-13 vision-trial pattern)
+    { ...elBase(), id: "r-back", type: "rectangle", x: 566, y: -34, width: 180, height: 80, roundness: { type: 3 }, boundElements: null },
+    { ...elBase(), id: "r-mid", type: "rectangle", x: 583, y: -17, width: 180, height: 80, roundness: { type: 3 }, boundElements: null },
+    ...boxEl("b-db", "Database", 600, 0),
+    ...boxEl("b-notify", "Notifier", 300, 220),
+    arrowEl("a-web-api", 186, 40, 108, 0, "b-web", "b-api"), arrowEl("a-api-db", 486, 40, 108, 0, "b-api", "b-db"),
+    // drawn but not linked, leftward: Database back to API
+    { ...arrowEl("a-db-api", 690, 86, -300, 0, "b-db", "b-api"), height: 50, points: [[0, 0], [-150, 50], [-300, 0]] },
+    // attached at one end only
+    arrowEl("a-db-out", 786, 40, 120, 0, "b-db", null),
+    // back to its own box
+    { ...arrowEl("a-api-loop", 340, -6, 100, 0, "b-api", "b-api"), height: 60, y: -6, points: [[0, 0], [50, -60], [100, 0]] },
+    noteEl("n-retry", "Retry 3 times, then give up", 0, 160),
+  ], null);
+  bindThree(FEAT.copilotGaps);
+  must("bind notifier", F.bindBox(FEATURES, FEAT.copilotGaps, { element_id: "b-notify", name: "Notifier" }));
   // the one shoot.mjs draws on and saves into (Not saved, stale save): kept apart so no other state moves
   featureNamed("Scratch pad", FEAT.scratch, "Somewhere for the capture harness to draw.", ["notes"]);
   await save(FEAT.scratch, threeBoxes(), null);

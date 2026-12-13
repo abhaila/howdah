@@ -27,7 +27,7 @@ import { Row } from "@/components/ui/row";
 import { Textarea } from "@/components/ui/textarea";
 import { Truncate } from "@/components/ui/truncate";
 import {
-  approvalProblems, BOXABLE, latestRevision, linkLabel, resolvePicture, unapprovedChanges,
+  approvalProblems, BOXABLE, boundText, latestRevision, linkLabel, resolvePicture, unapprovedChanges,
   type ApprovalProblem, type Decision, type Scene, type SceneElement,
 } from "../../../core/feature";
 import type { FeatureView } from "../../feature";
@@ -54,8 +54,7 @@ export interface PlanPanelProps {
 
 /** the text Excalidraw bound inside a shape: what a new box is called by default */
 export function labelOf(scene: Scene | null, id: string): string {
-  const t = scene?.elements.find((e) => e.type === "text" && e.containerId === id && e.isDeleted !== true);
-  return typeof t?.text === "string" ? t.text.replace(/\s+/g, " ").trim() : "";
+  return boundText(scene, id);
 }
 
 /** what the current selection can become: a box, a link, or nothing */
