@@ -67,6 +67,25 @@ happens, and drafting from a run is the lowest-effort way in, with no prose to c
 **Priority:** P2
 **Depends on:** HOW-31 phase 1
 
+### Design the Feature page's Proof lens (QA view)
+
+**What:** Lay out the Review tab's Flows/Proof lens: where a flow's plain-English QA case is
+edited, where each step's verdict shows, and where the live frame and the per-step replay sit.
+
+**Why:** Phase 3 cannot be ticketed well without it, and the design review deferred it until the
+S2 spike says what a QA step and a frame look like.
+
+**Pros:** Phase 3 tickets get a real layout. **Cons:** One more design-review pass.
+
+**Context:**
+- Plan: `docs/designs/feature-canvas.md` FC-8 to FC-10, FCD-1 (Review panel), FCD-11 (layout).
+- S2 (eng decision D3) measures Chrome DevTools MCP against `cdp.ts`; that choice shapes the view.
+- Run `/plan-design-review` on the Proof lens as part of S2's acceptance.
+
+**Effort:** S
+**Priority:** P2
+**Depends on:** Feature Canvas spike S2
+
 
 ## Engine (graphs)
 
@@ -107,6 +126,18 @@ sequenced last by D7).
 **Priority:** P3
 **Depends on:** HOW-31 phase 1 shipped, and the drafter eval baseline
 
+
+### Disclose verify.result in the PR description
+
+**What:** `delivery.publish` reads `verify.result` and adds a "Tests run by this PR" section to the PR description.
+
+**Why:** The publish step does not disclose the `verify:run` outcome today (`prompts/delivery.publish.md` v5), so a reviewer cannot tell from the PR whether the suite passed, failed or was not checked.
+
+**Context:** Found in the Feature Canvas eng review (2026-12-13, D17), which moved it out of that plan so implement-ticket's additive regression test stays exact. It changes the publish prompt for every run, so it needs a deliberate version bump and its own test that the rendered diff is exactly the new section. Start at `graphs/delivery.ts` (publish reads) and `prompts/delivery.publish.md`.
+
+**Effort:** S
+**Priority:** P2
+**Depends on:** None
 
 ## Map
 
