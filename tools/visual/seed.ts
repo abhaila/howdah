@@ -190,6 +190,8 @@ function engineFor(id: string, o: TicketOpts): EngineT {
           return ok({ "evidence.items": { outcome: "captured", items, console_file: `${rel}/console.txt`, command: "bun run dev --port 51877", commit: "8c41f0e2b7aa", dirty: false } });
         }
         if (a.nodeId === "delivery.repair_check") return ok({ "repair.changed": true });
+        // HOW-82: pr:auto-merge — a stub saying what the real one does on a default-branch PR
+        if (a.nodeId === "delivery.auto_merge") { say(`auto-merge enabled on ${prUrl}: the forge merges it once its required checks, approvals and merge queue allow\n`); return ok({}); }
         // probe:pr
         const state = o.pr?.(a.visit) ?? "OPEN";
         reconciled(a, { branch, head: a.visit > 1 ? "b77d1c4e90f1" : "8c41f0e2b7aa", forge: { kind: "pr", state, url: prUrl } });

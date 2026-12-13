@@ -138,6 +138,15 @@
         "changesFiles": false,
         "class": "delivery"
       },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {},
+        "class": "delivery"
+      },
       "delivery.drift": {
         "kind": "command",
         "run": "map:drift --since delivery.publish",
@@ -549,6 +558,10 @@
       },
       {
         "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
+        "from": "delivery.auto_merge",
         "to": "delivery.probe_pr"
       },
       {
@@ -823,6 +836,16 @@
           }
         },
         "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary",
+          "deps.prs"
+        ],
+        "writes": {},
         "class": "delivery"
       },
       "delivery.fix_ci": {
@@ -1293,6 +1316,10 @@
         "to": "verify.run"
       },
       {
+        "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
         "from": "delivery.probe_pr",
         "to": "delivery.restack",
         "label": "deps.restack == true",
@@ -1439,7 +1466,7 @@
         "to": "cleanup_pending"
       },
       {
-        "from": "delivery.publish",
+        "from": "delivery.auto_merge",
         "to": "deps.probe"
       },
       {
@@ -1559,6 +1586,15 @@
           }
         },
         "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {},
         "class": "delivery"
       },
       "delivery.fix_ci": {
@@ -1903,6 +1939,10 @@
       },
       {
         "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
+        "from": "delivery.auto_merge",
         "to": "delivery.probe_pr"
       },
       {
@@ -2097,6 +2137,15 @@
           }
         },
         "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {},
         "class": "delivery"
       },
       "delivery.fix_ci": {
@@ -2401,6 +2450,10 @@
       },
       {
         "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
+        "from": "delivery.auto_merge",
         "to": "delivery.probe_pr"
       },
       {

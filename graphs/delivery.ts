@@ -16,6 +16,10 @@
  *        │                   └─ reject ─▶ revise_repairs                    [verifyAfterRepair: false]
  *        └─────────────────────────────────────────────────┘
  *
+ * HOW-82: every `publish → probe_pr` above passes through `delivery.auto_merge` (pr:auto-merge,
+ * engine/executors/auto-merge.ts), which turns on the forge's own auto-merge for a PR whose base
+ * is the default branch. Agents are denied `gh pr merge` (core/harnesses.ts MERGE_DENY).
+ *
  * CHANGES_REQUIRED is GitHub's `reviewDecision` OR review activity newer than the last
  * address_reviews (HOW-70, core/review-activity.ts) — a COMMENTED review, a PR comment, an
  * unresolved thread — since the operator who opens every Howdah PR cannot request changes on
@@ -71,8 +75,10 @@ import type { MapAfter, SliceDrift } from "../engine/slice-map";
 import type { GhostSet } from "../map/ghosts";
 import type { ReviewItem } from "../core/review-activity";
 import { REPAIR_CHANGED_KEY, REPAIR_CHECK_BUILTIN, REPAIR_CHECK_NODE } from "../core/repair-stall";
+import { AUTO_MERGE_BUILTIN, AUTO_MERGE_NODE } from "../core/auto-merge";
 
 export { REPAIR_CHANGED_KEY, REPAIR_CHECK_NODE } from "../core/repair-stall";
+export { AUTO_MERGE_NODE } from "../core/auto-merge";
 
 export type PrState = "OPEN" | "MERGED" | "CLOSED" | "CONFLICTS" | "CI_FAILED" | "CHANGES_REQUIRED";
 
@@ -133,6 +139,9 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
         // HOW-54: it pushes, it does not edit — a publish that changes no file is not a stall
         changesFiles: false,
       },
+      // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR, after every
+      // publish — the publish agent used to do it, and no agent may run `gh pr merge` any more
+      [AUTO_MERGE_NODE]: { kind: "command", run: AUTO_MERGE_BUILTIN, reads: ["publication_summary"], writes: {}, class: "delivery" },
       // no maxVisits: probe_pr ⇄ wait polls on a human reviewer (system-map 0.3)
       // HOW-70: per-visit like pr.state — each probe supersedes the last one's review activity
       "delivery.probe_pr": { kind: "command", run: "probe:pr", reads: ["publication_summary"], writes: { "pr.state": perVisit, "pr.review_activity": perVisit }, class: "delivery" },
@@ -200,7 +209,8 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
       cleanup_pending: { kind: "terminal", outcome: "failed", label: "Worktree retained to preserve local work" },
     },
     edges: [
-      { from: "delivery.publish", to: "delivery.probe_pr" },
+      { from: "delivery.publish", to: AUTO_MERGE_NODE },
+      { from: AUTO_MERGE_NODE, to: "delivery.probe_pr" },
       {
         from: "delivery.probe_pr",
         to: "complete_ticket",

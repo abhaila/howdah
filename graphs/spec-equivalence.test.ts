@@ -56,6 +56,12 @@
  *   HOW-72  implement-ticket and implement-stacked (through stackedFrom): delivery.publish no
  *           longer `requiresAcceptance` — a deliberate behaviour change: the criteria stop
  *           gating publish, and the rows still failing are disclosed in the PR instead.
+ *   HOW-82  implement-ticket, implement-slice, implement-stacked (through stackedFrom),
+ *           improve-codebase: a new
+ *           `delivery.auto_merge` command step (pr:auto-merge, reads publication_summary — and
+ *           deps.prs when stacked — writes nothing) sits between delivery.publish and the next
+ *           step (probe_pr; deps.probe when stacked). The publish agent no longer enables
+ *           auto-merge and no agent may run `gh pr merge`; the harness does it by rule.
  *
  * ONE ENTRY WAS ADDED BY HAND, 2026-10-13 (HOW-57, decision G9): `implement-stacked` is a NEW
  * graph, not a conversion, so it has no pre-conversion shape to be faithful to. Its entry was

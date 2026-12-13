@@ -42,6 +42,8 @@ function deliveryRun(o: { probes: Probe[]; repairCommits?: (node: string, visit:
   const sinces: Array<string | null> = [];
   let probes = 0;
   const real = commandExecutor({
+    // HOW-82: delivery.auto_merge runs for real, its forge reads stubbed so gh is never called
+    autoMerge: { repoView: () => ({ defaultBranch: "main" }), prView: () => null },
     prProbe: (_cwd, _ref, since = null) => {
       sinces.push(since);
       const p = o.probes[Math.min(probes, o.probes.length - 1)]!(since, probes++);

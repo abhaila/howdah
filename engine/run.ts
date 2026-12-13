@@ -374,7 +374,12 @@ export function contextRetriesUsed(events: readonly LoggedEvent[], node: string)
  * be reached. `runs:await` is not here because it never throws for that — it already treats an
  * unreachable forge as "not yet" and waits (engine/executors/await.ts).
  */
-const FORGE_READ_BUILTINS: ReadonlySet<string> = new Set(["probe:pr"]);
+const FORGE_READ_BUILTINS: ReadonlySet<string> = new Set([
+  "probe:pr",
+  // HOW-82: it writes, but only after every read succeeded, and a re-run finds the forge's own
+  // auto-merge request and does nothing — so retrying an unreachable read is as safe as probe:pr's
+  "pr:auto-merge",
+]);
 /** HOW-69: the waits before each automatic forge-read retry — 30s, 2m, 5m, then park */
 export const FORGE_RETRY_BACKOFF_MS: readonly number[] = [30_000, 120_000, 300_000];
 

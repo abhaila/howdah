@@ -16,8 +16,10 @@
  *   every agent step is briefed STACKED by the engine (suffix v8, G8) from those two keys.
  *   delivery.publish runs `stacked.publish` (G3b): delivery.publish, included unchanged, plus
  *       "target deps.base" and "an object summary of your own PRs only" (G2, checked).
- *   publish → deps.probe (runs:await, probe mode) → probe_pr, and the delivery wait comes back
- *       through deps.probe too: before every PR probe the base is re-read.
+ *   publish → auto_merge → deps.probe (runs:await, probe mode) → probe_pr, and the delivery
+ *       wait comes back through deps.probe too: before every PR probe the base is re-read.
+ *   auto_merge (pr:auto-merge, HOW-82) reads `deps.prs` too and never touches them; a PR based
+ *       on another PR's branch is skipped by its own rule — merging a stacked PR is a human decision.
  *   probe_pr's FIRST route is `deps.restack` → delivery.restack (git:restack) — above
  *       CONFLICTS (G4), because resolve_conflicts would rebase onto the target, which is wrong
  *       after a squash merge. A restack conflict goes to delivery.resolve_restack with the exact
@@ -43,8 +45,8 @@ export interface EdgeRef {
  * reroutes an edge fails the drift test instead of silently diverging.
  */
 export const REWIRED_EDGES: readonly EdgeRef[] = [
-  // publish → deps.probe → probe_pr: the base is re-read before the first PR probe too
-  { from: "delivery.publish", to: "delivery.probe_pr" },
+  // publish → auto_merge → deps.probe → probe_pr: the base is re-read before the first PR probe too
+  { from: "delivery.auto_merge", to: "delivery.probe_pr" },
   // wait → deps.probe → probe_pr: …and before every later one
   { from: "delivery.wait", to: "delivery.probe_pr" },
 ];
@@ -80,7 +82,7 @@ const sameEdge = (a: EdgeRef) => (b: EdgeRef) => a.from === b.from && a.to === b
  */
 export function stackedFrom(base: GraphSpec): GraphSpec {
   const entry = base.entry;
-  for (const id of [entry, "delivery.publish", "delivery.probe_pr", "delivery.wait", "delivery.review_repairs"]) nodeOf(base, id);
+  for (const id of [entry, "delivery.publish", "delivery.auto_merge", "delivery.probe_pr", "delivery.wait", "delivery.review_repairs"]) nodeOf(base, id);
 
   const nodes: NodeSpec[] = base.nodes.map((n): NodeSpec => {
     if (n.id === entry && n.kind === "worktree") return { ...n, reads: ["deps.base", "deps.base_tip"] };
@@ -88,6 +90,8 @@ export function stackedFrom(base: GraphSpec): GraphSpec {
       return { ...n, prompt: "stacked.publish", reads: [...n.reads, "deps.base", "deps.prs"] };
     if (n.id === "delivery.probe_pr" && n.kind === "command")
       return { ...n, reads: [...n.reads, "deps.prs"], writes: [...n.writes, "pr.approved"] };
+    // HOW-82: the summary may cite the PRs this one is stacked on — never this run's to touch
+    if (n.id === "delivery.auto_merge" && n.kind === "command") return { ...n, reads: [...n.reads, "deps.prs"] };
     return { ...n };
   });
   nodes.unshift(
@@ -121,7 +125,7 @@ export function stackedFrom(base: GraphSpec): GraphSpec {
     edges.push({ ...e });
   }
   edges.push(
-    { from: "delivery.publish", to: "deps.probe" },
+    { from: "delivery.auto_merge", to: "deps.probe" },
     { from: "delivery.wait", to: "deps.probe" },
     { from: "deps.probe", to: "delivery.probe_pr" },
     { from: "delivery.restack", to: "delivery.resolve_restack", when: { op: "is-not-empty", key: "restack.conflict" } },

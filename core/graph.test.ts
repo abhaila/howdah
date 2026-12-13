@@ -173,7 +173,9 @@ describe("delivery repair routing", () => {
     for (const graph of [implementTicket, improveCodebase]) {
       const reviseEdges = graph.def.edges.filter((edge) => edge.from === "delivery.revise_repairs");
       expect(reviseEdges).toEqual([{ from: "delivery.revise_repairs", to: "delivery.publish" }]);
-      expect(graph.def.edges).toContainEqual({ from: "delivery.publish", to: "delivery.probe_pr" });
+      // HOW-82: publish → auto_merge (pr:auto-merge) → probe_pr
+      expect(graph.def.edges).toContainEqual({ from: "delivery.publish", to: "delivery.auto_merge" });
+      expect(graph.def.edges).toContainEqual({ from: "delivery.auto_merge", to: "delivery.probe_pr" });
     }
   });
 });

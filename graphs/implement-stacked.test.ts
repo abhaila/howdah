@@ -80,9 +80,9 @@ describe("implement-stacked is implement-ticket, stacked — never a silent fork
     expect((d.nodes["delivery.address_reviews"] as { reads: string[] }).reads).toContain("pr.review_activity");
   });
 
-  test("the base is re-read before EVERY PR probe: publish and the wait both go through deps.probe", () => {
+  test("the base is re-read before EVERY PR probe: publish (through auto_merge, HOW-82) and the wait both go through deps.probe", () => {
     const into = implementStacked.def.edges.filter((e) => e.to === "deps.probe").map((e) => e.from).sort();
-    expect(into).toEqual(["delivery.publish", "delivery.wait"]);
+    expect(into).toEqual(["delivery.auto_merge", "delivery.wait"]);
     expect(implementStacked.def.edges.filter((e) => e.to === "delivery.probe_pr").map((e) => e.from)).toEqual(["deps.probe"]);
   });
 });
