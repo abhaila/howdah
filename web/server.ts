@@ -11,7 +11,8 @@
  *   GET  /api/runs/:id/logs        a page of log rows, without the stored event (?limit & ?before seq)
  *   GET  /api/runs/:id/event/:seq  one stored event, for the log row's Raw pane
  *   POST /api/runs                 {graph, inputs, workspace?, name?, overrides?} → launch detached; a bad name is 400 before the spawn (HOW-18)
- *   GET  /api/runs/:id/events?since=N   SSE of events with seq > N
+ *   GET  /api/runs/:id/events?since=N   SSE of events with seq > N, each framed `id: <seq>`;
+ *                                       a Last-Event-ID header (reconnect) beyond N wins (HOW-95)
  *   POST /api/runs/:id/reply       {text?, answers?} → resolveReply (system-map 0.2): 200 + record cleared, or 409 naming
  *                                  the next step. `answers` is the HOW-25 question card's structured pick.
  *   POST /api/runs/:id/comments    {entity_id, text, proposal_id?} → pin a comment to the current proposal round
@@ -1243,7 +1244,13 @@ export function createHowdahServer(opts: ServerOpts) {
       }
 
       if (sub === "events") {
-        let since = Number(url.searchParams.get("since") ?? 0);
+        // HOW-95: resume from the later of the URL's `since` and the browser's Last-Event-ID.
+        // The URL is fixed when the page subscribes, so on an automatic reconnect (server
+        // restart, laptop wake) only the header knows how far this client got — trusting the
+        // URL alone replayed every chunk since page open and the transcript doubled.
+        const fromQuery = Number(url.searchParams.get("since") ?? 0);
+        const fromHeader = Number(req.headers.get("last-event-id") ?? NaN);
+        let since = Math.max(Number.isFinite(fromQuery) ? fromQuery : 0, Number.isFinite(fromHeader) ? fromHeader : 0);
         let timer: ReturnType<typeof setInterval>;
         let unwatch: () => void = () => {};
         // only the bytes appended since the last tick are read (log/write.ts LogTail): a full
@@ -1258,7 +1265,9 @@ export function createHowdahServer(opts: ServerOpts) {
             const push = () => {
               try {
                 for (const e of tail.next().filter((e) => e.seq > since)) {
-                  controller.enqueue(`data: ${JSON.stringify(e)}\n\n`);
+                  // HOW-95: `id:` is what the browser echoes back as Last-Event-ID on reconnect.
+                  // git-live frames carry none, so they never move the resume point.
+                  controller.enqueue(`id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`);
                   since = e.seq;
                 }
               } catch {
