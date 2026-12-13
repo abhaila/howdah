@@ -352,6 +352,13 @@ describe("whereFold: FC-6 link rows and R8", () => {
     const w = whereFold([rev(["api", "queue", "email"], [["a-1", "api", "queue"]])], [child("r1", ["api", "email"], "succeeded", [["c1", "api"], ["c3", "email"]], [["c1", "c3"]])]);
     expect(w.builtNotDrawn).toEqual([{ from: "api", to: "email", run: "r1" }]);
   });
+  test("HOW-116 / S3 point 4: a link to a NEIGHBOUR (reused) component with no bound link is unproven, never 'built, not drawn'", () => {
+    // r1 builds api and only names email as a reused neighbour; no bound link joins api and email
+    const w = whereFold([rev(["api", "queue", "email"], [["a-1", "api", "queue"]])], [
+      child("r1", ["api"], "succeeded", [["c1", "api"], ["e-ref", "email", "reused"]], [["c1", "e-ref"]]),
+    ]);
+    expect(w.builtNotDrawn).toEqual([]);
+  });
   test("no revision judges nothing", () => {
     expect(whereFold([], [child("r1", [], "succeeded", [["c", "x"]])])).toEqual({ boxes: {}, links: [], builtNotDrawn: [], removedAfterBuild: [], outsidePicture: [], unassigned: [] });
   });
