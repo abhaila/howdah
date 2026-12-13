@@ -57,8 +57,8 @@ interface Fold {
   size: number;
   /** bytes consumed — always at a line boundary */
   offset: number;
-  /** an unterminated final line, held until its newline arrives */
-  pending: string;
+  /** an unterminated final line, held as raw BYTES until its newline arrives (HOW-93) */
+  pending: Buffer;
   /** every non-chunk event, in order */
   events: LoggedEvent[];
   lastAt: string | null;
@@ -67,7 +67,7 @@ interface Fold {
   costPartial: boolean;
 }
 
-const fresh = (): Fold => ({ size: 0, offset: 0, pending: "", events: [], lastAt: null, lastAgentAt: null, cost: 0, costPartial: false });
+const fresh = (): Fold => ({ size: 0, offset: 0, pending: Buffer.alloc(0), events: [], lastAt: null, lastAgentAt: null, cost: 0, costPartial: false });
 
 function absorb(f: Fold, e: LoggedEvent): void {
   f.lastAt = e.ts;
@@ -83,8 +83,12 @@ function absorb(f: Fold, e: LoggedEvent): void {
   f.events.push(e);
 }
 
-/** read [from, to) of a file as utf8 */
-function readRange(path: string, from: number, to: number): string {
+/**
+ * read [from, to) of a file as BYTES. Decoding a range on its own turns a character cut at
+ * either end into U+FFFD, and an offset counted from that text drifts (HOW-93); only whole
+ * newline-terminated lines are decoded.
+ */
+function readRange(path: string, from: number, to: number): Buffer {
   const fd = openSync(path, "r");
   try {
     const buf = Buffer.alloc(to - from);
@@ -94,7 +98,7 @@ function readRange(path: string, from: number, to: number): string {
       if (n === 0) break;
       got += n;
     }
-    return buf.subarray(0, got).toString("utf8");
+    return buf.subarray(0, got);
   } finally {
     closeSync(fd);
   }
@@ -120,25 +124,28 @@ export class BoardCache {
     const fd = openSync(path, "r");
     let size: number;
     try { size = fstatSync(fd).size; } finally { closeSync(fd); }
-    if (size < f.offset + Buffer.byteLength(f.pending)) f = fresh(); // the log shrank: refold
-    if (size > f.offset + Buffer.byteLength(f.pending)) {
-      const start = f.offset + Buffer.byteLength(f.pending);
-      const text = f.pending + readRange(path, start, size);
-      const lines = text.split("\n");
-      const tail = lines.pop() ?? ""; // "" when the read ended on a newline
-      for (const line of lines) {
-        f.offset += Buffer.byteLength(line) + 1;
+    let start = f.offset + f.pending.length;
+    if (size < start) { f = fresh(); start = 0; } // the log shrank: refold
+    if (size > start) {
+      // split on the newline BYTE and count offsets in bytes, so a multi-byte character cut
+      // by the previous read is decoded whole once its line is complete (HOW-93)
+      const data = Buffer.concat([f.pending, readRange(path, start, size)]);
+      let pos = 0;
+      for (let nl = data.indexOf(0x0a, pos); nl !== -1; nl = data.indexOf(0x0a, pos)) {
+        const line = data.toString("utf8", pos, nl);
+        f.offset += nl - pos + 1;
+        pos = nl + 1;
         if (!line) continue;
         try { absorb(f, JSON.parse(line) as LoggedEvent); } catch { /* a corrupt middle line: readLog would throw; the board skips it */ }
       }
-      f.pending = tail;
+      f.pending = Buffer.from(data.subarray(pos)); // a copy: the fold must not pin the whole read
     }
     f.size = size;
     this.folds.set(path, f);
     // a whole-but-unterminated final line is a real event (readLog parses it); a torn one is not
     let provisional: LoggedEvent | null = null;
-    if (f.pending) {
-      try { provisional = JSON.parse(f.pending) as LoggedEvent; } catch { provisional = null; }
+    if (f.pending.length) {
+      try { provisional = JSON.parse(f.pending.toString("utf8")) as LoggedEvent; } catch { provisional = null; }
     }
     return { ...f, provisional };
   }
