@@ -30,7 +30,7 @@
  * map:reextract, map:drift — system-map 1c, engine/executors/map.ts) dispatch from here too,
  * as does `runs:launch` (HOW-23, engine/executors/launch.ts), `verify:run` (HOW-12,
  * engine/executors/verify.ts), HOW-57's `runs:await` / `git:restack` (await.ts, restack.ts) and
- * HOW-75's `repair:changed` (repair-check.ts), HOW-115's `feature:check-claim` (feature-claim.ts). The spawn/stream/timeout half lives in ./shell.ts, shared with
+ * HOW-75's `repair:changed` (repair-check.ts), HOW-115's `feature:check-claim` (feature-claim.ts), HOW-126's `feature:scene` (feature-scene.ts). The spawn/stream/timeout half lives in ./shell.ts, shared with
  * verify:run. HOW-82's `pr:auto-merge` (auto-merge.ts) enables the forge's auto-merge after a publish.
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -51,6 +51,7 @@ import { newReviewActivity, parsePrUrl, reviewCutoff, REVIEW_ACTIVITY_QUERY, typ
 import { repairStall, type RepairStall } from "../../core/repair-stall";
 import { isRepairCheckBuiltin, repairCheckBuiltinExecutor } from "./repair-check";
 import { featureClaimBuiltinExecutor, isFeatureClaimBuiltin, type FeatureClaimBuiltinOpts } from "./feature-claim";
+import { featureSceneBuiltinExecutor, isFeatureSceneBuiltin, type FeatureSceneBuiltinOpts } from "./feature-scene";
 import { graphsCatalogBuiltinExecutor, isGraphsCatalogBuiltin, type GraphsCatalogBuiltinOpts } from "./catalog";
 
 export { type WorktreeRecord, worktreeRecordPath, readWorktreeRecord, effectiveCwd } from "./worktree-record";
@@ -437,6 +438,8 @@ export interface CommandExecutorOpts {
   autoMerge?: AutoMergeBuiltinOpts;
   /** HOW-115: where `feature:check-claim` reads a feature's log */
   featureClaim?: FeatureClaimBuiltinOpts;
+  /** HOW-126: where `feature:scene` reads a feature's log, scenes and previews */
+  featureScene?: FeatureSceneBuiltinOpts;
 }
 
 /**
@@ -488,6 +491,7 @@ export function commandExecutor(opts: CommandExecutorOpts = {}): Executor {
   const repairCheckBuiltin = repairCheckBuiltinExecutor();
   const autoMergeBuiltin = autoMergeBuiltinExecutor(opts.autoMerge);
   const featureClaimBuiltin = featureClaimBuiltinExecutor(opts.featureClaim);
+  const featureSceneBuiltin = featureSceneBuiltinExecutor(opts.featureScene);
   return async (args) => {
     const { nodeId, def, visit, cwd, log, reads } = args;
     if (def.kind !== "command") throw new Error("commandExecutor on non-command node");
@@ -514,6 +518,8 @@ export function commandExecutor(opts: CommandExecutorOpts = {}): Executor {
     if (isAutoMergeBuiltin(def.run)) return autoMergeBuiltin(args);
     // HOW-115 (R18): `feature:check-claim` — a plan given a feature runs only if the feature claimed it
     if (isFeatureClaimBuiltin(def.run)) return featureClaimBuiltin(args);
+    // HOW-126 (CP-2): `feature:scene` — the co-pilot's drawing and history, before every turn
+    if (isFeatureSceneBuiltin(def.run)) return featureSceneBuiltin(args);
     const workDir = effectiveCwd(log.path, cwd);
     const declared = Object.keys(def.writes ?? {});
     let index = 0;

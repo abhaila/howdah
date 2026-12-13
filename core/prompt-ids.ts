@@ -2,6 +2,7 @@
 export type PromptId =
   | "checkout.pull_pr"
   | "complete_ticket"
+  | "copilot.turn"
   | "delivery.address_reviews"
   | "delivery.fix_ci"
   | "delivery.publish"
@@ -49,6 +50,7 @@ export type PromptId =
 export const PROMPT_IDS = [
   "checkout.pull_pr",
   "complete_ticket",
+  "copilot.turn",
   "delivery.address_reviews",
   "delivery.fix_ci",
   "delivery.publish",

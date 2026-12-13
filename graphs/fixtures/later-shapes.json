@@ -1,0 +1,65 @@
+{
+  "question-feature": {
+    "name": "question-feature",
+    "description": "The Feature co-pilot: questions a feature's drawing one question at a time, on the Feature page, until the picture is complete and you can explain it",
+    "entry": "feature.scene",
+    "inputs": [
+      "feature"
+    ],
+    "optionalInputs": {
+      "opening_answer": ""
+    },
+    "pageScopedParks": [
+      "awaiting-answer"
+    ],
+    "midTurnAsks": "refuse",
+    "nodes": {
+      "copilot.turn": {
+        "kind": "agent",
+        "prompt": "copilot.turn",
+        "readOnly": true,
+        "awaitsAnswer": true,
+        "reads": [
+          "feature.scene",
+          "copilot.history"
+        ],
+        "writes": {
+          "copilot.question": {
+            "scope": "per-visit"
+          },
+          "copilot.turn": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "copilot"
+      },
+      "feature.scene": {
+        "kind": "command",
+        "run": "feature:scene",
+        "reads": [
+          "feature"
+        ],
+        "writes": {
+          "copilot.history": {
+            "scope": "per-visit"
+          },
+          "feature.scene": {
+            "scope": "per-visit"
+          }
+        },
+        "changesFiles": false,
+        "class": "copilot"
+      }
+    },
+    "edges": [
+      {
+        "from": "feature.scene",
+        "to": "copilot.turn"
+      },
+      {
+        "from": "copilot.turn",
+        "to": "feature.scene"
+      }
+    ]
+  }
+}

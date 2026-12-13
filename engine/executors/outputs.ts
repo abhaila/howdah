@@ -18,6 +18,7 @@ import { VERIFY_RESULT_KEY } from "../../core/verify";
 import { REPRO_KEY, reproProblem } from "../../core/repro";
 import { asGraphsCatalog, GRAPH_DRAFT_KEY, GRAPHS_CATALOG_KEY } from "../../core/catalog";
 import { checkGraphDraft, type MaterialiseBodies } from "../../core/graph-spec";
+import { COPILOT_TURN_KEY, copilotTurnProblem } from "../../core/copilot";
 
 /**
  * Asked as a follow-up turn when the final message arrived without the contract. Observed
@@ -72,6 +73,8 @@ export function checkWrites(writes: Record<string, unknown>, reads: Record<strin
   if (GRAPH_DRAFT_KEY in writes) return graphDraftProblem(writes[GRAPH_DRAFT_KEY], reads, deps);
   // HOW-85: the reproduction spec must name a committed test and a command that runs it
   if (REPRO_KEY in writes) return reproProblem(writes[REPRO_KEY]);
+  // HOW-126 (CP-4): the co-pilot's one question, its kind and what it is about; levels stay empty
+  if (COPILOT_TURN_KEY in writes) return copilotTurnProblem(writes, reads);
   if (ACCEPTANCE_KEY in writes) {
     const evidence = asEvidenceResult(reads[EVIDENCE_KEY]);
     return acceptanceProblem(writes[ACCEPTANCE_KEY], {

@@ -56,6 +56,7 @@ import { includeRefs, templateReads } from "./template-refs";
 import { REPAIR_CHECK_BUILTIN, REPAIR_CHECK_PRODUCES, REPAIR_CHECK_READS } from "./repair-stall";
 import { AUTO_MERGE_BUILTIN, AUTO_MERGE_PRODUCES, AUTO_MERGE_READS } from "./auto-merge";
 import { FEATURE_CLAIM_BUILTIN, FEATURE_CLAIM_PRODUCES, FEATURE_CLAIM_READS } from "./feature";
+import { FEATURE_SCENE_BUILTIN, FEATURE_SCENE_PRODUCES, FEATURE_SCENE_READS } from "./copilot";
 import { ACCEPTANCE_KEY } from "./acceptance";
 
 export const SPEC_VERSION = 1;
@@ -363,6 +364,8 @@ export const COMMAND_BUILTINS: Array<{ run: string; label: string; produces: str
   { run: AUTO_MERGE_BUILTIN, label: "Turn on the forge's auto-merge", produces: [...AUTO_MERGE_PRODUCES], reads: [...AUTO_MERGE_READS] },
   // HOW-115 (R18): a plan given a feature runs only if the feature's log claimed this run's id
   { run: FEATURE_CLAIM_BUILTIN, label: "Check this plan was launched from its feature", produces: [...FEATURE_CLAIM_PRODUCES], reads: [...FEATURE_CLAIM_READS] },
+  // HOW-126 (CP-2): the co-pilot's drawing as text, its gaps and picture, and the question history
+  { run: FEATURE_SCENE_BUILTIN, label: "Read a feature's drawing for the co-pilot", produces: [...FEATURE_SCENE_PRODUCES], reads: [...FEATURE_SCENE_READS] },
 ];
 
 /** A worktree CLEAN-UP step emits these two facts and no others (engine/executors/worktree.ts). */
