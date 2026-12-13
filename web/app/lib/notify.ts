@@ -101,15 +101,24 @@ function post(news: RunNews, onClick: () => void): boolean {
   }
 }
 
-/** Post a notification for each run that is news, if one may be shown. Returns how many were. */
-export function notifyRuns(fresh: readonly string[], info: Readonly<Record<string, { name: string; body: string; href?: string } | undefined>>): number {
-  if (fresh.length === 0 || typeof document === "undefined") return 0;
+/**
+ * Post a notification for each run that is news, if one may be shown. Returns the ids of the
+ * runs a notification was actually posted for — what the viewer may then acknowledge to the
+ * server as shown (HOW-94, lib/attention-ack.ts).
+ */
+export function postRuns(fresh: readonly string[], info: Readonly<Record<string, { name: string; body: string; href?: string } | undefined>>): string[] {
+  if (fresh.length === 0 || typeof document === "undefined") return [];
   const news = decideNotify(fresh, info, {
     permission: notifyPermission(),
     visible: document.visibilityState === "visible",
     focused: typeof document.hasFocus === "function" ? document.hasFocus() : true,
   });
-  return news.filter((n) => post(n, () => navigate(n.href ?? runAskHref(n.id)))).length;
+  return news.filter((n) => post(n, () => navigate(n.href ?? runAskHref(n.id)))).map((n) => n.id);
+}
+
+/** Post a notification for each run that is news, if one may be shown. Returns how many were. */
+export function notifyRuns(fresh: readonly string[], info: Readonly<Record<string, { name: string; body: string; href?: string } | undefined>>): number {
+  return postRuns(fresh, info).length;
 }
 
 /** Settings' "Send a test notification": shown even while the page is focused — that is the point of a test. */

@@ -25,6 +25,7 @@ import { PROPOSALS_CHANGED } from "@/lib/types";
 import { getJSON, installApiToken } from "@/lib/net";
 import { navigate } from "@/lib/nav";
 import { observeAsks } from "@/lib/attention-sound";
+import { ackAttention, decideAck, pageEnv } from "@/lib/attention-ack";
 import { startPresence } from "@/lib/presence";
 import { useRouteFocus } from "@/lib/page";
 import { useMediaQuery } from "@/lib/hooks";
@@ -219,6 +220,8 @@ export function App() {
   // call the same run new on alternate polls.
   const [waiting, setWaiting] = useState(0);
   const listed = useRef<string[]>([]);
+  // HOW-94: record ids this tab has acknowledged as shown, so each is sent once
+  const acked = useRef<Set<string>>(new Set());
   useEffect(() => startPresence(), []);
   useEffect(() => {
     const load = () => getJSON<InboxItem[]>("/api/attention").then((i) => {
@@ -228,6 +231,13 @@ export function App() {
         waiting: now,
         cleared: listed.current.filter((id) => !now.includes(id)),
         info: Object.fromEntries(i.map((x) => [x.run, { name: x.run, body: x.reason, ...(x.href === null ? { href: "/attention" } : {}) }])),
+      }).then((announced) => {
+        // HOW-94: tell the server which asks this tab showed; one it does not hear about is
+        // re-rung through the OS, and in time escalated to Slack
+        const ids = decideAck(i, announced, pageEnv(), acked.current);
+        if (ids.length === 0) return;
+        for (const id of ids) acked.current.add(id);
+        void ackAttention(ids).then((ok) => { if (!ok) for (const id of ids) acked.current.delete(id); });
       });
       listed.current = now;
     }).catch(() => setWaiting(0));

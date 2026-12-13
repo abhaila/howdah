@@ -28,6 +28,7 @@
  *   GET  /api/runs/:id/report      HOW-78: the run report, one self-contained HTML page derived from the log (?download=1 → attachment)
  *   GET  /api/local-prompts/:id    HOW-22: the body of a prompt a builder graph owns
  *   GET  /api/attention            HOW-20: the needs-you inbox — every pending ask with its run, reason and wait
+ *   POST /api/attention/ack        {ids} → HOW-94: the viewer showed these asks; stamps acknowledged_at (an unknown id is ignored)
  *   GET  /api/ready                HOW-67: the quiet "Ready for you" tier — finished drafts neither saved nor discarded
  *   (system-map 1a: the same engine/control.ts functions as the CLI verbs; 400 on a malformed
  *   body, 409 {error, code} on a refusal)
@@ -692,6 +693,22 @@ export function createHowdahServer(opts: ServerOpts) {
 
       if (url.pathname === "/api/attention" && req.method === "GET")
         return json(inboxItems({ runsDir: opts.runsDir, attentionDir: opts.attentionDir, readRunEvents: board.eventsWithoutChunks }));
+      /**
+       * HOW-94: the viewer says it SHOWED these attention records. A record whose first ring was
+       * left to the viewer and is not acknowledged within VIEWER_ACK_MS is re-rung through the OS
+       * by the watchdog, and an unacknowledged one is escalated to Slack. A POST, so
+       * guardRequest has already demanded the token, a same-origin Origin and a JSON body — an
+       * acknowledgement silences a ring, which is exactly what a supervised agent must not be
+       * able to do unasked. An id with no record (answered meanwhile) is skipped, not a 404.
+       */
+      if (url.pathname === "/api/attention/ack" && req.method === "POST") {
+        const body = (await req.json().catch(() => null)) as { ids?: unknown } | null;
+        const ids = body?.ids;
+        if (!Array.isArray(ids) || ids.length > 100 || !ids.every((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 512))
+          return json({ error: "ids must be an array of at most 100 attention record ids" }, 400);
+        const center = new AttentionCenter(opts.attentionDir, []);
+        return json({ ok: true, acknowledged: ids.filter((id) => center.acknowledge(id)) });
+      }
       /**
        * HOW-67: the QUIET tier — finished drafts nobody has saved or discarded. A separate route
        * on purpose: /api/attention is the list the watchdog rings by, and keeping this out of it

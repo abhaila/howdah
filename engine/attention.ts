@@ -20,11 +20,23 @@
  *      executor's permission ask and the park that follows it are one situation. And a
  *      record whose run stopped needing a human is resolved by the watchdog rather than
  *      re-rung forever; see engine/attention-inbox.ts for who answers that question.
+ *
+ * HOW-94 added the fourth, because the D18 deferral (engine/viewer-presence.ts) swallowed
+ * every reminder while a viewer tab stayed open:
+ *
+ *   4. Only the FIRST ring of a record may be left to the viewer. A reminder (any ring of a
+ *      record that already rang) always goes through the OS. And a first ring left to the
+ *      viewer must be ACKNOWLEDGED by it (`acknowledge`, POST /api/attention/ack) within
+ *      VIEWER_ACK_MS, or `reRaise` treats it as missed and the OS rings it. A record nobody
+ *      has acknowledged after SLACK_ESCALATE_AFTER_MS is escalated to the Slack webhook
+ *      (`escalate`, driven by watchdog/check.ts so it survives kill -9). Records are written
+ *      temp-then-rename (engine/atomic-write.ts) and `pending()` skips a torn one.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { howdahHome, loadConfig } from "../config/config";
-import { readPresence, viewerDelivers, viewerMissedIt, type ViewerPresence } from "./viewer-presence";
+import { writeFileAtomic } from "./atomic-write";
+import { readPresence, viewerDelivers, type ViewerPresence } from "./viewer-presence";
 
 export interface AttentionRecord {
   id: string; // `${run}:${node}:${visit}`
@@ -39,20 +51,34 @@ export interface AttentionRecord {
   /**
    * `viewer` when the OS banner was skipped because an open viewer announces the ask itself
    * (HOW-68 D18, engine/viewer-presence.ts). It still counts as notified — the browser's
-   * notification is the delivery — but `reRaise` re-opens it the moment the viewer is shown
-   * not to have been there, so the watchdog rings through the OS path after all.
+   * notification is the delivery — but `reRaise` re-opens it when the viewer has not
+   * acknowledged it within VIEWER_ACK_MS (HOW-94), so the watchdog rings through the OS path.
    *
    * `suppressed` when every notifier deliberately posted nothing because notifications are off
    * in this process (HOW-106, `notificationsOff`). The ring is still RECORDED and stamped, so a
    * test can assert it and the watchdog treats it as delivered under the usual re-ring timer.
    */
   notified_via?: "viewer" | "suppressed";
+  /**
+   * HOW-94: when an open viewer told the server it SHOWED this record (POST
+   * /api/attention/ack). It cancels the missed-viewer re-ring and the Slack escalation; it
+   * does not cancel the OS reminders, which always ring.
+   */
+  acknowledged_at?: string;
+  /** HOW-94: when the record was escalated to Slack; absent = never posted there */
+  escalated_at?: string;
 }
 
 export interface Notification {
   title: string;
   body: string;
   link: string;
+  /**
+   * HOW-94: a ring of a record that has rung before. A reminder exists because the first ring
+   * was not acted on, so it is never left to the viewer — the browser does not notify twice
+   * for one ask, and an open tab is no proof anyone is in front of it.
+   */
+  reminder?: boolean;
 }
 
 /** where the viewer lives when nothing at all says otherwise — the base of every deep link */
@@ -156,6 +182,7 @@ export function resolveViewerBase(home: string, env: Record<string, string | und
  * D18: and it does not ring at all while an open viewer will announce the ask itself — see
  * engine/viewer-presence.ts. It returns `"viewer"` then, so the record can say who was trusted
  * with the delivery. `spawn` is injectable so the decision is testable without a banner.
+ * HOW-94: only a FIRST ring may be left to the viewer; a reminder always rings here.
  *
  * HOW-106: and it spawns nothing while `notificationsOff()` — it returns `"suppressed"` so the
  * record still says it rang. This is the ONE place a banner is posted, and every call site
@@ -172,7 +199,7 @@ export function makeOsNotifier(opts: {
 } = {}): Notifier {
   return async (n) => {
     const home = opts.home ?? howdahHome();
-    if (viewerDelivers(readPresence(home), opts.clock?.() ?? new Date())) return "viewer";
+    if (!n.reminder && viewerDelivers(readPresence(home), opts.clock?.() ?? new Date())) return "viewer";
     if (notificationsOff(opts.env ?? process.env)) return "suppressed";
     let sound = false;
     try { sound = loadConfig(home).chime === true; } catch { /* deliver silently */ }
@@ -183,12 +210,24 @@ export function makeOsNotifier(opts: {
 
 export const osNotifier: Notifier = makeOsNotifier();
 
-export const slackNotifier = (webhookUrl: string): Notifier => async (n) => {
-  await fetch(webhookUrl, {
+/**
+ * The escalation step (HOW-94): one POST to the operator's Slack incoming webhook
+ * (config.json `slackWebhook`, set in Settings). It is not in any first-ring notifier list —
+ * watchdog/check.ts calls it through `AttentionCenter.escalate` for records nobody has
+ * acknowledged. A non-2xx answer THROWS, so the record stays unescalated and the next tick
+ * retries; notifications off (HOW-106) posts nothing and says so.
+ */
+export const slackNotifier = (
+  webhookUrl: string,
+  opts: { fetch?: typeof fetch; env?: Record<string, string | undefined> } = {},
+): Notifier => async (n) => {
+  if (notificationsOff(opts.env ?? process.env)) return "suppressed";
+  const res = await (opts.fetch ?? fetch)(webhookUrl, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: `*${n.title}*\n${n.body}\n${n.link}` }),
   });
+  if (!res.ok) throw new Error(`Slack webhook answered ${res.status}`);
 };
 
 export function formatWait(sinceIso: string, now: Date): string {
@@ -206,6 +245,16 @@ export function formatWait(sinceIso: string, now: Date): string {
  * durability is never traded for quiet — only the second ring is skipped.
  */
 export const NOTIFY_COOLDOWN_MS = 10 * 60_000;
+
+/**
+ * HOW-94: a first ring left to the viewer must be acknowledged inside this window. The viewer
+ * polls the inbox every 5s and acknowledges on the poll that announced it, so a minute is
+ * twelve chances; past it, nobody showed the ask and the OS rings it.
+ */
+export const VIEWER_ACK_MS = 60_000;
+
+/** HOW-94: a record nobody has acknowledged for this long is escalated to Slack, once */
+export const SLACK_ESCALATE_AFTER_MS = 15 * 60_000;
 
 
 /**
@@ -229,8 +278,6 @@ export class AttentionCenter {
       viewerBase?: string;
       clock?: () => Date;
       notifyCooldownMs?: number;
-      /** the viewer's presence, for `reRaise`; default: viewer.json beside the attention dir */
-      presence?: () => ViewerPresence | null;
     } = {},
   ) {
     mkdirSync(dir, { recursive: true });
@@ -243,10 +290,6 @@ export class AttentionCenter {
   private viewerBase(): string {
     // the attention dir is `$HOWDAH_HOME/attention`, so its parent is the home viewer.json is in
     return this.opts.viewerBase ?? resolveViewerBase(dirname(this.dir));
-  }
-
-  private presence(): ViewerPresence | null {
-    return this.opts.presence ? this.opts.presence() : readPresence(dirname(this.dir));
   }
 
   private path(id: string): string {
@@ -273,8 +316,10 @@ export class AttentionCenter {
         : `${this.viewerBase()}/run/${input.run}#needs-input`,
       ...(prior?.notified_at ? { notified_at: prior.notified_at } : {}),
       ...(prior?.notified_via ? { notified_via: prior.notified_via } : {}),
+      ...(prior?.acknowledged_at ? { acknowledged_at: prior.acknowledged_at } : {}),
+      ...(prior?.escalated_at ? { escalated_at: prior.escalated_at } : {}),
     };
-    writeFileSync(this.path(id), JSON.stringify(record, null, 2));
+    this.write(record);
     const cooldown = this.opts.notifyCooldownMs ?? NOTIFY_COOLDOWN_MS;
     const rang = prior?.notified_at ? this.now().getTime() - new Date(prior.notified_at).getTime() : Infinity;
     if (rang >= cooldown) await this.notify(record);
@@ -296,19 +341,9 @@ export class AttentionCenter {
   async notify(records: AttentionRecord | AttentionRecord[]): Promise<void> {
     const list = Array.isArray(records) ? records : [records];
     if (list.length === 0) return;
-    const first = list[0]!;
-    const one = (r: AttentionRecord) => `${r.run} · ${r.node}`;
-    const n: Notification = list.length === 1
-      ? {
-          title: `Howdah needs you — ${one(first)}`,
-          body: `${first.reason} · ${formatWait(first.raised_at, this.now())}`,
-          link: first.deep_link,
-        }
-      : {
-          title: `Howdah needs you — ${list.length} runs`,
-          body: list.map((r) => `${one(r)} · ${formatWait(r.raised_at, this.now())}`).join(", "),
-          link: `${this.viewerBase()}/attention`,
-        };
+    // HOW-94: a batch holding any record that has rung before is a reminder, and a reminder is
+    // never left to the viewer (makeOsNotifier)
+    const n: Notification = { ...this.message(list), ...(list.some((r) => !!r.notified_at) ? { reminder: true } : {}) };
     const results: (void | "viewer" | "suppressed")[] = [];
     for (const fire of this.notifiers) results.push(await fire(n));
     const suppressed = results.length > 0 && results.every((r) => r === "suppressed");
@@ -325,8 +360,77 @@ export class AttentionCenter {
       if (suppressed) r.notified_via = "suppressed";
       else if (deferred) r.notified_via = "viewer";
       else delete r.notified_via;
-      writeFileSync(this.path(r.id), JSON.stringify(r, null, 2));
+      this.write(r);
     }
+  }
+
+  /** the one wording of a ring — one record names itself, several are counted and link the inbox */
+  private message(list: AttentionRecord[]): Notification {
+    const first = list[0]!;
+    const one = (r: AttentionRecord) => `${r.run} · ${r.node}`;
+    return list.length === 1
+      ? {
+          title: `Howdah needs you — ${one(first)}`,
+          body: `${first.reason} · ${formatWait(first.raised_at, this.now())}`,
+          link: first.deep_link,
+        }
+      : {
+          title: `Howdah needs you — ${list.length} runs`,
+          body: list.map((r) => `${one(r)} · ${formatWait(r.raised_at, this.now())}`).join(", "),
+          link: `${this.viewerBase()}/attention`,
+        };
+  }
+
+  /**
+   * Write a record atomically, keeping the acknowledgement and escalation stamps that landed
+   * on disk meanwhile: the viewer's server acknowledges from ANOTHER process, and a ring
+   * written from a copy read before that must not erase it.
+   *
+   * The read and the rename are not locked across processes, so an acknowledgement that lands
+   * between them can still be lost. Accepted: the cost is one extra OS ring at the VIEWER_ACK_MS
+   * check, the safe failure, and a stamp is never wrongly SET. A lock would add a stale-lock
+   * failure mode to the path that must still ring after kill -9.
+   */
+  private write(r: AttentionRecord): void {
+    const disk = this.read(r.id);
+    if (disk?.acknowledged_at && !r.acknowledged_at) r.acknowledged_at = disk.acknowledged_at;
+    if (disk?.escalated_at && !r.escalated_at) r.escalated_at = disk.escalated_at;
+    writeFileAtomic(this.path(r.id), JSON.stringify(r, null, 2));
+  }
+
+  /**
+   * HOW-94: an open viewer showed this record. Idempotent — the first acknowledgement's time
+   * stands. False for an id with no record (answered and resolved meanwhile), which is not
+   * an error: there is nothing left to acknowledge.
+   */
+  acknowledge(id: string): boolean {
+    const r = this.read(id);
+    if (!r) return false;
+    if (r.acknowledged_at) return true;
+    r.acknowledged_at = this.now().toISOString();
+    this.write(r);
+    return true;
+  }
+
+  /**
+   * HOW-94: escalate every pending record nobody has acknowledged for `afterMs` — ONE message
+   * for the lot, through `notifier` (the Slack webhook) — and stamp `escalated_at` so it is
+   * posted once. A throw leaves them unstamped for the next tick. Returns the ids escalated.
+   */
+  async escalate(afterMs: number, notifier: Notifier): Promise<string[]> {
+    const now = this.now().getTime();
+    const list = this.pending().filter(
+      (r) => !r.acknowledged_at && !r.escalated_at && now - new Date(r.raised_at).getTime() >= afterMs,
+    );
+    if (list.length === 0) return [];
+    const result = await notifier(this.message(list));
+    if (result === "suppressed") return [];
+    const at = this.now().toISOString();
+    for (const r of list) {
+      r.escalated_at = at;
+      this.write(r);
+    }
+    return list.map((r) => r.id);
   }
 
   private read(id: string): AttentionRecord | null {
@@ -347,7 +451,16 @@ export class AttentionCenter {
     if (!existsSync(this.dir)) return [];
     return readdirSync(this.dir)
       .filter((f) => f.endsWith(".json"))
-      .map((f) => JSON.parse(readFileSync(join(this.dir, f), "utf8")) as AttentionRecord)
+      // HOW-94: a torn record is skipped, not thrown — one bad file must not take down the
+      // watchdog tick and the inbox for every other ask. The next raise rewrites it.
+      .flatMap((f) => {
+        try {
+          const r = JSON.parse(readFileSync(join(this.dir, f), "utf8")) as AttentionRecord | null;
+          return r && typeof r.id === "string" && typeof r.raised_at === "string" ? [r] : [];
+        } catch {
+          return [];
+        }
+      })
       // raised_at ties within a millisecond, and readdir order is the filesystem's (APFS sorts,
       // ext4 does not) — the id breaks the tie so the inbox reads the same everywhere
       .sort((a, b) => a.raised_at.localeCompare(b.raised_at) || a.id.localeCompare(b.id));
@@ -373,9 +486,11 @@ export class AttentionCenter {
         this.resolve(r.id);
         continue;
       }
-      // D18: a ring left to a viewer that then never beat again was delivered by nobody. It is
-      // due NOW, and by then the presence is stale, so the notifier rings through the OS path.
-      const missed = r.notified_via === "viewer" && !!r.notified_at && viewerMissedIt(this.presence(), r.notified_at, this.now());
+      // HOW-94: a ring left to the viewer that the viewer never acknowledged was shown by
+      // nobody (an open tab beating is no proof — HOW-68's rule read it as one). It is due NOW,
+      // and as a reminder it cannot be left to the viewer again, so it rings through the OS.
+      const missed = r.notified_via === "viewer" && !!r.notified_at && !r.acknowledged_at
+        && now - new Date(r.notified_at).getTime() >= VIEWER_ACK_MS;
       if (!r.notified_at || missed || now - new Date(r.notified_at).getTime() >= reNotifyAfterMs) due.push(r);
     }
     return due;
@@ -391,7 +506,7 @@ export interface Heartbeat {
 
 export function writeHeartbeat(path: string, clock: () => Date = () => new Date(), pid = process.pid): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ pid, at: clock().toISOString() } satisfies Heartbeat));
+  writeFileAtomic(path, JSON.stringify({ pid, at: clock().toISOString() } satisfies Heartbeat));
 }
 
 export function readHeartbeat(path: string): Heartbeat | null {

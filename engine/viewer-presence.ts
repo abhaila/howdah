@@ -24,11 +24,15 @@
  *     looking at the amber glyph and the count). The OS banner is skipped then too — a banner
  *     over the screen that already says it is the alarm said twice.
  *   - A viewer that closed just before the ask still looks fresh for up to VIEWER_FRESH_MS and
- *     delivers nothing. `viewerMissedIt` is the proof the watchdog uses to ring through the OS
- *     after all: a viewer that never beat again after the ask was not there to announce it.
+ *     delivers nothing — and an open tab nobody is in front of keeps beating forever. So
+ *     presence decides only the FIRST ring (HOW-94): the viewer must then acknowledge the
+ *     record it showed (POST /api/attention/ack), and one not acknowledged within
+ *     VIEWER_ACK_MS is re-rung through the OS by the watchdog (engine/attention.ts). Every
+ *     reminder rings through the OS whatever this file says.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { writeFileAtomic } from "./atomic-write";
 
 export interface ViewerPresence {
   /** when a viewer tab last said it was open */
@@ -47,7 +51,7 @@ export const presencePath = (home: string): string => join(home, "viewer.json");
 export function writePresence(home: string, p: { notify: boolean; base?: string }, clock: () => Date = () => new Date()): ViewerPresence {
   const record: ViewerPresence = { at: clock().toISOString(), notify: p.notify, ...(p.base ? { base: p.base } : {}) };
   mkdirSync(dirname(presencePath(home)), { recursive: true });
-  writeFileSync(presencePath(home), JSON.stringify(record));
+  writeFileAtomic(presencePath(home), JSON.stringify(record));
   return record;
 }
 
@@ -73,16 +77,4 @@ export function viewerDelivers(p: ViewerPresence | null, now: Date, freshMs = VI
   if (!p || !p.notify) return false;
   const age = now.getTime() - new Date(p.at).getTime();
   return age >= 0 && age <= freshMs;
-}
-
-/**
- * A notification was left to the viewer at `deferredAt`. Did the viewer turn out not to be
- * there? Pure. Yes only when it has not beaten since the deferral AND a whole freshness window
- * has passed — a beat after the deferral proves an open tab received the ask.
- */
-export function viewerMissedIt(p: ViewerPresence | null, deferredAt: string, now: Date, freshMs = VIEWER_FRESH_MS): boolean {
-  const deferred = new Date(deferredAt).getTime();
-  if (now.getTime() - deferred < freshMs) return false; // too early to tell
-  if (!p || !p.notify) return true;
-  return new Date(p.at).getTime() < deferred;
 }
