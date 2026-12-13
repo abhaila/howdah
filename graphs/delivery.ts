@@ -147,8 +147,10 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
     nodes: {
       "delivery.publish": {
         kind: "agent",
-        prompt: "delivery.publish", // v2 — the accepted reviser revision
-        reads: ["goal", "work"],
+        prompt: "delivery.publish",
+        // HOW-113: the PR description states the latest verify:run result — verify.run before
+        // the local review and delivery.verify after a changed repair write it on every path here
+        reads: ["goal", "work", "verify.result"],
         writes: { publication_summary: sticky },
         class: "delivery",
         maxVisits: 5, // system-map 0.3: bounds repairs → review_repairs → publish → probe_pr

@@ -152,7 +152,8 @@ export const spec: GraphSpec = {
 
     // v2, shared with implement-ticket
     // HOW-84: reads `acceptance`, so it discloses the rows still failing (suffix v11, HOW-72)
-    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance"], writes: ["publication_summary"], changesFiles: false, class: deliv },
+    // HOW-113: reads `verify.result` too, so the PR description states the harness's own test run
+    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance", "verify.result"], writes: ["publication_summary"], changesFiles: false, class: deliv },
     // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
     { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)

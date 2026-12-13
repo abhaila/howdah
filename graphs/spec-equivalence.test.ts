@@ -81,6 +81,10 @@
  *           runs straight after create_worktree and BEFORE implementation.plan, on the new
  *           `ticket.criteria` prompt, and no longer reads `implementation_plan` — the contract is
  *           written from the ticket, not from the author's plan. improve-codebase is unchanged.
+ *   HOW-113 implement-ticket, implement-slice, implement-stacked (through stackedFrom),
+ *           improve-codebase: delivery.publish also reads `verify.result`, appended after its
+ *           existing reads (before deps.base/deps.prs when stacked), so the PR description
+ *           states the harness's own test run. One line per entry; nothing else moved.
  *
  * ONE ENTRY WAS ADDED BY HAND, 2026-10-13 (HOW-57, decision G9): `implement-stacked` is a NEW
  * graph, not a conversion, so it has no pre-conversion shape to be faithful to. Its entry was

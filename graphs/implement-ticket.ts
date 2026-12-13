@@ -3,7 +3,7 @@
  *
  * The port collapses Orbital's fork problem: `implement-ticket-areeb` existed only to change
  * one prompt. Here the graph references `delivery.publish` by id and gets whatever version
- * the prompt store holds — currently v2, the first accepted reviser proposal.
+ * the prompt store holds (v6 since HOW-113, which discloses `verify.result` in the PR).
  *
  *   create_worktree → criteria → plan → reproduce → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
  *            ▲                                          ▲                                 └─pass───▶ report → publish → auto_merge → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
@@ -221,7 +221,8 @@ export const spec: GraphSpec = {
     // HOW-72: the criteria do not gate publication — a row still failing is DISCLOSED: reading
     // `acceptance` makes this the step the engine hands the "Not proven by this run" list to
     // (suffix v11), and the PR description carries it
-    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
+    // HOW-113: reads `verify.result` too, so the PR description states the harness's own test run
+    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance", "verify.result"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
     // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
     { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)

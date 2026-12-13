@@ -218,7 +218,8 @@
         "prompt": "delivery.publish",
         "reads": [
           "goal",
-          "work"
+          "work",
+          "verify.result"
         ],
         "writes": {
           "publication_summary": {
@@ -908,6 +909,7 @@
           "goal",
           "work",
           "acceptance",
+          "verify.result",
           "deps.base",
           "deps.prs"
         ],
@@ -1689,7 +1691,8 @@
         "reads": [
           "goal",
           "work",
-          "acceptance"
+          "acceptance",
+          "verify.result"
         ],
         "writes": {
           "publication_summary": {
@@ -2284,7 +2287,8 @@
         "reads": [
           "goal",
           "work",
-          "acceptance"
+          "acceptance",
+          "verify.result"
         ],
         "writes": {
           "publication_summary": {
