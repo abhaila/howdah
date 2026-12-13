@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { JsonlChunkParser, type JsonlRecord } from "./parse";
-import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, claudeArgs, looksContextExceeded } from "./claude";
+import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, claudeArgs, looksContextExceeded, claudeEventKey, CLAUDE_IGNORED_EVENTS } from "./claude";
 import { mapCodexEvent, buildCodexApprovalResponse, buildCodexElicitationResponse, buildCodexErrorResponse, buildCodexPermissionsResponse, buildCodexUserInputResponse } from "./codex";
 import { mapOpencodeEvent } from "./opencode";
 import { mapCursorEvent, cursorArgs } from "./cursor";
@@ -230,6 +230,113 @@ describe("HOW-34: claude usage against a captured turn with cache tokens", () =>
   test("codex usage moves its cached share across and is unpriced, never 0", () => {
     const [end] = mapCodexEvent({ method: "turn/completed", params: { usage: { inputTokens: 900, cachedInputTokens: 600, outputTokens: 30 }, turn: { status: "completed" } } });
     expect(end?.type === "turn_end" && end.usage).toEqual({ input_tokens: 300, cache_read_input_tokens: 600, output_tokens: 30, cost_usd: null, cost_source: "unpriced" });
+  });
+});
+
+/**
+ * HOW-96: the real CLI's allowance field is `rate_limit_info`. Only the hand-written fake ever
+ * sent `rate_limit`, so an out-of-allowance claude account used to log `allowance: ok`.
+ */
+describe("claude rate_limit_event (HOW-96)", () => {
+  test("a rejected rate_limit_info is exhausted, with its reset as ISO text and its window", () => {
+    expect(mapClaudeEvent({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1791846000, rateLimitType: "five_hour" } }))
+      .toEqual([{
+        type: "rate_limit", state: "exhausted", remaining: undefined,
+        resets_at: new Date(1791846000000).toISOString(), limit_type: "five_hour",
+        raw: { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1791846000, rateLimitType: "five_hour" } },
+      }]);
+  });
+
+  test("the real captured event is ok, whatever overageStatus says, and reads the window's utilisation", () => {
+    const line = readFileSync(join(import.meta.dir, "fixtures", "claude-steer.jsonl"), "utf8").split("\n")
+      .filter((l) => l.trim()).map((l) => JSON.parse(l)).find((e) => e.type === "rate_limit_event");
+    expect(line.rate_limit_info.overageStatus).toBe("rejected");
+    const [ev] = mapClaudeEvent(line) as any[];
+    expect(ev.state).toBe("ok");
+    expect(ev.remaining).toBeCloseTo(1 - line.rate_limit_info.unifiedWindows.five_hour.utilization, 10);
+    expect(ev.limit_type).toBe("five_hour");
+    expect(ev.resets_at).toBe(new Date(line.rate_limit_info.resetsAt * 1000).toISOString());
+  });
+
+  test("allowed_warning is still ok; a millisecond reset and a top-level utilization are read", () => {
+    const [ev] = mapClaudeEvent({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", resetsAt: 1791846000000, utilization: 0.9 } }) as any[];
+    expect(ev.state).toBe("ok");
+    expect(ev.resets_at).toBe(new Date(1791846000000).toISOString());
+    expect(ev.remaining).toBeCloseTo(0.1, 10);
+    expect(ev.limit_type).toBeUndefined();
+  });
+
+  test("the legacy rate_limit shape still maps", () => {
+    const [ev] = mapClaudeEvent({ type: "rate_limit_event", rate_limit: { status: "rejected", remaining: 0, resetsAt: "2026-09-13T18:00:00Z" } }) as any[];
+    expect(ev).toMatchObject({ type: "rate_limit", state: "exhausted", remaining: 0, resets_at: "2026-09-13T18:00:00Z" });
+  });
+
+  test("a reset that is neither a number nor text is unknown, not invented", () => {
+    const [ev] = mapClaudeEvent({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: { soon: true } } }) as any[];
+    expect(ev.state).toBe("exhausted");
+    expect("resets_at" in ev).toBe(false);
+  });
+});
+
+/**
+ * HOW-96: every record in every captured claude fixture either maps to an AgentEvent or is in
+ * CLAUDE_IGNORED_EVENTS with a reason. The adapter's default branch drops unknown shapes
+ * silently on purpose (the CLI is a moving target), so this is what notices a real field
+ * the adapter does not read.
+ */
+describe("claude fixture coverage (HOW-96)", () => {
+  const MAPPED = new Set([
+    "assistant", "user", "control_request", "rate_limit_event", "result",
+    "system/init", "system/hook_started", "system/hook_response", "system/compact_boundary",
+    "stream_event:content_block_delta",
+  ]);
+  const fixtures = readdirSync(join(import.meta.dir, "fixtures")).filter((f) => /^claude-.*\.jsonl$/.test(f)).sort();
+  const records = fixtures.flatMap((f) => {
+    const parser = new JsonlChunkParser(1 << 24);
+    const recs = [...parser.push(readFileSync(join(import.meta.dir, "fixtures", f))), ...parser.flush()];
+    return recs.map((r, i) => ({ fixture: f, line: i + 1, r }));
+  });
+
+  test("there are fixtures to check, and every line parses", () => {
+    expect(fixtures.length).toBeGreaterThan(5);
+    expect(records.filter(({ r }) => !r.ok).map(({ fixture, line }) => `${fixture}:${line}`)).toEqual([]);
+  });
+
+  test("every record's kind is mapped or explicitly ignored", () => {
+    const unknown = records
+      .filter(({ r }) => r.ok)
+      .map(({ fixture, line, r }) => ({ fixture, line, key: claudeEventKey((r as any).value) }))
+      .filter(({ key }) => !MAPPED.has(key) && !CLAUDE_IGNORED_EVENTS.has(key))
+      .map(({ fixture, line, key }) => `${fixture}:${line} ${key}`);
+    expect(unknown).toEqual([]);
+  });
+
+  test("no kind is both mapped and ignored, and every ignore says why", () => {
+    for (const [key, why] of CLAUDE_IGNORED_EVENTS) {
+      expect(MAPPED.has(key)).toBe(false);
+      expect(why.length).toBeGreaterThan(10);
+    }
+  });
+
+  test("every mapped kind seen in a fixture yields an AgentEvent at least once", () => {
+    const yielded = new Map<string, boolean>();
+    for (const { r } of records) {
+      if (!r.ok) continue;
+      const key = claudeEventKey((r as any).value);
+      if (!MAPPED.has(key)) continue;
+      yielded.set(key, (yielded.get(key) ?? false) || mapClaudeEvent((r as any).value).length > 0);
+    }
+    expect([...yielded].filter(([, ok]) => !ok).map(([k]) => k)).toEqual([]);
+    expect(yielded.has("rate_limit_event")).toBe(true);
+  });
+
+  test("every rate_limit_event yields exactly one rate_limit event", () => {
+    const rl = records.filter(({ r }) => r.ok && claudeEventKey((r as any).value) === "rate_limit_event");
+    expect(rl.length).toBeGreaterThanOrEqual(4);
+    for (const { fixture, line, r } of rl) {
+      const evs = mapClaudeEvent((r as any).value);
+      expect({ at: `${fixture}:${line}`, types: evs.map((e) => e.type) }).toEqual({ at: `${fixture}:${line}`, types: ["rate_limit"] });
+    }
   });
 });
 

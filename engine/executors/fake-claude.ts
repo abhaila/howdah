@@ -16,6 +16,10 @@
  * FAKE_CLAUDE_STEER=1 holds a tool call open and delivers a steer after it (HOW-47).
  * FAKE_CLAUDE_TRY_EDIT / FAKE_CLAUDE_TRY_EXIT_PLAN ask permission the way plan mode does (HOW-53).
  * FAKE_CLAUDE_INIT=<jsonl> replays a captured startup (hooks + init) (HOW-55).
+ * FAKE_CLAUDE_RATELIMIT=1 emits the REAL `rate_limit_event` (`rate_limit_info`), read from the
+ *   capture in adapter/fixtures/claude-steer.jsonl rather than written here (HOW-96: this file
+ *   once sent a `rate_limit` shape the real CLI never did, and the adapter matched it);
+ *   FAKE_CLAUDE_RATELIMIT_STATUS=<status> overrides its `status`, e.g. `rejected`.
  * FAKE_CLAUDE_CONTEXT (HOW-14), shapes from claude 2.1.283's SDK types, not a captured turn:
  *   compact  emit a `compact_boundary` mid-turn, then finish normally
  *   exceed   end the first turn with `result { is_error: true, result: "Prompt is too long" }`
@@ -338,8 +342,14 @@ if (process.env.FAKE_CLAUDE_TRY_EDIT === "1")
 if (process.env.FAKE_CLAUDE_TRY_EXIT_PLAN === "1")
   await askPermission("req-exit", "ExitPlanMode", { plan: "# Done\nreviewed" }, () => {});
 
-if (process.env.FAKE_CLAUDE_RATELIMIT === "1")
-  out({ type: "rate_limit_event", rate_limit: { status: "allowed", remaining: 0.31, resetsAt: "2026-09-13T18:00:00Z" } });
+if (process.env.FAKE_CLAUDE_RATELIMIT === "1") {
+  const captured = readFileSync(join(import.meta.dir, "../../adapter/fixtures/claude-steer.jsonl"), "utf8")
+    .split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as Record<string, any>)
+    .find((e) => e.type === "rate_limit_event");
+  if (!captured) throw new Error("fake-claude: no rate_limit_event in claude-steer.jsonl");
+  const status = process.env.FAKE_CLAUDE_RATELIMIT_STATUS;
+  out(status ? { ...captured, rate_limit_info: { ...captured.rate_limit_info, status } } : captured);
+}
 
 // derive the demanded output keys from the appended contract so tests exercise parsing
 const demandedKeys = (text: string) => [...text.matchAll(/"([\w.]+)": <value>/g)].map((m) => m[1]!);

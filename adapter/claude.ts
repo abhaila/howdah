@@ -40,6 +40,15 @@
  *   - context summarised mid-turn: `system { subtype: "compact_boundary",
  *     compact_metadata: { trigger: "manual"|"auto", pre_tokens, post_tokens? } }` →
  *     `context_compacted`. Not a failure; the turn goes on, on a summary.
+ *
+ * HOW-96 — the allowance. The real CLI (2.1.296, captured in claude-steer.jsonl and
+ * claude-plan-mode-*.jsonl) sends
+ *   rate_limit_event { rate_limit_info: { status: "allowed"|"allowed_warning"|"rejected",
+ *     resetsAt: <epoch seconds>, rateLimitType: "five_hour"|…, overageStatus, isUsingOverage,
+ *     unifiedWindows: { <type>: { utilization, resetsAt } } } }
+ * and only the hand-written fake CLI ever sent `rate_limit`, so an account out of allowance
+ * used to log `allowance: ok`. Both shapes are read; `CLAUDE_IGNORED_EVENTS` names every
+ * record the adapter drops on purpose, and a test holds the captures to it.
  */
 import type { AgentEvent } from "./events";
 import { harnessSpec } from "../core/harnesses";
@@ -190,12 +199,19 @@ export function mapClaudeEvent(raw: unknown): AgentEvent[] {
     }
 
     case "rate_limit_event": {
-      const status = e.rate_limit?.status ?? e.status;
+      // HOW-96: the real CLI sends `rate_limit_info`; `rate_limit` is the older shape
+      const info: Record<string, any> = (e.rate_limit_info ?? e.rate_limit ?? {}) as Record<string, any>;
+      const status = info.status ?? e.status;
+      const limitType = typeof info.rateLimitType === "string" ? info.rateLimitType : undefined;
+      const resetsAt = normaliseReset(info.resetsAt ?? info.resets_at);
       return [{
         type: "rate_limit",
+        // overageStatus is deliberately NOT read: the real capture sends overageStatus
+        // "rejected" beside status "allowed", and that account was not out of allowance
         state: status === "rejected" || status === "exhausted" ? "exhausted" : "ok",
-        remaining: typeof e.rate_limit?.remaining === "number" ? e.rate_limit.remaining : undefined,
-        resets_at: e.rate_limit?.resetsAt ?? e.rate_limit?.resets_at,
+        remaining: remainingOf(info, limitType),
+        ...(resetsAt !== undefined ? { resets_at: resetsAt } : {}),
+        ...(limitType !== undefined ? { limit_type: limitType } : {}),
         raw: e,
       }];
     }
@@ -206,6 +222,61 @@ export function mapClaudeEvent(raw: unknown): AgentEvent[] {
 }
 
 const num = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
+
+/**
+ * HOW-96: a reset time as ISO text. The real CLI sends epoch SECONDS (`resetsAt: 1791846000`);
+ * a number that large (>= 1e12) can only be milliseconds; the old shape sent ISO text, which
+ * passes through. Anything else is unknown, never a guess.
+ */
+function normaliseReset(v: unknown): string | undefined {
+  if (typeof v === "string") return v || undefined;
+  if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
+  const d = new Date(v >= 1e12 ? v : v * 1000);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+/**
+ * HOW-96: the remaining fraction 0..1. The old shape sent it; the real one sends the window's
+ * utilisation (`unifiedWindows[rateLimitType].utilization`), read as 1 - utilisation — the
+ * convention adapter/codex.ts uses for `usedPercent`. Absent stays absent.
+ */
+function remainingOf(info: Record<string, any>, limitType: string | undefined): number | undefined {
+  if (typeof info.remaining === "number") return info.remaining;
+  const windowed = limitType !== undefined ? info.unifiedWindows?.[limitType]?.utilization : undefined;
+  const u = typeof windowed === "number" ? windowed : info.utilization;
+  return typeof u === "number" && Number.isFinite(u) ? Math.max(0, Math.min(1, 1 - u)) : undefined;
+}
+
+/**
+ * HOW-96: how one wire record is named for the fixture-coverage test and the ignore table:
+ * its `type`, plus `/subtype` for `system`, plus `:<inner type>` for `stream_event`. A record
+ * with no `type` (a fixture's annotation line) is `(untyped)`.
+ */
+export function claudeEventKey(raw: unknown): string {
+  const e = raw as Record<string, any> | null;
+  if (e === null || typeof e !== "object" || typeof e.type !== "string") return "(untyped)";
+  if (e.type === "system") return `system/${String(e.subtype)}`;
+  if (e.type === "stream_event") return `stream_event:${String(e.event?.type)}`;
+  return e.type;
+}
+
+/**
+ * HOW-96: the records the adapter drops ON PURPOSE, each with why. The fixture-coverage test
+ * (adapter.test.ts) fails on any record in a captured claude fixture that neither maps to an
+ * AgentEvent nor is listed here — which is how `rate_limit_info` went unread: the adapter's
+ * default branch ignores unknown shapes silently, so only a test over real captures sees it.
+ */
+export const CLAUDE_IGNORED_EVENTS: ReadonlyMap<string, string> = new Map([
+  ["system/status", "the CLI's own busy/idle notice; carries nothing the run records"],
+  ["system/thinking_tokens", "a running count of thinking tokens; the turn's result carries the usage"],
+  ["stream_event:message_start", "partial-message framing; the complete `assistant` message is mapped instead"],
+  ["stream_event:content_block_start", "partial-message framing; the complete `assistant` message is mapped instead"],
+  ["stream_event:content_block_stop", "partial-message framing; the complete `assistant` message is mapped instead"],
+  ["stream_event:message_delta", "partial-message framing; usage comes from the turn's `result`"],
+  ["stream_event:message_stop", "partial-message framing; the turn ends at `result`"],
+  ["control_response", "our own stdin reply, recorded in the plan-mode fixtures — never sent by the CLI"],
+  ["(untyped)", "a fixture annotation (`__hook` lines) or the bare result line in claude-posttooluse-hook.jsonl"],
+]);
 
 /** stdin reply to a permission_request (S2 wire shape, verified). */
 export function buildClaudePermissionResponse(

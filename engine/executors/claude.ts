@@ -477,7 +477,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
               break;
             }
             case "rate_limit":
-              log.append({ type: "allowance", harness: "claude", state: ev.state, remaining: ev.remaining, resets_at: ev.resets_at, raw: ev.raw });
+              log.append({ type: "allowance", harness: "claude", state: ev.state, remaining: ev.remaining, resets_at: ev.resets_at, limit_type: ev.limit_type, raw: ev.raw });
               break;
             case "turn_end": {
               const usage = ev.usage && typeof ev.usage.cost_usd === "number"

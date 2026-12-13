@@ -112,6 +112,8 @@ export type AgentEvent =
       state: "ok" | "exhausted" | "unreachable" | "unavailable";
       remaining?: number;
       resets_at?: string;
+      /** HOW-96: which window the figure is for (claude `rateLimitType`, e.g. "five_hour") */
+      limit_type?: string;
       raw: unknown;
     }
   | { type: "error"; message: string; context_exceeded?: true }
