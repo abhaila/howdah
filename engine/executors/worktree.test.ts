@@ -524,6 +524,37 @@ exit 1
     }
   });
 
+  test("HOW-88: a pending required check is no verdict (wait), not CI_FAILED, though gh exits 8", () => {
+    const repoDir = repo();
+    const binDir = mkdtempSync(join(tmpdir(), "howdah-gh-"));
+    const gh = join(binDir, "gh");
+    // gh 2.106.1 `pr checks --help`: "Additional exit codes: 8: Checks pending". The required
+    // check is still running; only an OPTIONAL check in the rollup has failed.
+    writeFileSync(gh, `#!/usr/bin/env bash
+if [[ "$1 $2" == "pr view" ]]; then
+  printf '%s\\n' '{"state":"OPEN","url":"https://github.com/areeb/x/pull/88","mergeable":"MERGEABLE","reviewDecision":"REVIEW_REQUIRED","statusCheckRollup":[{"name":"lint-optional","conclusion":"FAILURE","status":"COMPLETED"},{"name":"build","conclusion":"","status":"IN_PROGRESS","startedAt":"2026-12-13T10:00:00Z"}]}'
+  exit 0
+fi
+if [[ "$1 $2" == "pr checks" ]]; then
+  printf '%s\\n' '[{"name":"build","state":"PENDING","bucket":"pending","startedAt":"2026-12-13T10:00:00Z"}]'
+  exit 8
+fi
+if [[ "$1 $2" == "api graphql" ]]; then
+  printf '%s\\n' '{"data":{"repository":{"pullRequest":{"reviews":{"nodes":[]},"comments":{"nodes":[]},"reviewThreads":{"nodes":[]}}}}}'
+  exit 0
+fi
+exit 1
+`);
+    chmodSync(gh, 0o755);
+    const priorPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${priorPath ?? ""}`;
+    try {
+      expect(ghPrProbe(repoDir, "https://github.com/areeb/x/pull/88")?.state).toBe("OPEN");
+    } finally {
+      process.env.PATH = priorPath;
+    }
+  });
+
   test("no PR is a THROWN error (parks), and so is forge-unreachable — never a silent state", async () => {
     const repoDir = repo();
     const runDir = mkdtempSync(join(tmpdir(), "howdah-pr-"));
