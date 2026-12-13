@@ -1,9 +1,9 @@
 ---
 id: delivery.publish
-version: 5
+version: 6
 tags: [delivery, pr]
-accepted: 2026-12-12T00:00:00Z
-provenance: hand edit (HOW-82) — enabling auto-merge moved to the deterministic delivery.auto_merge step (pr:auto-merge), and agents are denied gh pr merge; v4 was reviser proposal v2 (GEPA-method, feedback 2026-09-11-dwn832 delivery.publish@1)
+accepted: 2026-12-13T00:00:00Z
+provenance: hand edit (HOW-113) — reads `verify.result` and opens the testing notes with the harness's own test run (HEAD and base outcome, integrity findings); v5 was a hand edit (HOW-82) — enabling auto-merge moved to the deterministic delivery.auto_merge step (pr:auto-merge), and agents are denied gh pr merge; v4 was reviser proposal v2 (GEPA-method, feedback 2026-09-11-dwn832 delivery.publish@1)
 ---
 Discover and use relevant installed skills for publishing pull requests and communicating the change.
 
@@ -24,6 +24,30 @@ Write the PR description in the team structure, using exactly these three sectio
 - `## Why` — the business context: the problem being solved, who it affects and why it matters now. When the work scope identifies an existing Linear ticket, read that ticket and, where useful, the broader Linear project it belongs to, and draw the context from there. Otherwise derive it from the user supplied goal and work scope. State how the change relates to the work scope.
 - `## What` — the changes as bullets in simple English, written for a reader who has not seen the diff. Describe behaviour and outcomes. Do not reference or quote specific bits of code: no file names, class, function or variable names, identifiers, or code snippets.
 - `## Notes for testing / reviewing` — anything that helps people review or test the work: the verification performed, how to exercise the change, areas that deserve close attention, known limitations, deliberate omissions and follow-ups.
+
+## The harness's own test run
+
+Deterministic — the harness, not an agent, ran the workspace's configured test command in the worktree. This is the latest run, after the most recent change. It is the only evidence this step has of whether the tests pass.
+
+{{ context.verify.result }}
+
+What the fields mean:
+
+- `outcome` is `pass` (exit 0), `fail` (non-zero exit or `timed_out`) or `not-checked` (nothing was run; `reason` says why). `command` is what ran and `commit` is the commit it ran against; `dirty` means uncommitted changes were on top of it. `output_tail` is the end of its output.
+- `base` is the same command at the merge-base (`base.commit`, taken against `base.ref`) in a clean checkout. `fail` at base and `pass` at HEAD is a fix; `pass` at base and `fail` at HEAD is a regression. A base that could not run says why in `base.reason` or `base.output_tail`.
+- `integrity` is a mechanical check of the diff from the base for a weakened suite. `findings` lists test files deleted (`deleted-test`), tests newly skipped (`skipped-test`), assertions removed (`fewer-assertions`) and test configuration changed (`test-config`), each with its `kind`, `file` and `detail`. `checked: false` means the check could not run, and `reason` says why.
+- `repro`, when present, is the reproduction test for a bug ticket: its outcome at HEAD and at base, and `fail_to_pass`, which is true only when it failed at base and passed at HEAD.
+
+Open `## Notes for testing / reviewing` with a short "Tests run by the harness" list that states:
+
+- the HEAD outcome, with the command and the commit it ran against;
+- for `not-checked`, that the tests were not run, with its `reason` in plain words;
+- for `fail`, the failing tests as named in `output_tail`;
+- the base outcome, and whether the change reads as a fix, a regression or neither;
+- every integrity finding, by its `kind`, `file` and `detail`, or that there were none, or that the check could not run and why;
+- when there is a `repro` entry, its HEAD and base outcomes and whether it failed before the change and passes after it.
+
+These bullets may name the command, the outcome and the test files: that is the evidence, not a reference to code. Do not claim that tests pass beyond what this result shows. A `pass` that comes with integrity findings is not evidence that the work is done, so say so beside the findings.
 
 Reading the Linear ticket or project for context is permitted; do not modify tracker records.
 

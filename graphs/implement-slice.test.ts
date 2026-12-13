@@ -134,8 +134,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //           and implementation.implement, and `verify.run` reads `repro`
     //   HOW-86  implementation.criteria runs before implementation.plan, on `ticket.criteria`,
     //           and no longer reads `implementation_plan`
+    //   HOW-113 delivery.publish also reads `verify.result`, so the PR description states the
+    //           harness's own test run
     const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
-    expect(createHash("sha256").update(s).digest("hex")).toBe("e57a72933f39e34b50961beac452e14402b84752f09a117de8ffa6aa670611e7");
+    expect(createHash("sha256").update(s).digest("hex")).toBe("6fd95c99adce0f601fd38c8025a67e421c25c248c32bd86aa5ca0c93c954e347");
   });
 ;
 

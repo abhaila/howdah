@@ -5,7 +5,7 @@
  * Each park is asserted by its code (system-map 0.2), not only its reason text.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { implementTicket, spec, type PrState } from "./implement-ticket";
@@ -126,6 +126,100 @@ describe("a repair that changed the worktree is re-verified before it is reviewe
     const review = prompts.get("delivery.review_repairs@1") ?? "";
     expect(review).toContain("## Behaviour: the workspace's tests");
     expect(review).toContain("1 fail: login rejects a valid token");
+  });
+});
+
+describe("the PR description discloses the harness's own test run (HOW-113)", () => {
+  test("delivery.publish is shown verify.result: the HEAD outcome, its failing output, the base outcome and every integrity finding", async () => {
+    const prompts = new Map<string, string>();
+    const red: VerifyResult = {
+      outcome: "fail", command: "bun test", exit_code: 1, commit: "def456", dirty: false,
+      output_tail: "1 fail: HOW113 session cookie survives logout",
+      base: { outcome: "pass", commit: "b45e000", ref: "origin/main", output_tail: "12 pass" },
+      integrity: { checked: true, base_commit: "b45e000", findings: [{ kind: "deleted-test", file: "auth/how113-logout.test.ts", detail: "test file deleted" }] },
+    };
+    const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => "MERGED", verify: () => red }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    const publish = prompts.get("delivery.publish@1") ?? "";
+    expect(publish).toContain("1 fail: HOW113 session cookie survives logout");
+    expect(publish).toContain("b45e000");
+    expect(publish).toContain("auth/how113-logout.test.ts");
+    expect(publish).toContain("deleted-test");
+  });
+
+  test("a not-checked verify result reaches delivery.publish with its reason", async () => {
+    const prompts = new Map<string, string>();
+    const unrun: VerifyResult = { outcome: "not-checked", output_tail: "", reason: "HOW113: no verify command is configured for this workspace" };
+    const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => "MERGED", verify: () => unrun, flips: false }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    expect(prompts.get("delivery.publish@1") ?? "").toContain("HOW113: no verify command is configured for this workspace");
+  });
+
+  test("the rendered publish prompt opens the testing notes with the result and reconstructs VERIFIED", async () => {
+    const dir = tmp();
+    const prompts = new Map<string, string>();
+    const engine = engineFor(dir, { localReview: () => "pass", pr: () => "MERGED" }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    const sent = prompts.get("delivery.publish@1") ?? "";
+    expect(sent).toContain("## The harness's own test run");
+    expect(sent).toContain("Tests run by the harness");
+    const render = engine.log.read().find((e): e is Extract<LoggedEvent, { type: "prompt-rendered" }> => e.type === "prompt-rendered" && e.node === "delivery.publish")!;
+    expect(render.context_read["verify.result"]).toEqual(VERIFY_PASS);
+    expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true, text: sent });
+  });
+
+  test("after a changed repair, publish is shown delivery.verify's result, not the first run's", async () => {
+    const prompts = new Map<string, string>();
+    const states: PrState[] = ["CI_FAILED", "MERGED"];
+    const repaired: VerifyResult = { outcome: "pass", command: "bun test", exit_code: 0, commit: "f1x0113", dirty: false, output_tail: "HOW113 repaired suite: 13 pass" };
+    const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => states.shift() ?? "MERGED", repairVerify: () => repaired }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    expect(prompts.get("delivery.publish@1")).not.toContain("HOW113 repaired suite");
+    const second = prompts.get("delivery.publish@2") ?? "";
+    expect(second).toContain("HOW113 repaired suite: 13 pass");
+    expect(second).toContain("f1x0113");
+  });
+
+  test("v6 is v5 plus exactly the new section — nothing else in the prompt moved", () => {
+    const body = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n/, "");
+    const v5 = readFileSync(join(import.meta.dir, "fixtures", "delivery.publish.v5.md"), "utf8");
+    const v6 = readFileSync(join(PROMPTS, "delivery.publish.md"), "utf8");
+    expect(v5).toContain("version: 5\n");
+    expect(v6).toContain("version: 6\n");
+    const section = /\n## The harness's own test run\n[\s\S]*?beside the findings\.\n/;
+    expect(body(v6)).toMatch(section);
+    expect(body(v6).replace(section, "")).toBe(body(v5));
+  });
+
+  test("a run that pinned v5 still reconstructs VERIFIED from its own pinned copy", async () => {
+    // a prompts dir where delivery.publish is still v5 — what a run started before HOW-113 pinned
+    const old = mkdtempSync(join(tmpdir(), "howdah-it-v5-"));
+    cpSync(PROMPTS, old, { recursive: true });
+    writeFileSync(join(old, "delivery.publish.md"), readFileSync(join(import.meta.dir, "fixtures", "delivery.publish.v5.md"), "utf8"));
+    const dir = tmp();
+    const prompts = new Map<string, string>();
+    const engine = engineFor(dir, { localReview: () => "pass", pr: () => "MERGED" }, prompts, { promptsDir: old });
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    const sent = prompts.get("delivery.publish@1") ?? "";
+    expect(sent).not.toContain("## The harness's own test run");
+    expect(readFileSync(join(dir, "prompts", "delivery.publish.md"), "utf8")).toContain("version: 5\n");
+    const render = engine.log.read().find((e): e is Extract<LoggedEvent, { type: "prompt-rendered" }> => e.type === "prompt-rendered" && e.node === "delivery.publish")!;
+    expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true, text: sent });
+  });
+
+  test("implement-stacked's publish pins the section through its include of delivery.publish@6", async () => {
+    const { implementStacked } = await import("./implement-stacked");
+    const dir = tmp();
+    const engine = new Engine(implementStacked, {
+      dir, promptsDir: PROMPTS,
+      executors: { command: async () => ({ status: "failed", reason: "stop at the first step", writes: {} }) },
+    });
+    await engine.start({ ...INPUTS, deps: "[]" });
+    const startedEv = engine.log.read().find((e) => e.type === "run-started");
+    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["stacked.publish"]).toMatchObject({ "delivery.publish": 6 });
+    const pinned = readFileSync(join(dir, "prompts", "stacked.publish.md"), "utf8");
+    expect(pinned).toContain("## The harness's own test run\n");
+    expect(pinned).toContain("\n{{ context.verify.result }}\n");
   });
 });
 

@@ -127,18 +127,6 @@ sequenced last by D7).
 **Depends on:** HOW-31 phase 1 shipped, and the drafter eval baseline
 
 
-### Disclose verify.result in the PR description
-
-**What:** `delivery.publish` reads `verify.result` and adds a "Tests run by this PR" section to the PR description.
-
-**Why:** The publish step does not disclose the `verify:run` outcome today (`prompts/delivery.publish.md` v5), so a reviewer cannot tell from the PR whether the suite passed, failed or was not checked.
-
-**Context:** Found in the Feature Canvas eng review (2026-12-13, D17), which moved it out of that plan so implement-ticket's additive regression test stays exact. It changes the publish prompt for every run, so it needs a deliberate version bump and its own test that the rendered diff is exactly the new section. Start at `graphs/delivery.ts` (publish reads) and `prompts/delivery.publish.md`.
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
 ## Map
 
 ### Garbage-collect the map object store
