@@ -294,6 +294,7 @@
           "work",
           "publication_summary",
           "repair_summary",
+          "verify.result",
           "slice.ghosts",
           "slice.drift"
         ],
@@ -334,6 +335,16 @@
         },
         "class": "delivery",
         "maxVisits": 3
+      },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
       },
       "delivery.wait": {
         "kind": "wait",
@@ -698,6 +709,10 @@
       },
       {
         "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
         "to": "delivery.reextract"
       },
       {
@@ -983,7 +998,8 @@
           "goal",
           "work",
           "publication_summary",
-          "repair_summary"
+          "repair_summary",
+          "verify.result"
         ],
         "writes": {
           "review_findings": {
@@ -1019,6 +1035,17 @@
           }
         },
         "maxVisits": 3,
+        "class": "delivery"
+      },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
         "class": "delivery"
       },
       "delivery.wait": {
@@ -1407,6 +1434,10 @@
       },
       {
         "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
         "to": "delivery.review_repairs"
       },
       {
@@ -1493,7 +1524,7 @@
       },
       {
         "from": "delivery.resolve_restack",
-        "to": "delivery.review_repairs"
+        "to": "delivery.verify"
       }
     ]
   },
@@ -1684,7 +1715,8 @@
           "goal",
           "work",
           "publication_summary",
-          "repair_summary"
+          "repair_summary",
+          "verify.result"
         ],
         "writes": {
           "review_findings": {
@@ -1720,6 +1752,17 @@
           }
         },
         "maxVisits": 3,
+        "class": "delivery"
+      },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
         "class": "delivery"
       },
       "delivery.wait": {
@@ -2023,6 +2066,10 @@
       },
       {
         "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
         "to": "delivery.review_repairs"
       },
       {
@@ -2118,7 +2165,14 @@
       "create_worktree": {
         "kind": "worktree",
         "action": "create",
-        "writes": {}
+        "writes": {
+          "worktree.preview_paths": {
+            "scope": "sticky"
+          },
+          "worktree.verify_command": {
+            "scope": "sticky"
+          }
+        }
       },
       "delivery.address_reviews": {
         "kind": "agent",
@@ -2187,7 +2241,8 @@
         "prompt": "delivery.publish",
         "reads": [
           "goal",
-          "work"
+          "work",
+          "acceptance"
         ],
         "writes": {
           "publication_summary": {
@@ -2233,7 +2288,8 @@
           "goal",
           "work",
           "publication_summary",
-          "repair_summary"
+          "repair_summary",
+          "verify.result"
         ],
         "writes": {
           "review_findings": {
@@ -2270,6 +2326,17 @@
         },
         "class": "delivery"
       },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
       "delivery.wait": {
         "kind": "wait",
         "duration": "5m",
@@ -2295,6 +2362,35 @@
         "kind": "wait",
         "duration": "30m",
         "writes": {}
+      },
+      "implementation.criteria": {
+        "kind": "agent",
+        "prompt": "ticket.acceptance",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command",
+          "worktree.preview_paths"
+        ],
+        "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.evidence": {
+        "kind": "command",
+        "run": "evidence:screenshot",
+        "reads": [],
+        "writes": {
+          "evidence.items": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
       },
       "implementation.implement": {
         "kind": "agent",
@@ -2331,14 +2427,20 @@
       },
       "implementation.local_review": {
         "kind": "agent",
-        "prompt": "implementation.local_review",
+        "prompt": "ticket.local_review",
         "reads": [
           "goal",
           "work",
           "implementation_plan",
-          "implementation_summary"
+          "implementation_summary",
+          "verify.result",
+          "evidence.items",
+          "acceptance"
         ],
         "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          },
           "review_findings": {
             "scope": "cleared"
           },
@@ -2381,6 +2483,17 @@
         },
         "changesFiles": false,
         "class": "implementation"
+      },
+      "verify.run": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
       }
     },
     "edges": [
@@ -2414,10 +2527,22 @@
       },
       {
         "from": "implementation.plan",
+        "to": "implementation.criteria"
+      },
+      {
+        "from": "implementation.criteria",
         "to": "implementation.implement"
       },
       {
         "from": "implementation.implement",
+        "to": "verify.run"
+      },
+      {
+        "from": "verify.run",
+        "to": "implementation.evidence"
+      },
+      {
+        "from": "implementation.evidence",
         "to": "implementation.local_review"
       },
       {
@@ -2446,7 +2571,7 @@
       },
       {
         "from": "implementation.implement_review",
-        "to": "implementation.local_review"
+        "to": "verify.run"
       },
       {
         "from": "delivery.publish",
@@ -2534,6 +2659,10 @@
       },
       {
         "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
         "to": "delivery.review_repairs"
       },
       {

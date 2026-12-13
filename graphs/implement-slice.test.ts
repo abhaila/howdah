@@ -128,8 +128,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //           publish and the rows still failing are disclosed in the PR (suffix v11)
     //   HOW-82  `delivery.auto_merge` (pr:auto-merge) runs between delivery.publish and
     //           delivery.probe_pr: the harness, not the publish agent, enables auto-merge
+    //   HOW-84  `delivery.verify` (verify:run) runs between repair_check and review_repairs, and
+    //           delivery.review_repairs reads `verify.result`
     const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
-    expect(createHash("sha256").update(s).digest("hex")).toBe("6a4cbf5fad0d8ee404be98857cf4319eb99d20730e05e1c91c514e0eaac8280b");
+    expect(createHash("sha256").update(s).digest("hex")).toBe("c55b2998aaf20bce40638d9b833f74b94d9f064be7eb0b67d3c76bd841541c42");
   });
 ;
 
@@ -158,8 +160,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
       ]);
     expect(edgeList(edges.filter((e) => e.from === "delivery.repair_check"))).toEqual([
       "delivery.repair_check -> delivery.wait [repair.changed == false] reads=repair.changed w=1",
-      "delivery.repair_check -> delivery.reextract",
+      "delivery.repair_check -> delivery.verify",
     ]);
+    // HOW-84: the tests run first, BEFORE the map, so drift → revise_repairs cannot skip them
+    expect(edges.filter((e) => e.from === "delivery.verify").map((e) => e.to)).toEqual(["delivery.reextract"]);
     expect(edges.filter((e) => e.from === "delivery.reextract").map((e) => e.to)).toEqual(["delivery.drift"]);
     expect(edgeList(edges.filter((e) => e.from === "delivery.drift"))).toEqual([
       "delivery.drift -> delivery.revise_repairs [slice.drift has new problems (missing / changed-unexpectedly / still-present / unchanged)] reads=slice.drift w=1",
@@ -305,8 +309,9 @@ describe("verifyAfterRepair: a CI fix that breaks a ghost surfaces drift before 
     const fixAt = order.indexOf("delivery.fix_ci");
     // the revision is verified on its own path and then published (f8c8d96: revise → publish)
     // HOW-75: repair_check sits between the repair and the map (no reconciler here → "changed")
-    expect(order.slice(fixAt, fixAt + 8)).toEqual([
-      "delivery.fix_ci", "delivery.repair_check", "delivery.reextract", "delivery.drift", "delivery.revise_repairs",
+    // HOW-84: and delivery.verify between repair_check and the map
+    expect(order.slice(fixAt, fixAt + 9)).toEqual([
+      "delivery.fix_ci", "delivery.repair_check", "delivery.verify", "delivery.reextract", "delivery.drift", "delivery.revise_repairs",
       "delivery.reextract_revision", "delivery.drift_revision", "delivery.publish",
     ]);
 
@@ -617,8 +622,18 @@ describe("resolve_conflicts and address_reviews are re-verified too", () => {
       expect(taken).toContain(`${repair} -> delivery.repair_check`);
       expect(taken).not.toContain(`${repair} -> delivery.review_repairs`);
     }
-    expect(taken.filter((t) => t === "delivery.repair_check -> delivery.reextract")).toHaveLength(2);
+    // HOW-84: through the tests first, then the map
+    expect(taken.filter((t) => t === "delivery.repair_check -> delivery.verify")).toHaveLength(2);
+    expect(taken.filter((t) => t === "delivery.verify -> delivery.reextract")).toHaveLength(2);
     expect(taken.filter((t) => t === "delivery.drift -> delivery.review_repairs")).toHaveLength(2);
+    // HOW-84: slice.review_repairs includes delivery.review_repairs, and so the verify block —
+    // here `not-checked` (no verify command configured), which the reviewer must not read as a pass
+    const reviews = run.prompts.filter((p) => p.node === "delivery.review_repairs");
+    expect(reviews).toHaveLength(2);
+    for (const r of reviews) {
+      expect(r.prompt).toContain("## Behaviour: the workspace's tests");
+      expect(r.prompt).toContain("not-checked");
+    }
   });
 
   // HOW-75: a review repair that rightly changes nothing has nothing to re-verify, review or push

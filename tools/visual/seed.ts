@@ -167,7 +167,8 @@ function engineFor(id: string, o: TicketOpts): EngineT {
         const custom = await o.command?.(a);
         if (custom) return custom;
         const say = (s: string) => a.log.append({ type: "chunk", node: a.nodeId, visit: a.visit, turn: 1, index: 0, kind: "text", content: s });
-        if (a.nodeId === "verify.run") {
+        // HOW-84: delivery.verify is the same built-in, run after a changed repair
+        if (a.nodeId === "verify.run" || a.nodeId === "delivery.verify") {
           const v = o.verify?.(a.visit) ?? VERIFY_PASS;
           say(`$ ${v.command}\n${v.output_tail}\n`);
           return ok({ "verify.result": v });

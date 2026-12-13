@@ -12,6 +12,7 @@
  *        │                                    ▲                                        ▼
  *        │                                    └──── repair.changed == false ──── repair_check (repair:changed)
  *        │                                                                             │ (fallback)
+ *        │                                                                     delivery.verify (verify:run)
  *        ├──────── pass ── review_repairs ◀────────────────────────────────────────────┘
  *        │                   └─ reject ─▶ revise_repairs                    [verifyAfterRepair: false]
  *        └─────────────────────────────────────────────────┘
@@ -37,6 +38,14 @@
  * (core/repair-stall.ts), naming what is outstanding and the ways on. revise_repairs keeps
  * HOW-54: it answers a reject of this very code, and changing nothing there IS the stall.
  *
+ * A CHANGED REPAIR IS RE-VERIFIED BEFORE IT IS REVIEWED (HOW-84): `delivery.verify` (verify:run,
+ * core/verify.ts) runs the workspace's verify command after repair_check has seen a change, and
+ * review_repairs reads `verify.result` through the shared `review._verify_result` partial — a red
+ * suite blocks, `not-checked` is not a pass. Before this a conflict resolution or a review fix was
+ * judged on its diff alone and pushed with auto-merge on, CI the only safety net. It is a node of
+ * its own, not implement-ticket's `verify.run`, whose only way on is the local review; the executor
+ * is keyed on the built-in, and core/acceptance.ts reads the latest verify:run whichever node ran it.
+ *
  * A rejected repair is revised ONCE and published (f8c8d96): the next probe decides, and the
  * next repair reads the previous review's verdict and findings (address_reviews / fix_ci), so
  * a finding stays blocking across rounds instead of spinning review ⇄ revise.
@@ -45,7 +54,7 @@
  * the APPROVED design before anything is reviewed or published (outside voice #7):
  *
  *   resolve_conflicts / fix_ci / address_reviews ─▶ repair_check ─ repair.changed == false ─▶ wait
- *        └─(fallback)─▶ delivery.reextract (map:reextract) → delivery.drift (map:drift --since delivery.publish)
+ *        └─(fallback)─▶ delivery.verify (verify:run, HOW-84) → delivery.reextract (map:reextract) → delivery.drift (map:drift --since delivery.publish)
  *                 ├─ new drift problems (PROBLEM_OUTCOMES, engine/slice-map.ts) ─▶ revise_repairs
  *                 └─ (fallback) ─▶ review_repairs ─┬─ pass ─▶ publish
  *                                                  └─ reject ─▶ revise_repairs
@@ -57,6 +66,7 @@
  *   - "New" = not already a problem when publish last started, so a repair is judged on what IT
  *     broke. The drift → revise_repairs loop is bounded by revise_repairs' maxVisits (3): a
  *     repair that keeps breaking the design parks for the operator instead of publishing.
+ *   - delivery.verify runs BEFORE the map, so the drift → revise_repairs short-cut cannot skip it.
  *   - The repair and review nodes read `slice.ghosts` and `slice.drift` (slice.* prompts), so
  *     fixes respect the approved design and the reviewer sees the drift.
  *
@@ -76,6 +86,7 @@ import type { GhostSet } from "../map/ghosts";
 import type { ReviewItem } from "../core/review-activity";
 import { REPAIR_CHANGED_KEY, REPAIR_CHECK_BUILTIN, REPAIR_CHECK_NODE } from "../core/repair-stall";
 import { AUTO_MERGE_BUILTIN, AUTO_MERGE_NODE } from "../core/auto-merge";
+import { VERIFY_BUILTIN, type VerifyResult } from "../core/verify";
 
 export { REPAIR_CHANGED_KEY, REPAIR_CHECK_NODE } from "../core/repair-stall";
 export { AUTO_MERGE_NODE } from "../core/auto-merge";
@@ -96,6 +107,8 @@ export interface DeliveryCtx {
   "pr.review_activity": ReviewItem[];
   /** HOW-75: did the repair that just ran change the worktree? (repair:changed) */
   "repair.changed": boolean;
+  /** HOW-84: the verify:run after a changed repair, read by review_repairs */
+  "verify.result": VerifyResult;
   "worktree.clean": boolean;
 }
 
@@ -112,6 +125,9 @@ export interface DeliveryParts<C extends object> {
   nodes: Record<string, NodeDef<C>>;
   edges: EdgeDef<C>[];
 }
+
+/** HOW-84: the verify:run between a changed repair and its review. */
+export const DELIVERY_VERIFY = "delivery.verify";
 
 /** Where a graph hands over to delivery. */
 export const DELIVERY_ENTRY = "delivery.publish";
@@ -174,10 +190,12 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
       },
       // HOW-75: did the repair change anything? Unchanged → wait for the PR, not review + publish
       [REPAIR_CHECK_NODE]: { kind: "command", run: REPAIR_CHECK_BUILTIN, reads: ["repair_summary"], writes: { [REPAIR_CHANGED_KEY]: perVisit }, class: "delivery" },
+      // HOW-84: a changed repair is run against the tests before anyone reviews or pushes it
+      [DELIVERY_VERIFY]: { kind: "command", run: VERIFY_BUILTIN, writes: { "verify.result": perVisit }, class: "delivery" },
       "delivery.review_repairs": {
         kind: "agent",
         prompt: "delivery.review_repairs",
-        reads: ["goal", "work", "publication_summary", "repair_summary"],
+        reads: ["goal", "work", "publication_summary", "repair_summary", "verify.result"],
         writes: { review_verdict: cleared, review_findings: cleared },
         // HOW-53: a reviewer that can edit can "fix" what it was meant to judge and pass its own work
         readOnly: true,
@@ -245,7 +263,8 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
 
       ...NO_CHANGE_REPAIRS.map((from) => ({ from, to: REPAIR_CHECK_NODE })),
       UNCHANGED_TO_WAIT,
-      { from: REPAIR_CHECK_NODE, to: "delivery.review_repairs" },
+      { from: REPAIR_CHECK_NODE, to: DELIVERY_VERIFY },
+      { from: DELIVERY_VERIFY, to: "delivery.review_repairs" },
       {
         from: "delivery.review_repairs",
         to: "delivery.revise_repairs",
@@ -319,7 +338,7 @@ function verifiedDelivery(): DeliveryParts<VerifiedDeliveryCtx> {
     "delivery.review_repairs": {
       kind: "agent",
       prompt: "slice.review_repairs",
-      reads: ["goal", "work", "publication_summary", "repair_summary", ...design],
+      reads: ["goal", "work", "publication_summary", "repair_summary", "verify.result", ...design],
       writes: { review_verdict: cleared, review_findings: cleared },
       readOnly: true, // HOW-53
       reviewsWorkOf: [...CODE_CHANGING_REPAIRS],
@@ -357,9 +376,13 @@ function verifiedDelivery(): DeliveryParts<VerifiedDeliveryCtx> {
   } as const;
   const edges: EdgeDef<VerifiedDeliveryCtx>[] = [
     // every code-changing repair goes through the map before anyone reviews it — the three
-    // probe-driven ones once repair_check has seen they changed something (HOW-75)
-    ...plain.edges.filter((e) => e.from !== "delivery.revise_repairs" && !(e.from === REPAIR_CHECK_NODE && e.condition === undefined)),
-    { from: REPAIR_CHECK_NODE, to: REEXTRACT },
+    // probe-driven ones once repair_check has seen they changed something (HOW-75), and through
+    // the tests first (HOW-84), so the drift → revise_repairs short-cut cannot skip verify
+    ...plain.edges.filter(
+      (e) => e.from !== "delivery.revise_repairs" && e.from !== DELIVERY_VERIFY && !(e.from === REPAIR_CHECK_NODE && e.condition === undefined),
+    ),
+    { from: REPAIR_CHECK_NODE, to: DELIVERY_VERIFY },
+    { from: DELIVERY_VERIFY, to: REEXTRACT },
     { from: REEXTRACT, to: DRIFT },
     { from: DRIFT, to: "delivery.revise_repairs", condition: { ...newProblems, reads: [...newProblems.reads] }, weight: 1 },
     { from: DRIFT, to: "delivery.review_repairs" },

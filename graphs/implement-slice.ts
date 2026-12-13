@@ -9,9 +9,9 @@
  *                       │                                                                                        │                          │
  *                       └── redesign <run> <msg> (any time)          delivery (shared) ◀── pass ── implementation.local_review ── reject ──┘
  *                                                                         │ repairs (fix_ci / address_reviews / resolve_conflicts)
- *                                                                         └──▶ delivery.reextract → delivery.drift ─┬─ new problems ─▶ revise_repairs
- *                                                                                                                    └─▶ review_repairs ─┬─ pass ─▶ publish
- *                                                                                                                                        └─ reject ─▶ revise_repairs
+ *                                                                         └──▶ repair_check → delivery.verify → delivery.reextract → delivery.drift ─┬─ new problems ─▶ revise_repairs
+ *                                                                                                                                                     └─▶ review_repairs ─┬─ pass ─▶ publish
+ *                                                                                                                                                                         └─ reject ─▶ revise_repairs
  *                                                   revise_repairs ──▶ delivery.reextract_revision → delivery.drift_revision ─┬─ new problems ─▶ revise_repairs
  *                                                                                                                             └─▶ publish
  *
@@ -43,8 +43,10 @@
  *   workspace's tests in the worktree, so local_review judges code that was executed, not only
  *   code that parses. A failing suite still succeeds the node (`verify.result.outcome == "fail"`
  *   is evidence the reviewer rejects on); an unconfigured workspace is `not-checked`, which the
- *   reviewer must say out loud rather than read as a pass. Delivery repairs are not re-verified
- *   yet — CI on the PR remains their behavioural gate.
+ *   reviewer must say out loud rather than read as a pass. HOW-84: a delivery repair that changed
+ *   the worktree is re-verified too — repair_check → `delivery.verify` (the same built-in) →
+ *   the map — and slice.review_repairs reads its `verify.result`, so CI on the PR is no longer
+ *   the only behavioural gate after publish.
  * - Delivery is the shared deliveryGraph({ verifyAfterRepair: true }) (graphs/delivery.ts).
  */
 import { defineGraph, type ProposalRun } from "../core/graph";

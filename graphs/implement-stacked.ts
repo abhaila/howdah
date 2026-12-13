@@ -24,6 +24,8 @@
  *       CONFLICTS (G4), because resolve_conflicts would rebase onto the target, which is wrong
  *       after a squash merge. A restack conflict goes to delivery.resolve_restack with the exact
  *       --onto command; a clean restack waits for the next probe.
+ *   A resolved restack conflict goes through delivery.verify (verify:run) to review_repairs, like
+ *       every changed repair (HOW-84): resolving a conflict is where behaviour breaks.
  *   probe_pr ignores every PR in `deps.prs` (G2) and publishes `pr.approved` (decision B).
  *
  * The child waits; the parent never supervises (HOW-23's invariant): nothing here reports back
@@ -82,7 +84,7 @@ const sameEdge = (a: EdgeRef) => (b: EdgeRef) => a.from === b.from && a.to === b
  */
 export function stackedFrom(base: GraphSpec): GraphSpec {
   const entry = base.entry;
-  for (const id of [entry, "delivery.publish", "delivery.auto_merge", "delivery.probe_pr", "delivery.wait", "delivery.review_repairs"]) nodeOf(base, id);
+  for (const id of [entry, "delivery.publish", "delivery.auto_merge", "delivery.probe_pr", "delivery.wait", "delivery.verify", "delivery.review_repairs"]) nodeOf(base, id);
 
   const nodes: NodeSpec[] = base.nodes.map((n): NodeSpec => {
     if (n.id === entry && n.kind === "worktree") return { ...n, reads: ["deps.base", "deps.base_tip"] };
@@ -130,7 +132,8 @@ export function stackedFrom(base: GraphSpec): GraphSpec {
     { from: "deps.probe", to: "delivery.probe_pr" },
     { from: "delivery.restack", to: "delivery.resolve_restack", when: { op: "is-not-empty", key: "restack.conflict" } },
     { from: "delivery.restack", to: "delivery.wait" },
-    { from: "delivery.resolve_restack", to: "delivery.review_repairs" },
+    // HOW-84: a resolved restack conflict is a changed repair — the tests run before it is reviewed
+    { from: "delivery.resolve_restack", to: "delivery.verify" },
   );
 
   return {
