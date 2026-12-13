@@ -54,6 +54,22 @@ export interface Slice {
   verify: string;
   /** slices of this plan this one waits for, and how far each must get (HOW-57) */
   depends_on: SliceDep[];
+  /**
+   * HOW-115 (FC-4): the feature's boxes this slice CHANGES, by slug. May be empty — work with no
+   * box of its own (wiring, tests, internals) is named `none` the way S3 tagged it, never forced
+   * into the nearest box. Only present when the plan was given a feature.
+   */
+  boxes?: string[];
+  /** HOW-115: boxes this slice touches across a boundary without changing them (S3: neighbours count) */
+  neighbours?: string[];
+  /** HOW-115 (FC-8): the QA case the child is handed as its `qa_case` input */
+  qa_case?: QaCase;
+}
+
+/** FC-8's case: the base URL path and ordered plain-English steps, each with what to expect */
+export interface QaCase {
+  path: string;
+  steps: Array<{ do: string; expect: string }>;
 }
 
 export { DEP_UNTIL, type DepUntil };
@@ -118,6 +134,43 @@ export interface SlicePlanOptions {
    * an omitted workspace is only known to equal another omitted one.
    */
   parentWorkspace?: string | null;
+  /**
+   * HOW-115 (FC-4, R16): the feature this plan is for — its approved boxes' slugs and its
+   * workspaces. With one, every slug a slice names must be an approved box, and every slice must
+   * name a workspace from the feature's set. Without one, a plan is checked exactly as before.
+   */
+  feature?: PlanFeature | null;
+}
+
+export interface PlanFeature {
+  boxes: string[];
+  workspaces: string[];
+}
+
+/**
+ * HOW-115: the feature a plan run was launched with, from its `feature` input (core/feature.ts
+ * PlanFeatureInput as JSON text). Null for "", for a value that is not that shape, or for a bare
+ * id — only a feature whose boxes and workspaces are known can be checked against.
+ */
+export function planFeatureOf(raw: unknown): PlanFeature | null {
+  let v = raw;
+  if (typeof raw === "string") {
+    if (!raw.trim().startsWith("{")) return null;
+    try { v = JSON.parse(raw); } catch { return null; }
+  }
+  if (!isRecord(v) || !Array.isArray(v.boxes) || !Array.isArray(v.workspaces)) return null;
+  const boxes = v.boxes.flatMap((b) => (typeof b === "string" ? [b] : isRecord(b) && typeof b.slug === "string" ? [b.slug] : []));
+  const workspaces = v.workspaces.filter((w): w is string => typeof w === "string");
+  return { boxes, workspaces };
+}
+
+/**
+ * HOW-115: the approved boxes no slice names — in its boxes OR its neighbours. ADVICE, never an
+ * error: a box the work leaves alone (the system as it is) is a legitimate "not planned".
+ */
+export function uncoveredBoxes(plan: Pick<SlicePlan, "slices">, featureBoxes: readonly string[]): string[] {
+  const named = new Set(plan.slices.flatMap((s) => [...(s.boxes ?? []), ...(s.neighbours ?? [])]));
+  return featureBoxes.filter((b) => !named.has(b));
 }
 
 /**
@@ -197,6 +250,18 @@ export function validateSlicePlan(plan: unknown, opts: SlicePlanOptions): SliceP
         );
     }
 
+    // HOW-115 (R16): with a feature, every slice says which of the feature's repos it is built in
+    const feature = opts.feature ?? null;
+    if (feature) {
+      if (typeof workspace !== "string" || workspace.trim() === "")
+        errors.push(`${where}: "workspace" is ${describe(workspace)} — this plan is for a feature, so every slice must name one of its workspaces: ${feature.workspaces.join(", ")}`);
+      else if (!feature.workspaces.includes(workspace))
+        errors.push(`${where}: workspace "${workspace}" is not one of this feature's workspaces (${feature.workspaces.join(", ")}) — build the slice in one of them`);
+    }
+    const boxes = readSlugs(raw.boxes, "boxes", where, feature, errors);
+    const neighbours = readSlugs(raw.neighbours, "neighbours", where, feature, errors);
+    const qaCase = readQaCase(raw.qa_case, where, errors);
+
     const deps = readDeps(raw.depends_on, where, errors);
     if (named !== null)
       slices.push({
@@ -207,6 +272,9 @@ export function validateSlicePlan(plan: unknown, opts: SlicePlanOptions): SliceP
         verify: text(raw.verify),
         depends_on: deps,
         ...(typeof workspace === "string" && workspace.trim() !== "" ? { workspace } : {}),
+        ...(boxes ? { boxes } : {}),
+        ...(neighbours ? { neighbours } : {}),
+        ...(qaCase ? { qa_case: qaCase } : {}),
       });
   });
 
@@ -265,6 +333,42 @@ const FIELD_IS = {
 } as const;
 
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+/**
+ * HOW-115: a slice's `boxes` / `neighbours` — slugs of the feature's approved boxes. Absent is
+ * absent; `[]` is a slice with no box of its own (S3's `none`), allowed and never forced. With a
+ * feature an unknown slug is refused naming the approved set, because the Where lens keys on it.
+ */
+function readSlugs(v: unknown, field: "boxes" | "neighbours", where: string, feature: PlanFeature | null, errors: string[]): string[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+    errors.push(`${where}: "${field}" is ${describe(v)} — it must be an array of box slugs (use [] for none)`);
+    return undefined;
+  }
+  const slugs = [...new Set(v as string[])];
+  if (feature) {
+    const unknown = slugs.filter((x) => !feature.boxes.includes(x));
+    if (unknown.length)
+      errors.push(
+        `${where}: "${field}" names ${unknown.map((x) => `"${x}"`).join(", ")}, which ${unknown.length === 1 ? "is not a box" : "are not boxes"} on the approved drawing — ` +
+          `use only these slugs: ${feature.boxes.join(", ") || "(none)"}, or [] for work with no box of its own`,
+      );
+  }
+  return slugs;
+}
+
+/** HOW-115 (FC-8): `{ path, steps: [{ do, expect }] }` — absent is fine, a malformed one is refused */
+function readQaCase(v: unknown, where: string, errors: string[]): QaCase | undefined {
+  if (v === undefined || v === null) return undefined;
+  const bad = () => void errors.push(`${where}: "qa_case" must be { "path": <URL path>, "steps": [{ "do": <action>, "expect": <what you see> }, …] } with at least one step`);
+  if (!isRecord(v) || typeof v.path !== "string" || !Array.isArray(v.steps) || v.steps.length === 0) return bad();
+  const steps: QaCase["steps"] = [];
+  for (const st of v.steps) {
+    if (!isRecord(st) || isBlank(st.do) || isBlank(st.expect)) return bad();
+    steps.push({ do: text(st.do), expect: text(st.expect) });
+  }
+  return { path: v.path.trim(), steps };
+}
 
 /**
  * A slice's `depends_on`, normalised to `{ slice, until }`. A bare string is the pre-HOW-57

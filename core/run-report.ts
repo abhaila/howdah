@@ -73,7 +73,18 @@ export interface ChangeComponent {
   in_flow?: string;
   /** HOW IT'S BUILT: where and how it changed — file paths and the specific change */
   how?: string[];
+  /**
+   * HOW-115 (FC-5): the feature box this component belongs to — a slug, or "none" when the agent
+   * judged it outside the picture. Copied through as a string; the feature read model resolves
+   * it (claimed / outside the picture / unassigned), never this parser.
+   */
+  feature_box?: string;
+  /** HOW-115 (S3): for a `none` component, which lane: tests and stand-ins, or internals */
+  none_kind?: NoneKind;
 }
+
+export const NONE_KINDS = ["check", "internal"] as const;
+export type NoneKind = (typeof NONE_KINDS)[number];
 
 export interface ChangeLink {
   from: string;
@@ -129,7 +140,10 @@ export function asChangeMap(v: unknown): ChangeMap | null {
     seen.add(id);
     const status = (COMPONENT_STATUSES as readonly string[]).includes(c.status as string) ? (c.status as ComponentStatus) : "changed";
     const opt = (k: "tag" | "group" | "kind" | "what" | "in_flow") => { const s = str(c[k]); return s ? { [k]: s } : {}; };
-    components.push({ id, label, status, ...opt("tag"), ...opt("group"), ...opt("kind"), ...opt("what"), ...opt("in_flow"), how: strs(c.how) });
+    // HOW-115: structural only — any string box, and a none_kind only from its two lanes
+    const box = str(c.feature_box);
+    const noneKind = (NONE_KINDS as readonly string[]).includes(c.none_kind as string) ? { none_kind: c.none_kind as NoneKind } : {};
+    components.push({ id, label, status, ...opt("tag"), ...opt("group"), ...opt("kind"), ...opt("what"), ...opt("in_flow"), how: strs(c.how), ...(box ? { feature_box: box } : {}), ...noneKind });
   }
   const links: ChangeLink[] = [];
   for (const l of Array.isArray(raw.links) ? raw.links : []) {

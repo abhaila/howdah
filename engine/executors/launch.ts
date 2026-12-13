@@ -59,7 +59,8 @@ import { normalizeRunName } from "../../core/run-name";
 // the slice-plan contract (the plan, its tickets, and what a launch publishes) is pure data
 // and lives with the graph that declares those keys — no graph imports an executor
 import { CHILD_GRAPH_INPUT, STACKED_GRAPH, stackedGraphName, type DepRef } from "../../core/stack";
-import { describeDep, validateSlicePlan, type LaunchResult, type Slice, type SlicePlan, type SliceTicket } from "../../graphs/slice-plan";
+import { describeDep, planFeatureOf, validateSlicePlan, type LaunchResult, type Slice, type SlicePlan, type SliceTicket } from "../../graphs/slice-plan";
+import { featureInput, featureRunTag } from "../../core/feature";
 import type { Registry } from "../../graphs/registry";
 import type { LoggedEvent } from "../../log/events";
 
@@ -82,8 +83,12 @@ export function childGraph(slice: Pick<Slice, "depends_on">, base?: string): str
   return slice.depends_on.length > 0 ? STACKED_CHILD_GRAPH : CHILD_GRAPH;
 }
 
-/** The inputs a child graph may declare: what childRequest hands it, and nothing else. */
-const CHILD_INPUTS = new Set(["goal", "work", "deps"]);
+/**
+ * The inputs a child graph may declare: what childRequest hands it, and nothing else. HOW-115:
+ * `feature` and `qa_case` are handed only to the children of a feature's plan, and the graphs
+ * that take them take them as OPTIONAL inputs, so a child graph may require neither.
+ */
+const CHILD_INPUTS = new Set(["goal", "work", "deps", "feature", "qa_case"]);
 
 /**
  * The parent's `child_graph` input, checked against the registry before anything is spawned:
@@ -187,7 +192,10 @@ export function launchBuiltinExecutor(opts: LaunchBuiltinOpts = {}): Executor {
     if (!workspaces) return failed(`${LAUNCH_BUILTIN} has no workspace registry to resolve a slice's workspace through`);
 
     const started = log.read().find((e) => e.type === "run-started");
-    const checked = precheck(reads, def, workspaces, started?.type === "run-started" ? started.cwd : undefined);
+    // HOW-115: the feature this plan is for, read from the run's own input exactly as
+    // validatePlanProposal reads it, so the approval's check and the launch's cannot disagree
+    const featureRaw = started?.type === "run-started" ? started.inputs.feature : undefined;
+    const checked = precheck(reads, def, workspaces, started?.type === "run-started" ? started.cwd : undefined, featureRaw);
     if ("status" in checked) return checked;
     const child = await checkedChildBase(started, checked.plan.slices, opts.registry);
     if ("status" in child) return child;
@@ -224,7 +232,7 @@ export function launchBuiltinExecutor(opts: LaunchBuiltinOpts = {}): Executor {
         continue;
       }
       const workspaceOf = (id: string) => checked.targets.find((t) => t.slice.id === id)?.workspace ?? workspace;
-      spawn(launchArgs(childRequest(slice, ticket, workspace, checked.plan, runId, overrides, workspaceOf, base), child));
+      spawn(launchArgs(childRequest(slice, ticket, workspace, checked.plan, runId, overrides, workspaceOf, base, featureRaw), child));
       effects.done(effect, { child, workspace, ticket: ticket.identifier });
       log.append({
         type: "run-spawned", node: nodeId, visit,
@@ -264,6 +272,7 @@ function precheck(
   def: Extract<ExecArgs["def"], { kind: "command" }>,
   workspaces: WorkspaceLookup,
   parentCwd: string | undefined,
+  featureRaw?: unknown,
 ): { plan: SlicePlan; targets: Target[] } | Failed {
   const declared = ((def.reads ?? []) as readonly string[]);
   for (const key of LAUNCH_READS)
@@ -286,6 +295,7 @@ function precheck(
   const validated = validateSlicePlan(reads[PLAN_KEY], {
     knownWorkspaces: workspaces.repoNames(),
     parentWorkspace: parentCwd ? workspaces.nameFor(parentCwd) : null,
+    feature: planFeatureOf(featureRaw),
   });
   if (!validated.ok) return failed(`the approved plan in "${PLAN_KEY}" is not launchable: ${validated.errors.join("; ")}`);
   const plan = validated.plan;
@@ -374,7 +384,9 @@ function childRequest(
   parentOverrides: ParentOverrides,
   workspaceOf: (sliceId: string) => string,
   base?: string,
+  featureRaw?: unknown,
 ): LaunchRequest {
+  const feature = childFeature(slice, featureRaw);
   const request: LaunchRequest = {
     graph: childGraph(slice, base),
     inputs: {
@@ -382,6 +394,10 @@ function childRequest(
       work: childWork(slice, ticket, plan),
       // HOW-57: only a stacked child declares `deps` — implement-ticket's inputs are unchanged
       ...(slice.depends_on.length ? { deps: childDeps(slice, parentRunId, workspaceOf) } : {}),
+      // HOW-115 (FC-4/FC-5): a feature's child is tagged the HOW-122 way — featureInput, read
+      // back by featureRunTag — and handed its slice's QA case; a plan with no feature adds neither
+      ...(feature ? { feature } : {}),
+      ...(feature && slice.qa_case ? { qa_case: JSON.stringify(slice.qa_case) } : {}),
     },
     workspace,
     parent: parentRunId,
@@ -392,6 +408,31 @@ function childRequest(
   if (overrides) request.overrides = overrides;
   return request;
 }
+
+/**
+ * HOW-115: the child's `feature` input — the parent's feature id and EVERY approved box with its
+ * name, this slice's own boxes marked `mine: true` and the rest `mine: false` (so a slice with no
+ * box of its own is on none), neighbours flagged. Written by core/feature.ts `featureInput`, the
+ * same writer HOW-122's New run uses, so `featureRunTag` reads a child exactly as it reads a
+ * single run. Undefined when the parent has no feature.
+ */
+export function childFeature(slice: Pick<Slice, "boxes" | "neighbours">, featureRaw: unknown): string | undefined {
+  const tag = featureRunTag({ inputs: { feature: featureRaw } });
+  if (!tag) return undefined;
+  const parsed = typeof featureRaw === "string" && featureRaw.trim().startsWith("{") ? safeJson(featureRaw) : featureRaw;
+  const listed = isRecord(parsed) && Array.isArray(parsed.boxes) ? parsed.boxes : [];
+  const mine = new Set(slice.boxes ?? []);
+  const near = new Set(slice.neighbours ?? []);
+  const boxes = listed.flatMap((b) => {
+    const slug = typeof b === "string" ? b : isRecord(b) && typeof b.slug === "string" ? b.slug : null;
+    if (!slug) return [];
+    const name = isRecord(b) && typeof b.name === "string" ? b.name : undefined;
+    return [{ slug, ...(name !== undefined ? { name } : {}), mine: mine.has(slug), ...(near.has(slug) ? { neighbour: true } : {}) }];
+  });
+  return featureInput(tag.feature, boxes);
+}
+
+const safeJson = (t: string): unknown => { try { return JSON.parse(t); } catch { return null; } };
 
 type ParentOverrides = Extract<import("../../log/events").RunEvent, { type: "run-started" }>["overrides"];
 

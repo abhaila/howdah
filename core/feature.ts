@@ -470,9 +470,10 @@ export interface FeatureRunTag {
  *     { "id": "<feature id>", "boxes": [{ "slug": "billing", "mine": true }, { "slug": "queue" }] }
  *
  * or a bare feature id. `boxes` may also be plain slugs. A slice's own boxes are those marked
- * `mine`; when none is marked, every listed box is the run's. HOW-115's `runs:launch` must write
- * exactly this shape. Anything else is null, never a throw: an unrelated run's inputs are not
- * this file's business.
+ * `mine`; when none is marked, every listed box is the run's — unless some box carries an
+ * explicit `mine: false`, which is how HOW-115's `runs:launch` says "this slice has no box of its
+ * own" (it marks every box, through `featureInput`). Anything else is null, never a throw: an
+ * unrelated run's inputs are not this file's business.
  */
 export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<string, unknown> } | null | undefined): FeatureRunTag | null {
   if (!runStarted || typeof runStarted !== "object") return null;
@@ -488,16 +489,21 @@ export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<s
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as { id?: unknown; boxes?: unknown };
   if (typeof o.id !== "string" || !FEATURE_ID.test(o.id)) return null;
-  const listed: Array<{ slug: string; mine: boolean }> = [];
+  const listed: Array<{ slug: string; mine: boolean; marked: boolean }> = [];
   if (Array.isArray(o.boxes)) {
     for (const b of o.boxes) {
-      if (typeof b === "string" && b) listed.push({ slug: b, mine: false });
-      else if (b && typeof b === "object" && typeof (b as { slug?: unknown }).slug === "string" && (b as { slug: string }).slug)
-        listed.push({ slug: (b as { slug: string }).slug, mine: (b as { mine?: unknown }).mine === true });
+      if (typeof b === "string" && b) listed.push({ slug: b, mine: false, marked: false });
+      else if (b && typeof b === "object" && typeof (b as { slug?: unknown }).slug === "string" && (b as { slug: string }).slug) {
+        const m = (b as { mine?: unknown }).mine;
+        listed.push({ slug: (b as { slug: string }).slug, mine: m === true, marked: typeof m === "boolean" });
+      }
     }
   }
   const mine = listed.filter((b) => b.mine);
-  return { feature: o.id, boxes: (mine.length > 0 ? mine : listed).map((b) => b.slug) };
+  // HOW-115: a child of a feature's plan marks EVERY box, mine or not — so a slice with no box of
+  // its own (`mine: false` throughout) is on no box, rather than on all of them
+  const marked = listed.some((b) => b.marked);
+  return { feature: o.id, boxes: (mine.length > 0 || marked ? mine : listed).map((b) => b.slug) };
 }
 
 /**
@@ -507,7 +513,15 @@ export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<s
  * reads it back. Plain slugs, in the order given.
  */
 export function featureInput(id: string, boxes: readonly (string | FeatureInputBox)[]): string {
-  return JSON.stringify({ id, boxes: boxes.map((b) => (typeof b === "string" ? b : { slug: b.slug, ...(b.name !== undefined ? { name: b.name } : {}), ...(b.mine ? { mine: true } : {}) })) });
+  return JSON.stringify({
+    id,
+    boxes: boxes.map((b) => (typeof b === "string" ? b : {
+      slug: b.slug,
+      ...(b.name !== undefined ? { name: b.name } : {}),
+      ...(b.mine !== undefined ? { mine: b.mine } : {}),
+      ...(b.neighbour ? { neighbour: true } : {}),
+    })),
+  });
 }
 
 /**
@@ -518,7 +532,10 @@ export function featureInput(id: string, boxes: readonly (string | FeatureInputB
 export interface FeatureInputBox {
   slug: string;
   name?: string;
+  /** this run's own box; an explicit `false` on every other box lets a run own none */
   mine?: boolean;
+  /** HOW-115: a box the slice touches across a boundary without changing it (S3's neighbours) */
+  neighbour?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------

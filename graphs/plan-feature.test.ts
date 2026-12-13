@@ -135,10 +135,16 @@ describe("HOW-115 (R18): a plan given a feature runs only if the feature claimed
     expect(parked).toMatchObject({ state: "parked", node: "feature.check_claim", code: "feature-unclaimed" });
     expect(parked.state === "parked" && parked.reason).toContain("feature--billing-abc123--r1");
 
-    const run = planRun();
+    // a plan for the feature names its boxes and workspace (validatePlanProposal reads the feature)
+    const FEATURE_PLAN = { ...PLAN, slices: PLAN.slices.map((sl) => ({ ...sl, workspace: "api", boxes: ["api"], neighbours: [] })) };
+    const run = planRun({ proposals: [FEATURE_PLAN] });
     const mine = featureWith(run.home, [{ type: "plan-launch-claimed", revision: 1, run_id: "plan-run" }]);
     expect(await run.engine().start({ ...INPUTS, feature: mine })).toMatchObject({ state: "parked", node: "plan.approve", code: "awaiting-approval" });
     expect(started(run.events()).slice(0, 2)).toEqual(["feature.check_claim", "create_worktree"]);
+    // the proposer was shown the feature, inside the block a plan without one never renders
+    const propose = run.prompts.find((p) => p.node === "plan.propose")!.prompt;
+    expect(propose).toContain("## This plan is for a feature the operator drew");
+    expect(propose).toContain('"slug":"api"');
   });
 
   test("the graph's entry is the check, and it reads only `feature` and publishes nothing", () => {

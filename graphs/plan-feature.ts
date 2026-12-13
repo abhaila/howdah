@@ -58,7 +58,7 @@ import { join } from "node:path";
 import { howdahHome, loadConfig, workspaceNameFor } from "../config/config";
 import { readLog } from "../log/write";
 import type { ApprovalDecision, BaseSnapshot, FeedbackItem } from "../engine/slice-decision";
-import { validateSlicePlan, type LaunchResult, type SlicePlan, type SliceTicket } from "./slice-plan";
+import { planFeatureOf, validateSlicePlan, type LaunchResult, type SlicePlan, type SliceTicket } from "./slice-plan";
 
 export interface PlanFeatureCtx {
   goal: string;
@@ -90,21 +90,30 @@ const perVisit = { scope: "per-visit" } as const;
  */
 export function validatePlanProposal(proposal: unknown, run?: ProposalRun): string | null {
   const config = loadConfig(howdahHome());
-  const checked = validateSlicePlan(proposal, { knownWorkspaces: Object.keys(config.repos), parentWorkspace: parentWorkspaceOf(config, run) });
+  const started = startedOf(run);
+  const checked = validateSlicePlan(proposal, {
+    knownWorkspaces: Object.keys(config.repos),
+    parentWorkspace: started?.cwd ? workspaceNameFor(config, started.cwd) : null,
+    // HOW-115 (FC-4, R16): a plan for a feature names only its approved boxes and its workspaces —
+    // read from the run's own input, as runs:launch reads it, so the two checks agree
+    feature: planFeatureOf(started?.inputs.feature),
+  });
   return checked.ok ? null : checked.errors.join("\n");
 }
 
-/**
+/** the run's own `run-started`, or null when it cannot be read — never a guess */
+function startedOf(run: ProposalRun | undefined): { cwd?: string; inputs: Record<string, unknown> } | null {
+  if (!run) return null;
+  const started = readLog(join(run.dir, "run.jsonl")).find((e) => e.type === "run-started");
+  return started?.type === "run-started" ? { ...(started.cwd ? { cwd: started.cwd } : {}), inputs: started.inputs } : null;
+}
+
+/*
  * HOW-57: the workspace this planning run was launched in — what a slice with no `workspace`
  * builds in — so a stack base can be checked to be in the same repo as its dependent. Read from
  * the run's own `run-started` (its cwd is the registered workspace path; the run then works in
  * a worktree of it). Unknown is null, never a guess.
  */
-function parentWorkspaceOf(config: ReturnType<typeof loadConfig>, run: ProposalRun | undefined): string | null {
-  if (!run) return null;
-  const started = readLog(join(run.dir, "run.jsonl")).find((e) => e.type === "run-started");
-  return started?.type === "run-started" && started.cwd ? workspaceNameFor(config, started.cwd) : null;
-}
 
 export const planFeature = defineGraph<PlanFeatureCtx>({
   name: "plan-feature",

@@ -178,7 +178,10 @@ describe("computeCatalog: over-cap trimming", () => {
       { name: "tiny", spec: bigSpec("tiny", 10) },
       { name: "huge", spec: bigSpec("huge", 5000) },
     ]);
-    const cat = computeCatalog(reg, 2000);
+    // room for the catalog with tiny alone, and not for huge: derived, because the fixed half
+    // (kinds, built-ins) grows whenever a built-in is added (HOW-115 added feature:check-claim)
+    const tinyOnly = new TextEncoder().encode(JSON.stringify(computeCatalog(fakeRegistry([{ name: "tiny", spec: bigSpec("tiny", 10) }]), 1_000_000))).length;
+    const cat = computeCatalog(reg, tinyOnly + 200);
     // huge drops before tiny
     expect(cat.omitted).toEqual(["huge"]);
     expect(cat.graphs.map((g) => g.name)).toEqual(["tiny"]);

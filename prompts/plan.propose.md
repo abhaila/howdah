@@ -1,8 +1,8 @@
 ---
 id: plan.propose
-version: 3
+version: 4
 tags: [plan-feature]
-provenance: HOW-23 — the read-only proposer that decomposes one large feature into vertical slices; v2 names the base snapshot the map and the approval both bind to (HOW-31 B1); v3 makes depends_on a gate with an `until` (HOW-57)
+provenance: HOW-23 — the read-only proposer that decomposes one large feature into vertical slices; v2 names the base snapshot the map and the approval both bind to (HOW-31 B1); v3 makes depends_on a gate with an `until` (HOW-57); v4 plans against a drawn feature when one is given — each slice names its workspace, the boxes it changes (none allowed), its neighbours and a QA case — inside one block shown only when a feature is given, so a plan with no feature renders exactly as v3 (HOW-115)
 ---
 Discover and use relevant installed skills for shaping and decomposing work.
 
@@ -73,4 +73,19 @@ No other fields. Rules the plan is checked against before anyone sees it — a p
 - **`verify` is a human action**, not a test name: what to click, curl or read to believe it works.
 - **Say what is out of scope.** The feature's edges are as much a decision as its slices, and `out_of_scope` is where the operator checks you understood the brief.
 
-Return the slice plan as `plan.slices` (a JSON object, not a string).
+{{#if context.feature}}## This plan is for a feature the operator drew
+
+The operator drew this feature and approved the drawing. Its boxes name parts of the product as the operator sees and uses it ("Runs", "Notifications", "Settings"), not code modules. Below is the approved revision as JSON: the feature's `workspaces` (the repositories it spans), its `boxes` (each a `slug` and a `name`), the `links` drawn between boxes, the `decisions` pinned to them, and its `flows` (a named path across links, with plain-English steps).
+
+{{ context.feature }}
+
+Because this plan is for a feature, each slice carries four more fields, and these rules replace "No other fields" above:
+
+- **`workspace` is required** and must be one of the feature's `workspaces`. A slice is built in exactly one repository; work that spans two is two slices.
+- **`boxes`**: the slugs of the boxes this slice CHANGES — what the operator would see differently. Use only slugs from the feature. `[]` is allowed and is the right answer for a slice with no box of its own (wiring, tests, internals, docs); never put a slice in the nearest box to fill the list, because a forced guess makes the operator's picture wrong.
+- **`neighbours`**: the slugs of boxes this slice touches across a boundary without changing them — a box it calls, or one that calls it. `[]` for none.
+- **`qa_case`**: how a person checks the slice in the running product, as `{"path": <the URL path to start at>, "steps": [{"do": <one action>, "expect": <what they should see>}, ...]}`. Cut it from the feature's flows that cross this slice's boxes; when none does, from the slice's user-visible outcome. One action per step, in plain English.
+
+Not every box needs a slice. A box the work leaves alone (part of the product as it stands) or an outside service (another company's API) may stay unplanned: the operator sees which boxes no slice names and checks that this was meant. Name each box the work really changes in some slice's `boxes`, and each box it only touches in `neighbours`.
+
+{{/if}}Return the slice plan as `plan.slices` (a JSON object, not a string).

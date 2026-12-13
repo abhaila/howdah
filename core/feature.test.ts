@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FeatureEvent } from "../log/feature-events";
 import {
-  approvalProblems, boxSlugFor, canonicalScene, featureInput, featureRunTag, FEATURE_ID, foldFeature, newFeatureId, phaseOf,
+  approvalProblems, boxSlugFor, canonicalScene, featureInput, featureRunTag, FEATURE_ID, foldFeature, newFeatureId, phaseOf, planFeatureInput, planRunId, planWork,
   resolvePicture, rollupStatus, sceneHash, snapshotOf, unapprovedChanges, whereFold,
   type FeatureRun, type Revision, type SceneElement, type WhereChild,
 } from "./feature";
@@ -186,6 +186,47 @@ describe("featureRunTag: which runs belong to a feature", () => {
     expect(typeof v).toBe("string");
     expect(featureRunTag({ inputs: { feature: v } })).toEqual({ feature: "billing-abc123", boxes: ["api", "queue"] });
     expect(featureRunTag({ inputs: { feature: featureInput("billing-abc123", []) } })).toEqual({ feature: "billing-abc123", boxes: [] });
+  });
+
+  test("HOW-115: plain slugs write byte-for-byte what HOW-122 wrote; marked boxes say which are the run's", () => {
+    expect(featureInput("billing-abc123", ["api", "queue"])).toBe(JSON.stringify({ id: "billing-abc123", boxes: ["api", "queue"] }));
+    const child = featureInput("billing-abc123", [{ slug: "api", name: "API", mine: true }, { slug: "queue", name: "Queue", mine: false, neighbour: true }]);
+    expect(featureRunTag({ inputs: { feature: child } })).toEqual({ feature: "billing-abc123", boxes: ["api"] });
+    // a slice with no box of its own marks every box false — on none, not on all
+    const none = featureInput("billing-abc123", [{ slug: "api", mine: false }, { slug: "queue", mine: false }]);
+    expect(featureRunTag({ inputs: { feature: none } })).toEqual({ feature: "billing-abc123", boxes: [] });
+  });
+});
+
+describe("HOW-115: the plan's launch", () => {
+  const state = () => foldFeature([
+    { type: "feature-created", name: "Billing", workspaces: ["api", "web"], goal: "Bill monthly" },
+    { type: "feature-approved", revision: 1, scene_hash: "h", boxes: [{ slug: "api", name: "API", element_id: "e1" }, { slug: "queue", name: "Queue", element_id: "e2" }], links: [{ element_id: "a1", from: "api", to: "queue" }] },
+    { type: "flow-saved", id: "f1", name: "Bill", links: ["a1"], steps: ["open billing"] },
+  ]);
+
+  test("one claim stands; plan-launched marks it launched; a second claim is ignored", () => {
+    const s = foldFeature([
+      { type: "feature-created", name: "B", workspaces: ["api"], goal: "g" },
+      { type: "plan-launch-claimed", revision: 1, run_id: "feature--b-1--r1" },
+      { type: "plan-launch-claimed", revision: 2, run_id: "feature--b-1--r2" },
+      { type: "plan-launched", revision: 2, run_id: "feature--b-1--r2" },
+    ]);
+    expect(s.launch).toEqual({ revision: 1, run_id: "feature--b-1--r1", launched: false });
+    expect(foldFeature([{ type: "plan-launch-claimed", revision: 1, run_id: "x" }, { type: "plan-launched", revision: 1, run_id: "x" }]).launch?.launched).toBe(true);
+  });
+
+  test("planFeatureInput carries the approved boxes, links, decisions and flows, and featureRunTag reads its id", () => {
+    const s = state();
+    const input = planFeatureInput(s, "billing-abc123", s.revisions[0]!);
+    expect(input).toEqual({
+      id: "billing-abc123", revision: 1, name: "Billing", goal: "Bill monthly", workspaces: ["api", "web"],
+      boxes: [{ slug: "api", name: "API" }, { slug: "queue", name: "Queue" }], links: [{ from: "api", to: "queue" }],
+      decisions: [], flows: [{ id: "f1", name: "Bill", links: [{ from: "api", to: "queue" }], steps: ["open billing"] }],
+    });
+    expect(featureRunTag({ inputs: { feature: JSON.stringify(input) } })?.feature).toBe("billing-abc123");
+    expect(planRunId("billing-abc123", 1)).toBe("feature--billing-abc123--r1");
+    expect(planWork(s, "billing-abc123", s.revisions[0]!)).toContain("- API (`api`)");
   });
 });
 

@@ -95,6 +95,14 @@
  *
  * A SECOND NEW GRAPH, 2026-10-21 (HOW-64, HOW-56 T5): `draft-graph` was born a GraphSpec, so it
  * too was added by hand from `shapeOf`, insertions only, and is pinned like the rest from here.
+ *
+ * HOW-115 DID NOT TOUCH THIS FIXTURE (R10 (2), docs/designs/feature-canvas.md T11). The feature
+ * work changes implement-ticket, implement-stacked and plan-feature, and their current shapes are
+ * pinned in the SIBLING `fixtures/feature-shapes.json` instead. Two checks hold the line: each of
+ * the three graphs equals its sibling entry, and the sibling entry with exactly the additions
+ * declared in graphs/feature-additions.ts taken away equals its entry HERE — so a difference the
+ * declaration does not name fails. The file's own hash is pinned below so that "untouched" is
+ * asserted, not promised. A later change to one of the three moves its SIBLING entry.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -102,9 +110,15 @@ import { join } from "node:path";
 import { shapeOf, probeValues } from "./spec-shape";
 import { GRAPHS } from "./index";
 import { buildGraph, parseGraphSpec } from "../core/graph-spec";
+import { createHash } from "node:crypto";
+import { FEATURE_GRAPHS, stripFeatureAdditions } from "./feature-additions";
 
 type Shape = ReturnType<typeof shapeOf>;
-const BEFORE = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "pre-spec-shapes.json"), "utf8")) as Record<string, Shape>;
+const BEFORE_TEXT = readFileSync(join(import.meta.dir, "fixtures", "pre-spec-shapes.json"), "utf8");
+const BEFORE = JSON.parse(BEFORE_TEXT) as Record<string, Shape>;
+/** HOW-115: the three graphs the feature work reaches, as they are now */
+const FEATURE_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "feature-shapes.json"), "utf8")) as Record<string, Shape>;
+const isFeatureGraph = (name: string): name is (typeof FEATURE_GRAPHS)[number] => (FEATURE_GRAPHS as string[]).includes(name);
 
 describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", () => {
   test("every graph's compiled shape still matches the pre-conversion snapshot", () => {
@@ -117,7 +131,23 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       const before = BEFORE[name];
       expect(before).toBeDefined();
       if (!before) continue; // noUncheckedIndexedAccess: the key check above is the assertion
+      if (isFeatureGraph(name)) continue; // HOW-115: held below against the sibling fixture
       expect({ [name]: shapeOf(g) }).toEqual({ [name]: before });
+    }
+  });
+
+  test("HOW-115: the pre-spec fixture is byte-for-byte what it was", () => {
+    expect(createHash("sha256").update(BEFORE_TEXT).digest("hex")).toBe("62659ca913e97633f74fd9eab429a2dd89d36e67089ce78a60a8ad6b0e83edd9");
+  });
+
+  test("HOW-115: the three feature graphs match the sibling fixture, and differ from the old one by exactly the declared additions", () => {
+    expect(Object.keys(FEATURE_SHAPES).sort()).toEqual([...FEATURE_GRAPHS].sort());
+    for (const name of FEATURE_GRAPHS) {
+      const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
+      expect({ [name]: now }).toEqual({ [name]: FEATURE_SHAPES[name]! });
+      expect({ [name]: stripFeatureAdditions(name, FEATURE_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
+      // and the declaration is not vacuous: the sibling really differs from the old entry
+      expect(Bun.deepEquals(FEATURE_SHAPES[name], BEFORE[name])).toBe(false);
     }
   });
 

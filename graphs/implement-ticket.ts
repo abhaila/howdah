@@ -143,6 +143,10 @@ export interface ImplementTicketCtx {
   change_map: unknown;
   /** HOW-85: the reproduction test the build must turn from failing to passing (core/repro.ts) */
   repro: unknown;
+  /** HOW-115 (FC-5): the feature this run builds a slice of (core/feature.ts featureInput), or "" */
+  feature: string;
+  /** HOW-115 (FC-8): the slice's QA case as JSON text, or "" — nothing reads it until QA (3a) */
+  qa_case: string;
 }
 
 const impl = "implementation";
@@ -156,6 +160,9 @@ export const spec: GraphSpec = {
   defaults: { permissionMode: "auto" },
   entry: "create_worktree",
   inputs: ["goal", "work"],
+  // HOW-115 (FC-5): "" is the value {{#if}} and is-empty read as absent, so a run with no
+  // feature renders and routes exactly as before (R10); runs:launch passes both to a feature's child
+  optionalInputs: { feature: "", qa_case: "" },
   fields: [
     { key: "goal", kind: "text", scope: "sticky" },
     { key: "work", kind: "text", scope: "sticky" },
@@ -188,6 +195,9 @@ export const spec: GraphSpec = {
     { key: "change_map", kind: "json", scope: "sticky" },
     // HOW-85: the reproduction test (or the decision that none is needed), written once before the build
     { key: "repro", kind: "json", scope: "sticky" },
+    // HOW-115: optional run inputs — the feature (for implementation.report's feature_box) and the QA case
+    { key: "feature", kind: "text", scope: "sticky" },
+    { key: "qa_case", kind: "text", scope: "sticky" },
   ],
   nodes: [
     // HOW-44: publishes the verify command so the build prompt can say the harness verifies after it
@@ -214,7 +224,8 @@ export const spec: GraphSpec = {
     { id: "implementation.plan_review", kind: "agent", prompt: "implementation.plan_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_plan"], maxVisits: 3, changesFiles: false, class: impl },
     // HOW-78: map the change for the run report — read-only, after the build passes review and
     // before it is published, so the report describes the code that was judged
-    { id: "implementation.report", kind: "agent", prompt: "implementation.report", reads: ["goal", "work", "implementation_plan", "implementation_summary"], writes: ["change_map"], readOnly: true, class: impl },
+    // HOW-115: with a feature, it also tags each component with the box it belongs to (feature_box)
+    { id: "implementation.report", kind: "agent", prompt: "implementation.report", reads: ["goal", "work", "implementation_plan", "implementation_summary", "feature"], writes: ["change_map"], readOnly: true, class: impl },
     { id: "implementation.implement_review", kind: "agent", prompt: "implementation.implement_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_summary"], class: impl },
 
     // ---- the delivery half, inlined from deliveryGraph({ verifyAfterRepair: false }) ----
