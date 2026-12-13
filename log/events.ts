@@ -786,6 +786,12 @@ export type RunEvent =
       hooks?: Array<{ name: string; exit_code?: number; injected?: { sha256: string; chars: number; text: string } }>;
       /** codex: the thread's `developerInstructions` (engine/executors/codex.ts CODEX_SKILL_INSTRUCTIONS) */
       developer_instructions?: string;
+      /**
+       * HOW-80: the NAMES of the environment variables the agent process was given (sorted, never
+       * the values) — the allowlist in engine/executors/agent-env.ts plus what the executor set on
+       * purpose. Absent on logs from before HOW-80, when the agent got the runner's whole env.
+       */
+      env_names?: string[];
       /** settings and instruction files the harness reads, hashed; `sha256: null` = absent */
       files: Array<{ path: string; scope: "project" | "user"; sha256: string | null }>;
     }

@@ -21,7 +21,11 @@
  * words at all — the shape whose error text is empty, which the executor must still read as
  * a turn error rather than falling through to the outputs contract and blaming the model.
  */
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
+
+// HOW-80: FAKE_ENV_CAPTURE=<file> records the NAMES this process was given, so a test can prove
+// a variable outside the agent allowlist never reached the agent
+if (process.env.FAKE_ENV_CAPTURE) writeFileSync(process.env.FAKE_ENV_CAPTURE, JSON.stringify(Object.keys(process.env).sort()));
 
 const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
 

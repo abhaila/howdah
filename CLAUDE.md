@@ -122,7 +122,9 @@ bun reviser/eval/ab.ts --cases reviser/eval/cases/implement-ticket --a <variant>
 Env: `HOWDAH_HOME` (state root, default `~/.howdah`), `HOWDAH_STUB=1` (executors park
 instead of spawning real agents — how tests and dry runs avoid spending tokens),
 `HOWDAH_MODEL` (run-level model default), `HOWDAH_HARNESS` (run-level harness default, beats
-config.json `defaultHarness`), `HOWDAH_PORT` (viewer port, default 4711).
+config.json `defaultHarness`), `HOWDAH_PORT` (viewer port, default 4711),
+`HOWDAH_AGENT_ENV_EXTRA` (HOW-80: comma-separated extra env names/`PREFIX_*` patterns passed to
+every agent of a run; the test preload sets it to `FAKE_*` so the fakes still get their switches).
 
 ## Architecture
 
@@ -473,7 +475,7 @@ Break one of these and the design stops working, so check them before changing t
   run). The model is the first one that fits the resolved harness (model names are
   harness-specific and a leaked one is an API 400, and cursor is the one harness that
   genuinely serves other providers' models); a harness's own permission mode wins where it
-  declares one — Claude always runs in `auto`, Codex in a full-access sandbox, cursor with
+  declares one — Claude always runs in `auto`, Codex in a `workspace-write` sandbox (HOW-80), cursor with
   `--force`. `readOnly: true` is applied last and beats everything, the fallback included:
   `plan` for Claude, a read-only sandbox for Codex, no auto-approve flag for cursor.
 - **A parent launches children exactly-once; it never supervises them (HOW-23).** The
@@ -523,6 +525,15 @@ Break one of these and the design stops working, so check them before changing t
   CLAUDE.md files it could read (engine/executors/agent-env.ts). codex and cursor have no switch,
   so their `userConfig` is hashed instead. A node naming a skill the session did not load is
   refused with a reason.
+- **An agent's process environment is an allowlist (HOW-80).** No agent gets the runner's
+  `process.env`: `agentEnvironment()` (engine/executors/agent-env.ts) passes PATH, HOME, USER,
+  LOGNAME, SHELL, TMPDIR, TERM, LANG, LC_*, the harness's own auth/config names
+  (`agentEnv` in core/harnesses.ts), a workspace's config.json `agentEnv` and
+  `HOWDAH_AGENT_ENV_EXTRA`; executor-set HOWDAH_DIAG_* are added after the filter. GH_TOKEN /
+  GITHUB_TOKEN are not passed — `gh` uses its keyring under HOME. `agent-environment.env_names`
+  records the NAMES, never values. Codex opens `workspace-write` by default; `danger-full-access`
+  is an opt-in (workspace `codexSandbox`, or a node's `permissionMode: "bypassPermissions"`),
+  and `plan` still beats both. The command/verify shell spawn is not an agent and is untouched.
 - **A running turn is reachable without killing it (HOW-47, HOW-48).** A steer or a soft stop is
   a log event (engine/steer.ts, one precheck for route and CLI). The claude executor writes it
   to stdin only while a tool call is in flight, proves delivery by the CLI's

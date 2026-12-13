@@ -60,7 +60,7 @@ import { killGroup } from "./shell";
 import { diagnosticsSettings } from "../hooks/diagnostics";
 import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
 import { readWorktreeRecord } from "./worktree-record";
-import { environmentFiles, injectedRecord } from "./agent-env";
+import { agentEnvironment, environmentFiles, injectedRecord } from "./agent-env";
 import { harnessSpec, isHarness } from "../../core/harnesses";
 import { isAllowReply } from "./reply";
 import { READ_ONLY_REFUSAL, STOP_GRACE_TOOL_CALLS, STOP_MESSAGE, steerTurnText, stopTurnText } from "../../core/steer";
@@ -93,6 +93,11 @@ export interface ClaudeExecutorOpts {
    * no: an agent is configured by the project alone, `--setting-sources project,local`.
    */
   inheritsUserSettings?: (repoPath: string) => boolean;
+  /**
+   * HOW-80: extra environment variable names (exact, or a trailing-`*` prefix) the workspace at
+   * this path passes to its agents, beyond the allowlist in agent-env.ts. Default none.
+   */
+  agentEnvFor?: (repoPath: string) => string[];
   notifiers?: Notifier[];
   viewerBase?: string;
   /** HOW-38: config.json `stuck` thresholds (default warn 5, stop 8) */
@@ -127,6 +132,21 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
     const workDir = effectiveCwd(log.path, cwd) ?? dirname(log.path);
     const prompt = renderedPrompt ?? ""; // exactly what rendered_hash covers (system-map 0.1)
     const sessionId = randomUUID();
+    // HOW-80: an allowlist, never the runner's whole environment. HOW-39: claude hands its
+    // environment to its hooks — this is how the hook learns its command and where to record
+    // what it ran, so those HOWDAH_DIAG_* are added on purpose after the filter.
+    const allowed = agentEnvironment(harnessName, repoPath !== undefined ? (opts.agentEnvFor?.(repoPath) ?? []) : []);
+    const spawnEnv: Record<string, string> = agentConfig?.diagnosticsCommand
+      ? {
+          ...allowed.env,
+          HOWDAH_DIAG_CMD: agentConfig.diagnosticsCommand,
+          HOWDAH_DIAG_LOG: log.path,
+          HOWDAH_DIAG_NODE: nodeId,
+          HOWDAH_DIAG_VISIT: String(visit),
+          ...(opts.diagnosticsTimeoutMs ? { HOWDAH_DIAG_TIMEOUT_MS: String(opts.diagnosticsTimeoutMs) } : {}),
+        }
+      : allowed.env;
+    const envNames = Object.keys(spawnEnv).sort();
 
     const proc = Bun.spawn(
       [opts.binary ?? "claude", ...claudeArgs({
@@ -148,18 +168,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
       // child it started (a test runner's workers) rather than leaving them orphaned
       {
         cwd: workDir,
-        // HOW-39: claude hands its environment to its hooks — this is how the hook learns its
-        // command and where to record what it ran
-        env: agentConfig?.diagnosticsCommand
-          ? {
-              ...process.env,
-              HOWDAH_DIAG_CMD: agentConfig.diagnosticsCommand,
-              HOWDAH_DIAG_LOG: log.path,
-              HOWDAH_DIAG_NODE: nodeId,
-              HOWDAH_DIAG_VISIT: String(visit),
-              ...(opts.diagnosticsTimeoutMs ? { HOWDAH_DIAG_TIMEOUT_MS: String(opts.diagnosticsTimeoutMs) } : {}),
-            }
-          : { ...process.env },
+        env: spawnEnv,
         stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: true,
       },
     );
@@ -390,6 +399,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
               log.append({
                 type: "agent-environment", node: nodeId, visit, harness: isHarness(harnessName) ? harnessName : "claude",
                 setting_sources: settingSources ?? null, inherits_user: inheritsUser, ...env,
+                env_names: envNames, // HOW-80: names only, never values
                 hooks: startupHooks,
                 files: environmentFiles(harnessName, workDir, inheritsUser || !switchable),
               });

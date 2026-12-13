@@ -33,6 +33,10 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+// HOW-80: FAKE_ENV_CAPTURE=<file> records the NAMES this process was given, so a test can prove
+// a variable outside the agent allowlist never reached the agent
+if (process.env.FAKE_ENV_CAPTURE) writeFileSync(process.env.FAKE_ENV_CAPTURE, JSON.stringify(Object.keys(process.env).sort()));
+
 const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
 if (process.env.FAKE_CLAUDE_ARGV) appendFileSync(process.env.FAKE_CLAUDE_ARGV, JSON.stringify(process.argv.slice(2)) + "\n");
 

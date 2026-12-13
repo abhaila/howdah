@@ -95,6 +95,10 @@ export interface LiveExecutorDeps {
   previewFor?: (repoPath: string) => PreviewContract | undefined;
   /** HOW-55: does the workspace at this path load the operator's user-level settings? */
   inheritsUserSettings?: (path: string) => boolean;
+  /** HOW-80: extra environment variable names the workspace at this path passes to its agents */
+  agentEnvFor?: (path: string) => string[];
+  /** HOW-80: the workspace's codex sandbox opt-in (`danger-full-access`), else codex runs in workspace-write */
+  codexSandboxFor?: (path: string) => string | undefined;
   viewerBase?: string;
   notifiers?: Notifier[];
   claudeBinary?: string;
@@ -110,13 +114,13 @@ export interface LiveExecutorDeps {
 
 /** the real registry: agent nodes dispatch on their declared harness (default claude) */
 export function liveExecutors(deps: LiveExecutorDeps): EngineOpts["executors"] {
-  const { stuck, materialise } = deps;
-  const claude = claudeExecutor({ attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.claudeBinary, stuck, inheritsUserSettings: deps.inheritsUserSettings, materialise });
-  const codexDeps = { attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.codexBinary, stuck, materialise };
-  const codex = codexExecutor(codexDeps);
+  const { stuck, materialise, agentEnvFor } = deps;
+  const claude = claudeExecutor({ attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.claudeBinary, stuck, inheritsUserSettings: deps.inheritsUserSettings, agentEnvFor, materialise });
+  const codexDeps = { attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.codexBinary, stuck, agentEnvFor, materialise };
+  const codex = codexExecutor({ ...codexDeps, sandboxFor: deps.codexSandboxFor });
   const codexReadOnly = codexExecutor({ ...codexDeps, sandbox: "read-only" });
-  const cursor = cursorExecutor({ binary: deps.cursorBinary, stuck, materialise });
-  const cursorReadOnly = cursorExecutor({ binary: deps.cursorBinary, readOnly: true, stuck, materialise });
+  const cursor = cursorExecutor({ binary: deps.cursorBinary, stuck, agentEnvFor, materialise });
+  const cursorReadOnly = cursorExecutor({ binary: deps.cursorBinary, readOnly: true, stuck, agentEnvFor, materialise });
   // opencode has no CLI of its own yet: it runs through the claude executor, as it always
   // has (core/harnesses.ts marks it `internal` and points its binary at claude's)
   const byHarness: Record<HarnessName, Executor> = { claude, opencode: claude, codex, cursor };

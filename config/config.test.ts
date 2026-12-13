@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultBranchFor, loadConfig, packageCheckFor, saveConfig, setPackageCheck, setVerifyCommand, verifyCommandFor, type HowdahConfig } from "./config";
+import { agentEnvFor, codexSandboxFor, defaultBranchFor, loadConfig, packageCheckFor, saveConfig, setPackageCheck, setVerifyCommand, verifyCommandFor, type HowdahConfig } from "./config";
 
 const config = (): HowdahConfig => ({
   repos: {
@@ -79,5 +79,32 @@ describe("HOW-57: packageCheckFor / setPackageCheck / defaultBranchFor", () => {
     expect("packageCheck" in c.repos.web!).toBe(false);
     expect(() => setPackageCheck(c, "notes", "x")).toThrow("Plain folder");
     expect(() => setPackageCheck(c, "nope", "x")).toThrow('unknown repo workspace "nope"');
+  });
+});
+
+describe("HOW-80: agentEnvFor / codexSandboxFor", () => {
+  const cfg = (): HowdahConfig => ({
+    repos: { api: { path: "/code/api", agentEnv: ["FOO", "AWS_*", "  "], codexSandbox: "danger-full-access" }, web: { path: "/code/web" } },
+    folders: { notes: { path: "/code/notes", agentEnv: ["NOTES_KEY"] } },
+  });
+
+  test("matches by path over repos and plain folders; blank entries are dropped", () => {
+    expect(agentEnvFor(cfg(), "/code/api")).toEqual(["FOO", "AWS_*"]);
+    expect(agentEnvFor(cfg(), "/code/notes")).toEqual(["NOTES_KEY"]);
+    expect(agentEnvFor(cfg(), "/code/web")).toEqual([]);
+    expect(agentEnvFor(cfg(), "/elsewhere")).toEqual([]);
+  });
+
+  test("codex full access is an explicit per-workspace opt-in", () => {
+    expect(codexSandboxFor(cfg(), "/code/api")).toBe("danger-full-access");
+    expect(codexSandboxFor(cfg(), "/code/web")).toBeUndefined();
+    expect(codexSandboxFor(cfg(), "/code/notes")).toBeUndefined();
+  });
+
+  test("survives a round trip through config.json", () => {
+    const base = mkdtempSync(join(tmpdir(), "howdah-cfg-env-"));
+    saveConfig(cfg(), base);
+    expect(agentEnvFor(loadConfig(base), "/code/api")).toEqual(["FOO", "AWS_*"]);
+    expect(codexSandboxFor(loadConfig(base), "/code/api")).toBe("danger-full-access");
   });
 });
