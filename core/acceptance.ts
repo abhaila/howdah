@@ -50,11 +50,20 @@
  * `check` is kept like `text`: a later write may not change it. A row without one (a run that
  * pinned the criteria prompt before HOW-59) is gated exactly as before.
  *
+ * HOW-83: a green suite proves a tests row only if it is the suite the change was judged by.
+ * `verify:run` also runs a mechanical test-integrity check over base..HEAD (core/test-integrity.ts),
+ * and while it has findings (a test deleted, newly skipped, assertions removed, the test config
+ * narrowed) NO `tests` row may flip, whatever evidence it cites — `verify.result` is refused, and
+ * so is a command the evaluator ran itself, or it would just run `bun test` and cite that. The row
+ * stays failing, so it is disclosed with the findings as its reason; the operator can waive it
+ * (per row, not `--unprovable`: a weakened suite is a real problem, not a can't-prove).
+ *
  * Node-free: the viewer's Acceptance card reads rows through `asAcceptance`.
  */
 
 import type { LoggedEvent } from "../log/events";
 import type { NotProven } from "./template";
+import { integrityFindings, integritySummary } from "./verify";
 
 export const ACCEPTANCE_KEY = "acceptance";
 
@@ -125,6 +134,8 @@ function evidenceProblem(row: AcceptanceRow, ctx: AcceptanceContext): string | n
       const outcome = isObj(ctx.verify) ? ctx.verify.outcome : undefined;
       if (outcome !== "pass")
         return `${where} cites verify.result, but the tests did not pass in this run (outcome: ${outcome ?? "no verify result"}) — that is not evidence it is met`;
+      const weakened = integrityFindings(ctx.verify);
+      if (weakened.length) return weakenedProblem(where, "cites verify.result", weakened);
       return null;
     }
     case "screenshot": {
@@ -141,6 +152,11 @@ function evidenceProblem(row: AcceptanceRow, ctx: AcceptanceContext): string | n
     default:
       return `${where} cites evidence of an unknown kind "${String((ev as { kind?: unknown }).kind)}" — use verify.result, screenshot or command`;
   }
+}
+
+/** HOW-83: the refusal while the test-integrity check has findings */
+function weakenedProblem(where: string, what: string, findings: ReturnType<typeof integrityFindings>): string {
+  return `${where} ${what}, but the test-integrity check found the suite weakened (${integritySummary(findings)}) — a weakened suite is not evidence; leave it false (the operator can waive it)`;
 }
 
 /**
@@ -177,10 +193,13 @@ export function acceptanceProblem(value: unknown, ctx: AcceptanceContext = {}): 
     if (before.check !== undefined && now.check !== before.check)
       return `criterion "${before.id}" changed its check from "${before.check}" to "${now.check ?? "none"}" — keep it; supersede the row if it must be checked another way`;
   }
+  const weakened = integrityFindings(ctx.verify);
   for (const r of rows) {
     if (r.passes && !r.superseded) {
       const p = evidenceProblem(r, ctx);
       if (p) return p;
+      // HOW-83: whatever it cites — a command the evaluator ran is the same weakened suite
+      if (r.check === "tests" && weakened.length) return weakenedProblem(`criterion "${r.id}"`, "is a tests criterion", weakened);
     }
   }
   return null;
@@ -196,13 +215,19 @@ export function unmetCriteria(rows: readonly AcceptanceRow[], waived: { has(id: 
 
 /** HOW-59: what this run produced that a criterion could cite — each source's outcome and reason */
 export interface EvidenceSources {
-  verify?: { outcome: string; reason?: string };
+  /** `integrity`: HOW-83's findings as one line, present only when the suite was weakened */
+  verify?: { outcome: string; reason?: string; integrity?: string };
   screenshots?: { outcome: string; reason?: string };
 }
 
-function outcomeOf(v: unknown): { outcome: string; reason?: string } | undefined {
+function outcomeOf(v: unknown): { outcome: string; reason?: string; integrity?: string } | undefined {
   if (!isObj(v) || typeof v.outcome !== "string") return undefined;
-  return { outcome: v.outcome, ...(typeof v.reason === "string" ? { reason: v.reason } : {}) };
+  const weakened = integrityFindings(v);
+  return {
+    outcome: v.outcome,
+    ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
+    ...(weakened.length ? { integrity: integritySummary(weakened) } : {}),
+  };
 }
 
 /** HOW-59: the latest verify:run and evidence:screenshot outcomes in the run's log */
@@ -269,6 +294,8 @@ export function notProven(rows: readonly AcceptanceRow[], waived: { has(id: stri
 
 function notProvenReason(row: AcceptanceRow, sources: EvidenceSources): string {
   if (row.check === "after-publish") return "checked after publish";
+  // HOW-83: a tests row (or one from before HOW-59, which may be one) over a weakened suite
+  if ((row.check === "tests" || row.check === undefined) && sources.verify?.integrity) return `the tests were weakened: ${sources.verify.integrity}`;
   if (unprovable(row, sources) !== null) {
     if (row.check === "human") return "only a human can judge it";
     if (row.check === "tests") return "no tests ran in this run";

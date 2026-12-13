@@ -587,7 +587,12 @@ Break one of these and the design stops working, so check them before changing t
   permission request itself and never asks the operator (adapter/fixtures/claude-plan-mode-*.jsonl).
 - **The harness gathers its own evidence (HOW-40, HOW-52).** `verify:run` runs the tests and
   `evidence:screenshot` captures the workspace preview into the run dir (never the worktree) over
-  CDP; neither passes silently — no contract or no browser is `not-checked` with a reason.
+  CDP; neither passes silently — no contract or no browser is `not-checked` with a reason. HOW-83:
+  `verify:run` also runs the command at the merge-base in a throwaway detached worktree (`base`)
+  and runs a mechanical test-integrity check over base..working tree (`core/test-integrity.ts`: tests deleted,
+  newly skipped, assertions removed, test config narrowed). While that check has findings, no
+  `tests` acceptance row may flip, whatever evidence it cites. The row is disclosed with the findings
+  and the operator can waive it.
 - **A review of repairs judges the repairs, not the branch again.** `reviewsWorkOf` on an agent
   node (core/graph.ts) names the steps whose work it reviews; the engine derives from the log the
   commit the EARLIEST of those steps started from since the review last judged

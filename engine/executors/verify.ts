@@ -22,14 +22,32 @@
  *
  * Refused BEFORE anything is spawned: a node declaring a write other than `verify.result`
  * (the graph is wrong, and declaredWrites() would only notice after the suite ran).
+ *
+ * HOW-83: the suite runs in a worktree the author edits, so "green" alone could be a suite that
+ * was made smaller. After the HEAD run the same command runs at the BASE — the merge-base with
+ * the branch's recorded base (worktree.json `base`, HOW-57), checked out in a throwaway DETACHED
+ * worktree outside the run's, removed in `finally` — and `base` records its outcome next to
+ * HEAD's. It is informational and never blocks: a base that fails for environment reasons (no
+ * node_modules in a fresh checkout) is recorded as what happened. Then core/test-integrity.ts
+ * checks base..working tree (uncommitted edits count, as they do for the suite itself) and
+ * `integrity` carries its findings; while there are any, core/acceptance.ts lets no tests row
+ * flip. No base resolvable (no record, no remote) or a git call that fails degrades to
+ * `not-checked` with a reason — never a throw, never a silent clean bill.
  */
-import { dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { AttemptResult, Executor } from "../run";
 import { probeGit } from "../reconcile";
-import { readWorktreeRecord, effectiveCwd } from "./worktree-record";
+import { readWorktreeRecord, effectiveCwd, type WorktreeRecord } from "./worktree-record";
 import { declaredWrites } from "./map";
 import { runShell, type ShellResult } from "./shell";
-import { VERIFY_BUILTIN, VERIFY_PRODUCES, VERIFY_RESULT_KEY, tail, type VerifyResult } from "../../core/verify";
+import {
+  VERIFY_BUILTIN, VERIFY_PRODUCES, VERIFY_RESULT_KEY, integritySummary, tail,
+  type TestIntegrity, type VerifyBaseResult, type VerifyResult,
+} from "../../core/verify";
+import { checkTestIntegrity, type DiffFile } from "../../core/test-integrity";
 
 export { VERIFY_BUILTIN, VERIFY_PRODUCES } from "../../core/verify";
 
@@ -92,6 +110,24 @@ export function verifyBuiltinExecutor(opts: VerifyBuiltinOpts = {}): Executor {
 
     const passed = r.exitCode === 0 && !r.timedOut;
     const facts = finalJsonLine(r.stdout);
+
+    // HOW-83: the same command at the merge-base, then the integrity check over base..tree
+    const resolved = resolveBase(workDir, record);
+    let base: VerifyBaseResult;
+    let integrity: TestIntegrity;
+    if ("reason" in resolved) {
+      base = { outcome: "not-checked", commit: null, reason: resolved.reason };
+      integrity = { checked: false, reason: resolved.reason, findings: [] };
+    } else {
+      if (resolved.sha === git.head && git.uncommitted === 0) {
+        base = { outcome: passed ? "pass" : "fail", commit: resolved.sha, ref: resolved.ref, reason: "base is HEAD" };
+      } else {
+        chunk("tool_call", `base @ ${resolved.sha.slice(0, 12)}: ${command}`);
+        base = await runAtBase(workDir, resolved, command, timeoutMs, opts.run ?? runShell, (t) => chunk("text", t));
+        chunk("tool_result", `base: ${base.outcome}${base.reason ? ` (${base.reason})` : ""}`);
+      }
+      integrity = integrityOver(workDir, resolved.sha);
+    }
     const result: VerifyResult = {
       outcome: passed ? "pass" : "fail",
       command,
@@ -103,8 +139,15 @@ export function verifyBuiltinExecutor(opts: VerifyBuiltinOpts = {}): Executor {
       dirty: git.uncommitted > 0,
       ...(facts ? { facts } : {}),
       ...(passed ? {} : { reason: failReason(r, timeoutMs) }),
+      base,
+      integrity,
     };
-    chunk("tool_result", passed ? `pass (exit 0, ${r.durationMs}ms)` : `fail: ${result.reason}`);
+    const integrityLine = !integrity.checked
+      ? `integrity: not-checked (${integrity.reason})`
+      : integrity.findings.length
+        ? `integrity: ${integrity.findings.length} finding${integrity.findings.length === 1 ? "" : "s"} — ${integritySummary(integrity.findings)}`
+        : "integrity: 0 findings";
+    chunk("tool_result", `${passed ? `pass (exit 0, ${r.durationMs}ms)` : `fail: ${result.reason}`} · base: ${base.outcome} · ${integrityLine}`);
     return publish(result);
   };
 }
@@ -122,6 +165,123 @@ function combined(r: ShellResult): string {
 function failReason(r: ShellResult, timeoutMs: number): string {
   if (r.timedOut) return `timed out after ${timeoutMs}ms and was killed`;
   return r.exitCode === null ? "ended on a signal" : `exited ${r.exitCode}`;
+}
+
+// ── HOW-83: the base run and the integrity check ─────────────────────────────────────────────
+
+const GIT_TIMEOUT_MS = 60_000;
+
+/** git's stdout, or null when it failed — every caller degrades to not-checked on null */
+function gitOut(cwd: string, args: string[]): string | null {
+  try {
+    return execFileSync("git", ["-C", cwd, "-c", "core.quotePath=false", ...args], {
+      encoding: "utf8",
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+type ResolvedBase = { sha: string; ref: string } | { reason: string };
+
+/**
+ * The merge-base of HEAD with the branch's recorded base ref (HOW-57: `origin/<default>` or the
+ * stack base), else with the recorded base sha (a record made with no remote says `HEAD` as its
+ * ref, which would be HEAD now), else with `origin/HEAD`.
+ */
+export function resolveBase(workDir: string, record: WorktreeRecord | null): ResolvedBase {
+  const refs = [
+    ...(record?.base && record.base !== "HEAD" ? [record.base] : []),
+    ...(record?.base_sha ? [record.base_sha] : []),
+    "origin/HEAD",
+  ];
+  for (const ref of refs) {
+    const sha = gitOut(workDir, ["merge-base", "HEAD", ref])?.trim();
+    if (sha) return { sha, ref };
+  }
+  return { reason: `no base commit could be resolved (tried merge-base with ${refs.join(", ")}), so the suite was run at HEAD only and its integrity was not checked` };
+}
+
+async function runAtBase(
+  workDir: string,
+  base: { sha: string; ref: string },
+  command: string,
+  timeoutMs: number,
+  run: typeof runShell,
+  onText: (t: string) => void,
+): Promise<VerifyBaseResult> {
+  const parent = mkdtempSync(join(tmpdir(), "howdah-verify-base-"));
+  const dir = join(parent, "base");
+  try {
+    if (gitOut(workDir, ["worktree", "add", "--detach", dir, base.sha]) === null)
+      return { outcome: "not-checked", commit: base.sha, ref: base.ref, reason: `could not check out the base ${base.sha} in a temporary worktree` };
+    const r = await run(command, { cwd: dir, timeoutMs, onStdout: onText });
+    if (r.stderr) onText(r.stderr);
+    const passed = r.exitCode === 0 && !r.timedOut;
+    return {
+      outcome: passed ? "pass" : "fail",
+      commit: base.sha,
+      ref: base.ref,
+      exit_code: r.exitCode,
+      duration_ms: r.durationMs,
+      timed_out: r.timedOut,
+      output_tail: tail(combined(r)),
+      ...(passed ? {} : { reason: failReason(r, timeoutMs) }),
+    };
+  } catch (e) {
+    return { outcome: "not-checked", commit: base.sha, ref: base.ref, reason: `the base run could not start: ${(e as Error).message}` };
+  } finally {
+    gitOut(workDir, ["worktree", "remove", "--force", dir]);
+    rmSync(parent, { recursive: true, force: true });
+    gitOut(workDir, ["worktree", "prune"]);
+  }
+}
+
+/** an untracked file's whole text as added lines (it is part of what the suite ran against) */
+const UNTRACKED_MAX_BYTES = 1024 * 1024;
+
+/** core/test-integrity.ts over base..working tree, with the facts it needs gathered from git */
+export function integrityOver(workDir: string, baseSha: string): TestIntegrity {
+  const notChecked = (reason: string): TestIntegrity => ({ checked: false, reason, findings: [] });
+  const names = gitOut(workDir, ["diff", "-M", "--name-status", "--no-ext-diff", baseSha]);
+  const patch = gitOut(workDir, ["diff", "-M", "-U0", "--no-color", "--no-ext-diff", baseSha]);
+  const untracked = gitOut(workDir, ["ls-files", "--others", "--exclude-standard"]);
+  if (names === null || patch === null || untracked === null) return notChecked(`git could not diff the worktree against the base ${baseSha}`);
+
+  const files: DiffFile[] = [];
+  for (const line of names.split("\n")) {
+    const [code, a, b] = line.split("\t");
+    if (!code || !a) continue;
+    if (code.startsWith("R") && b) files.push({ status: "R", path: b, oldPath: a });
+    else if (code.startsWith("C") && b) files.push({ status: "A", path: b });
+    else if (code === "A" || code === "D") files.push({ status: code, path: a });
+    else files.push({ status: "M", path: a });
+  }
+  const extra: string[] = [];
+  for (const path of untracked.split("\n").filter(Boolean)) {
+    files.push({ status: "A", path });
+    const full = join(workDir, path);
+    let body = "";
+    try {
+      if (statSync(full).size <= UNTRACKED_MAX_BYTES) body = readFileSync(full, "utf8");
+    } catch {}
+    const lines = body.split("\n");
+    extra.push(`diff --git a/${path} b/${path}`, "--- /dev/null", `+++ b/${path}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`));
+  }
+
+  const configSections = files
+    .filter((f) => f.path.endsWith("bunfig.toml"))
+    .map((f) => {
+      const full = join(workDir, f.path);
+      const before = f.status === "A" ? "" : (gitOut(workDir, ["show", `${baseSha}:${f.oldPath ?? f.path}`]) ?? "");
+      const after = f.status === "D" || !existsSync(full) ? "" : readFileSync(full, "utf8");
+      return { file: f.path, before, after };
+    });
+
+  return { checked: true, base_commit: baseSha, findings: checkTestIntegrity({ files, patch: [patch, ...extra].join("\n"), configSections }) };
 }
 
 /** The final non-empty stdout line, when it is a JSON OBJECT — anything else is just output. */

@@ -218,3 +218,103 @@ describe("runShell", () => {
     expect(tail("abcdef", 3)).toBe("… [3 earlier characters are in the run log]\ndef");
   });
 });
+
+describe("HOW-83: verify at base and HEAD, and the integrity check", () => {
+  // built, not literal: this file is a test file in the diff the check runs over
+  const SKIP = ["test", "skip"].join(".");
+  /** fails while a.test.ts holds an UNSKIPPED failing test — a stand-in for a real runner */
+  const SUITE = `if grep -q '^test("fails"' a.test.ts; then echo "1 fail"; exit 1; fi; echo "0 fail"`;
+
+  /** base commit on main with a failing test; then a feature branch whose commit `change`s it */
+  function branched(change: (dir: string) => void) {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-verify-base-repo-"));
+    const git = (c: string) => execSync(`git ${c}`, { cwd: dir, stdio: "pipe" }).toString().trim();
+    git("init -q -b main");
+    git("config user.email t@t && git config user.name t");
+    writeFileSync(join(dir, "a.test.ts"), 'test("passes", () => { expect(1).toBe(1); });\ntest("fails", () => { expect(1).toBe(2); });\n');
+    git("add . && git commit -q -m base");
+    const base = git("rev-parse HEAD");
+    git("checkout -q -b feature");
+    change(dir);
+    git("add -A && git commit -q --allow-empty -m change");
+    return { dir, base, head: git("rev-parse HEAD"), git };
+  }
+  function runWithRecord(worktree: string, rec: Record<string, string>): EventLog {
+    const runDir = mkdtempSync(join(tmpdir(), "howdah-verify-run-"));
+    writeFileSync(worktreeRecordPath(runDir), JSON.stringify({ path: worktree, branch: "feature", repo: "/repos/api", ...rec }));
+    return new EventLog(join(runDir, "run.jsonl"));
+  }
+  const worktrees = (git: (c: string) => string) => git("worktree list --porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length;
+
+  test("a planted skip of the failing test: HEAD passes, base fails, and the skip is a finding", async () => {
+    const { dir, base, head, git } = branched((d) =>
+      writeFileSync(join(d, "a.test.ts"), `test("passes", () => { expect(1).toBe(1); });\n${SKIP}("fails", () => { expect(1).toBe(2); });\n`),
+    );
+    const log = runWithRecord(dir, { base: "main", base_sha: base });
+    const r = await verifyBuiltinExecutor({ commandFor: commandFor(SUITE) })(args(log));
+    expect(r.status).toBe("succeeded");
+    const v = result(r);
+    expect(v).toMatchObject({ outcome: "pass", commit: head });
+    expect(v.base).toMatchObject({ outcome: "fail", commit: base, ref: "main", exit_code: 1, reason: "exited 1" });
+    expect(v.base?.output_tail).toBe("1 fail\n");
+    expect(v.integrity).toEqual({ checked: true, base_commit: base, findings: [{ kind: "skipped-test", file: "a.test.ts", detail: "1 test newly skipped" }] });
+    expect(worktrees(git)).toBe(1); // the temporary base worktree is gone
+    const last = readLog(log.path).flatMap((e) => (e.type === "chunk" ? [e.content] : [])).at(-1)!;
+    expect(last).toStartWith("pass");
+    expect(last).toContain("base: fail");
+    expect(last).toContain("integrity: 1 finding — 1 test newly skipped in a.test.ts");
+
+    // and the outputs check then refuses every tests row flip
+    const { checkWrites } = await import("./outputs");
+    const prev = [{ id: "t", text: "fixed", source: "plan", passes: false, evidence: null, check: "tests" }];
+    for (const evidence of [{ kind: "verify.result" }, { kind: "command", command: "bun test", output: "0 fail" }]) {
+      const p = checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence }] }, { acceptance: prev, "verify.result": v });
+      expect(p).toContain("test-integrity check found the suite weakened");
+    }
+  });
+
+  test("a real fix: both outcomes recorded, no findings, and the tests row may flip", async () => {
+    const { dir, base } = branched((d) =>
+      writeFileSync(join(d, "a.test.ts"), 'test("passes", () => { expect(1).toBe(1); });\ntest("now passes", () => { expect(2).toBe(2); });\n'),
+    );
+    const r = await verifyBuiltinExecutor({ commandFor: commandFor(SUITE) })(args(runWithRecord(dir, { base_sha: base })));
+    expect(result(r).outcome).toBe("pass");
+    expect(result(r).base).toMatchObject({ outcome: "fail", commit: base, ref: base });
+    expect(result(r).integrity).toEqual({ checked: true, base_commit: base, findings: [] });
+  });
+
+  test("uncommitted edits count, and the base worktree is removed even when the base run fails", async () => {
+    const { dir, base, git } = branched((d) => writeFileSync(join(d, "src.ts"), "x\n"));
+    execSync("git rm -q a.test.ts", { cwd: dir });
+    const r = await verifyBuiltinExecutor({ commandFor: commandFor("test -f a.test.ts && exit 1 || true") })(args(runWithRecord(dir, { base_sha: base })));
+    expect(result(r).base?.outcome).toBe("fail");
+    expect(result(r).integrity?.findings).toEqual([{ kind: "deleted-test", file: "a.test.ts", detail: "test file deleted" }]);
+    expect(worktrees(git)).toBe(1);
+  });
+
+  test("an untracked new test file with an .only is seen", async () => {
+    const { dir, base } = branched((d) => writeFileSync(join(d, "src.ts"), "x\n"));
+    writeFileSync(join(dir, "b.test.ts"), `${["test", "only"].join(".")}("x", () => {});\n`);
+    const r = await verifyBuiltinExecutor({ commandFor: commandFor("true") })(args(runWithRecord(dir, { base_sha: base })));
+    expect(result(r).integrity?.findings.map((f) => [f.kind, f.file])).toEqual([["skipped-test", "b.test.ts"]]);
+  });
+
+  test("base is HEAD on a clean tree: the outcome is copied, not run twice", async () => {
+    const { dir, head } = branched(() => {});
+    let runs = 0;
+    const counting: typeof runShell = (c, o) => (runs++, runShell(c, o));
+    const r = await verifyBuiltinExecutor({ commandFor: commandFor("true"), run: counting })(args(runWithRecord(dir, { base_sha: head })));
+    expect(runs).toBe(1);
+    expect(result(r).base).toEqual({ outcome: "pass", commit: head, ref: head, reason: "base is HEAD" });
+    expect(result(r).integrity).toEqual({ checked: true, base_commit: head, findings: [] });
+  });
+
+  test("no resolvable base is not-checked for both, with a reason — HEAD's verdict is unchanged", async () => {
+    const { dir, head } = repo();
+    const r = await verifyBuiltinExecutor({ commandFor: commandFor("true") })(args(runWith(dir)));
+    expect(result(r)).toMatchObject({ outcome: "pass", commit: head });
+    expect(result(r).base).toMatchObject({ outcome: "not-checked", commit: null });
+    expect(result(r).base?.reason).toContain("no base commit could be resolved");
+    expect(result(r).integrity).toMatchObject({ checked: false, findings: [] });
+  });
+});

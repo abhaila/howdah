@@ -242,7 +242,7 @@ describe("implement-ticket runs verify:run before its review (HOW-40)", () => {
     const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => "MERGED" }, new Map());
     await engine.start(INPUTS);
     const startedEv = engine.log.read().find((e) => e.type === "run-started");
-    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["ticket.local_review"]).toMatchObject({ "review._verify_result": 1 });
+    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["ticket.local_review"]).toMatchObject({ "review._verify_result": 2 });
     const raw = (id: string) => readFileSync(join(PROMPTS, `${id}.md`), "utf8");
     for (const id of ["implementation.local_review", "ticket.local_review", "slice.local_review"]) {
       expect(raw(id)).toContain("{{> review._verify_result }}");

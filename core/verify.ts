@@ -47,6 +47,10 @@ export interface VerifyResult {
   facts?: Record<string, unknown>;
   /** why the outcome is what it is — always set for `not-checked` */
   reason?: string;
+  /** HOW-83: the outcome at the merge-base; the top-level fields stay the HEAD outcome */
+  base?: VerifyBaseResult;
+  /** HOW-83: did the change weaken the suite? findings block a tests criterion from flipping */
+  integrity?: TestIntegrity;
 }
 
 /** The last `max` characters of `text`, marked as cut when it was. */
@@ -54,4 +58,60 @@ export function tail(text: string, max = VERIFY_OUTPUT_TAIL_CHARS): string {
   if (text.length <= max) return text;
   const marker = `… [${text.length - max} earlier characters are in the run log]\n`;
   return marker + text.slice(text.length - max);
+}
+
+/*
+ * HOW-83: a green suite is evidence only if it is the SAME suite. A "tests" criterion used to
+ * flip on any `pass`, and the suite runs in a worktree the author edits — so deleting the
+ * failing test, adding `.skip`, or narrowing the test config turned every tests row green and
+ * the PR said the work was proven. `verify:run` therefore also runs the command at the BASE
+ * (the merge-base, in a throwaway detached worktree) and runs a mechanical integrity check
+ * over base..working tree (core/test-integrity.ts). Both ride INSIDE `verify.result`, so no
+ * graph, edge, key or event changed; every field is optional so older logs still parse.
+ */
+
+/** The same command at the merge-base — informational: what this change broke or fixed. */
+export interface VerifyBaseResult {
+  outcome: VerifyOutcome;
+  /** the merge-base sha it ran at; null when no base could be resolved */
+  commit: string | null;
+  /** the ref the merge-base was taken against (`origin/main`, a stack base, a recorded sha) */
+  ref?: string;
+  exit_code?: number | null;
+  duration_ms?: number;
+  timed_out?: boolean;
+  output_tail?: string;
+  reason?: string;
+}
+
+export const INTEGRITY_KINDS = ["deleted-test", "skipped-test", "fewer-assertions", "test-config"] as const;
+export type IntegrityKind = (typeof INTEGRITY_KINDS)[number];
+
+export interface IntegrityFinding {
+  kind: IntegrityKind;
+  file: string;
+  detail: string;
+}
+
+export type TestIntegrity =
+  | { checked: true; base_commit: string; findings: IntegrityFinding[] }
+  | { checked: false; reason: string; findings: [] };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** The integrity findings a verify result carries — [] when absent or malformed (never throws). */
+export function integrityFindings(v: unknown): IntegrityFinding[] {
+  if (!isRecord(v) || !isRecord(v.integrity) || !Array.isArray(v.integrity.findings)) return [];
+  const out: IntegrityFinding[] = [];
+  for (const f of v.integrity.findings) {
+    if (!isRecord(f) || typeof f.file !== "string" || typeof f.detail !== "string") continue;
+    if (!(INTEGRITY_KINDS as readonly unknown[]).includes(f.kind)) continue;
+    out.push({ kind: f.kind as IntegrityKind, file: f.file, detail: f.detail });
+  }
+  return out;
+}
+
+/** One plain line naming every finding — read in a refusal, a review and a PR description. */
+export function integritySummary(findings: readonly IntegrityFinding[]): string {
+  return findings.map((f) => `${f.detail} in ${f.file}`).join("; ");
 }
