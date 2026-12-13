@@ -25,9 +25,25 @@
  *   reached only once every branch has succeeded. That union is the whole of join semantics
  *   for a MUST analysis.
  *
- *   Note on scopes: this proves a writer EXISTS on every path. Scope freshness (veiled /
- *   invalidated values inside loops) is a runtime property of ContextStore — a `per-visit`
- *   read inside a loop can still fail legally; declare such reads with that in mind.
+ *   HOW-101 — a node's own scopes. ContextStore.beginAttempt(N) runs BEFORE N reads anything,
+ *   and it veils N's own `cleared` writes and invalidates its own `per-visit` writes. So what
+ *   N may read is not in(N) but
+ *
+ *          available(N) = in(N) \ { k ∈ writes(N) : scope(k) ≠ sticky }     (GraphShape `hides`)
+ *
+ *   out(N) is unchanged: the attempt publishes on success, so successors and N's own edge
+ *   conditions (checked against out(from)) still see the fresh value. A "revise X" step that
+ *   reads and rewrites a `cleared` X used to validate clean and then fail at run time with
+ *   "X is veiled (writer mid-attempt)".
+ *
+ *   Reachability. A node not reachable from entry gets in = ∅ (as a node with no predecessors
+ *   always did), and an unreachable predecessor neither lends nor removes keys from a reachable
+ *   node's in-set. Without this an unreachable cycle kept its ⊤ start value and its reads were
+ *   never checked.
+ *
+ *   What remains a runtime property: a DIFFERENT writer's `per-visit` invalidation inside a
+ *   loop — a read of another step's `per-visit` key can still fail legally once that writer
+ *   re-enters; declare such reads with that in mind.
  */
 
 export interface GraphShape {
@@ -35,16 +51,28 @@ export interface GraphShape {
   /** run inputs: available at entry (shaping: `inputs="work,notes?"` — required ones only) */
   inputs: string[];
   /** `branches` (HOW-73): this node is a parallel fork over these nodes — see the header */
-  nodes: Record<string, { reads: string[]; writes: string[]; branches?: string[] }>;
+  /**
+   * `hides` (HOW-101): the node's OWN non-sticky writes and their scope — its attempt veils or
+   * invalidates them before it reads, so they are never available to the node itself.
+   */
+  nodes: Record<string, { reads: string[]; writes: string[]; branches?: string[]; hides?: Record<string, HiddenScope> }>;
   /** condition reads are evaluated AFTER `from` completes: checked against out(from) */
   edges: Array<{ from: string; to: string; reads?: string[] }>;
 }
+
+/** HOW-101: the scopes under which a node's own attempt hides a key from itself */
+export type HiddenScope = "cleared" | "per-visit";
 
 export interface Violation {
   node: string;
   key: string;
   /** one writer-free path from entry to the reading node, for the error message */
   witness: string[];
+  /**
+   * HOW-101: set when the read fails only because the node also writes `key` with this scope,
+   * so its own attempt hides the value before it can read it. `witness` is then empty.
+   */
+  ownScope?: HiddenScope;
 }
 
 export function validateGraph(g: GraphShape): Violation[] {
@@ -56,8 +84,18 @@ export function validateGraph(g: GraphShape): Violation[] {
     if (!idSet.has(e.to)) throw new Error(`edge to unknown node: ${e.to}`);
   }
 
+  // HOW-101: reachability first, so an unreachable cycle cannot keep its ⊤ start value
+  const reachable = new Set<string>([g.entry]);
+  const frontier = [g.entry];
+  while (frontier.length) {
+    const from = frontier.pop()!;
+    for (const e of g.edges)
+      if (e.from === from && !reachable.has(e.to)) { reachable.add(e.to); frontier.push(e.to); }
+  }
+
+  // only reachable predecessors count: an unreachable one neither lends nor removes keys
   const preds = new Map<string, string[]>(ids.map((id) => [id, []]));
-  for (const e of g.edges) preds.get(e.to)!.push(e.from);
+  for (const e of g.edges) if (reachable.has(e.from)) preds.get(e.to)!.push(e.from);
 
   const allKeys = new Set<string>(g.inputs);
   for (const n of Object.values(g.nodes)) for (const w of n.writes) allKeys.add(w);
@@ -86,7 +124,7 @@ export function validateGraph(g: GraphShape): Violation[] {
       let inSet: Set<string>;
       if (id === g.entry) {
         inSet = new Set(g.inputs);
-      } else if (ps.length === 0) {
+      } else if (ps.length === 0 || !reachable.has(id)) {
         inSet = new Set(); // unreachable-from-entry gets ⊥; reads there will be flagged
       } else {
         inSet = new Set(contribution(ps[0]!, id));
@@ -109,8 +147,13 @@ export function validateGraph(g: GraphShape): Violation[] {
   const violations: Violation[] = [];
   for (const id of ids) {
     const available = inSets.get(id) ?? new Set();
+    const hides = g.nodes[id]!.hides ?? {};
     for (const key of g.nodes[id]!.reads) {
-      if (!available.has(key)) {
+      const ownScope = Object.hasOwn(hides, key) ? hides[key] : undefined;
+      if (ownScope) {
+        // HOW-101: beginAttempt hides it whatever reached this node — available(N) = in(N) \ hides
+        violations.push({ node: id, key, witness: [], ownScope });
+      } else if (!available.has(key)) {
         violations.push({ node: id, key, witness: witnessPath(g, id, key) });
       }
     }
@@ -153,10 +196,12 @@ function witnessPath(g: GraphShape, target: string, key: string): string[] {
 
 export function formatViolations(vs: Violation[]): string {
   return vs
-    .map(
-      (v) =>
-        `node "${v.node}" reads "${v.key}" but no writer covers every path` +
-        (v.witness.length ? ` — writer-free path: ${v.witness.join(" → ")}` : ""),
+    .map((v) =>
+      v.ownScope
+        ? `node "${v.node}" reads "${v.key}", which it also writes with scope "${v.ownScope}" — its own attempt ` +
+          `hides that value before it can read it (make "${v.key}" sticky, or read a different key)`
+        : `node "${v.node}" reads "${v.key}" but no writer covers every path` +
+          (v.witness.length ? ` — writer-free path: ${v.witness.join(" → ")}` : ""),
     )
     .join("\n");
 }

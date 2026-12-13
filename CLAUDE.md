@@ -171,7 +171,8 @@ Break one of these and the design stops working, so check them before changing t
 - **Graphs are TypeScript, and the compiler is half the validator.** `defineGraph<Ctx>()`
   makes context keys, edge-condition reads, and prompt ids compile-checked. The other half is
   `Graph.validate()` + `core/validate.ts`: a forward MUST-analysis proving every read has a
-  writer on *every* path from entry. `graphs/index.ts` validates every registered graph at
+  writer on *every* path from entry, minus the reader's own `cleared`/`per-visit` writes, which
+  its attempt hides before it reads (HOW-101). `graphs/index.ts` validates every registered graph at
   import time, so a broken graph fails the registry rather than a run.
 - **The built-ins are migrating from `defineGraph` to a `GraphSpec` (HOW-31 B1,
   `docs/designs/graph-drafting.md`).** `implement-ticket`, `improve-codebase`,

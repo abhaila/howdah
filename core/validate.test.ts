@@ -123,3 +123,92 @@ describe("every-path-has-a-writer (A0.3)", () => {
     ).toThrow(/unknown node/);
   });
 });
+
+describe("HOW-101: a node's own cleared / per-visit writes are hidden from its own reads", () => {
+  // the ticket's example: draft writes plan (cleared); revise reads and rewrites it
+  const revise = (hides?: GraphShape["nodes"][string]["hides"]): GraphShape => ({
+    entry: "draft",
+    inputs: ["goal"],
+    nodes: {
+      draft: { reads: ["goal"], writes: ["plan"], ...(hides ? { hides } : {}) },
+      revise: { reads: ["plan"], writes: ["plan"], ...(hides ? { hides } : {}) },
+      after: { reads: ["plan"], writes: [] },
+    },
+    edges: [
+      { from: "draft", to: "revise" },
+      { from: "revise", to: "after", reads: ["plan"] },
+    ],
+  });
+
+  for (const scope of ["cleared", "per-visit"] as const) {
+    test(`a revise step over a ${scope} key fails, naming the step and the key`, () => {
+      const vs = validateGraph(revise({ plan: scope }));
+      // only revise: draft does not read plan; after and revise's own edge condition see out(revise)
+      expect(vs).toEqual([{ node: "revise", key: "plan", witness: [], ownScope: scope }]);
+      const msg = formatViolations(vs);
+      expect(msg).toContain('node "revise" reads "plan"');
+      expect(msg).toContain(`scope "${scope}"`);
+    });
+  }
+
+  test("the same graph with plan sticky (no hides) validates clean", () => {
+    expect(validateGraph(revise())).toEqual([]);
+  });
+
+  test("the hide applies whatever reaches the node — even a run input", () => {
+    const g: GraphShape = {
+      entry: "a",
+      inputs: ["x"],
+      nodes: { a: { reads: ["x"], writes: ["x"], hides: { x: "cleared" } } },
+      edges: [],
+    };
+    expect(validateGraph(g)).toMatchObject([{ node: "a", key: "x", ownScope: "cleared" }]);
+  });
+
+  test("a hidden key the node does not read is no problem", () => {
+    const g: GraphShape = {
+      entry: "a",
+      inputs: [],
+      nodes: { a: { reads: [], writes: ["x"], hides: { x: "per-visit" } }, b: { reads: ["x"], writes: [] } },
+      edges: [{ from: "a", to: "b" }],
+    };
+    expect(validateGraph(g)).toEqual([]);
+  });
+});
+
+describe("HOW-101: reachability is computed before the fixpoint", () => {
+  test("an unreachable cycle no longer keeps its all-keys start value", () => {
+    const g: GraphShape = {
+      entry: "a",
+      inputs: [],
+      nodes: {
+        a: { reads: [], writes: [] },
+        x: { reads: ["ghost"], writes: [] },
+        y: { reads: [], writes: ["other"] },
+      },
+      edges: [
+        { from: "x", to: "y" },
+        { from: "y", to: "x" },
+      ],
+    };
+    // nothing writes "ghost"; x sits on a cycle nothing reaches — this passed before HOW-101
+    expect(validateGraph(g)).toMatchObject([{ node: "x", key: "ghost" }]);
+  });
+
+  test("an unreachable predecessor cannot take keys away from a reachable node", () => {
+    const g: GraphShape = {
+      entry: "a",
+      inputs: [],
+      nodes: {
+        a: { reads: [], writes: ["k"] },
+        b: { reads: ["k"], writes: [] },
+        orphan: { reads: [], writes: [] },
+      },
+      edges: [
+        { from: "a", to: "b" },
+        { from: "orphan", to: "b" },
+      ],
+    };
+    expect(validateGraph(g)).toEqual([]);
+  });
+});

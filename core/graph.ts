@@ -5,7 +5,8 @@
  * condition tests receive typed values, prompt refs are strings today and become the
  * generated `PromptId` union at T4. STRUCTURE (paths, fallbacks, terminals) is proven by
  * `validate()` before any run — a graph that loads is a graph that cannot fail a context
- * read at runtime.
+ * read at runtime (HOW-101: including a read of a key the node itself writes `cleared` or
+ * `per-visit`, which its own attempt hides before it reads).
  *
  * Node kinds (Orbital's shapes, made discriminated):
  *
@@ -25,7 +26,7 @@
  */
 import { ACCEPTANCE_KEY } from "./acceptance";
 import { cycleNodes } from "./validate";
-import { validateGraph, formatViolations, type GraphShape, type Violation } from "./validate";
+import { validateGraph, formatViolations, type GraphShape, type HiddenScope, type Violation } from "./validate";
 import { defaultHarness, effortFor, harnessNames, harnessSpec, isHarness, type HarnessName } from "./harnesses";
 import type { Scope } from "./context";
 import type { GraphSpec } from "./graph-spec";
@@ -486,9 +487,13 @@ export class Graph<C extends object> {
   toShape(): GraphShape {
     const nodes: GraphShape["nodes"] = {};
     for (const [id, n] of Object.entries(this.def.nodes)) {
-      nodes[id] = n.kind === "parallel"
-        ? { reads: [], writes: [], branches: [...n.branches] }
-        : { reads: nodeReads(n), writes: Object.keys(this.writesOf(id)) };
+      if (n.kind === "parallel") { nodes[id] = { reads: [], writes: [], branches: [...n.branches] }; continue; }
+      const writes = this.writesOf(id);
+      // HOW-101: ContextStore.beginAttempt veils/invalidates the node's OWN non-sticky writes
+      // before it reads, so the validator must not count them as available to the node itself
+      const hides: Record<string, HiddenScope> = {};
+      for (const [key, spec] of Object.entries(writes)) if (spec.scope !== "sticky") hides[key] = spec.scope;
+      nodes[id] = { reads: nodeReads(n), writes: Object.keys(writes), ...(Object.keys(hides).length ? { hides } : {}) };
     }
     return {
       entry: this.def.entry,

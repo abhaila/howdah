@@ -12,10 +12,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import { templateReads } from "./template-refs";
+import { SCOPE_CHOICES } from "../web/app/lib/spec-draft";
 import {
   COMMAND_BUILTINS, SPEC_VERSION, WORKTREE_FACTS, WORKTREE_CREATE_FACTS,
   buildGraph, checkGraphDraft, derivedReads, draftHashOf, structuralReads, draftRuleProblems, resolveDraftBodies, builtinReads, coerceOperand, compilePredicate, emittableWrites, missingBuiltinReads, parseGraphSpec, predicateLabel, renameDraft,
-  isBlocking, keepPath, recoercePredicate, specAdvice, specProblems, unmatchableOperand,
+  isBlocking, keepPath, recoercePredicate, SCOPE_LABELS, specAdvice, specProblems, unmatchableOperand,
   type GraphSpec, type NodeSpec, type Predicate,
 } from "./graph-spec";
 import { shapeOf } from "../graphs/spec-shape";
@@ -158,6 +159,41 @@ describe("specProblems speaks to the operator, not to the validator", () => {
     expect(problems).toHaveLength(1);
     expect(problems[0]!.node).toBe("draft");
     expect(problems[0]!.message).toContain('more than one "Otherwise"');
+  });
+
+  for (const [scope, label, effect] of [
+    ["cleared", "Redo it when the step runs again", "hides the old value"],
+    ["per-visit", "Always fresh", "throws the old value away"],
+  ] as const) {
+    test(`HOW-101: a step that revises a ${scope} field is told so on that step, in the field's words`, () => {
+      const spec = minimal({
+        fields: [
+          { key: "goal", kind: "text", scope: "sticky" },
+          { key: "plan", kind: "text", scope },
+        ],
+        nodes: [
+          { id: "draft", kind: "agent", title: "Draft the plan", prompt: "my-review.draft", reads: ["goal"], writes: ["plan"] },
+          { id: "revise", kind: "agent", title: "Revise the plan", prompt: "my-review.revise", reads: ["plan"], writes: ["plan"] },
+          { id: "done", kind: "terminal", outcome: "success" },
+        ],
+        edges: [{ from: "draft", to: "revise" }, { from: "revise", to: "done" }],
+      });
+      const problems = specProblems(spec);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toMatchObject({ node: "revise", where: "steps" });
+      expect(isBlocking(problems[0]!)).toBe(true);
+      expect(problems[0]!.message).toContain("**Revise the plan** reads `plan` and also writes it");
+      expect(problems[0]!.message).toContain(`"${label}"`);
+      expect(problems[0]!.message).toContain(effect);
+      expect(problems[0]!.message).toContain('"Keep the last good value"');
+      // the sticky version of the same graph is clean
+      const sticky = { ...spec, fields: spec.fields.map((f) => (f.key === "plan" ? { ...f, scope: "sticky" as const } : f)) };
+      expect(specProblems(sticky)).toEqual([]);
+    });
+  }
+
+  test("HOW-101: the scope labels a problem quotes are the labels the field form offers", () => {
+    for (const c of SCOPE_CHOICES) expect(SCOPE_LABELS[c.scope]).toBe(c.label);
   });
 
   test("a branch reading a key nothing writes is attributed to the step it leaves", () => {
