@@ -10,7 +10,9 @@
  * a claim is never stronger than its weakest evidence, and nothing here upgrades a tier.
  *
  * R16: a feature spans several repos, and each is covered on its own — the response is grouped
- * per workspace, each with its own commit and its own status. Resolution ACROSS repos (an API
+ * per workspace. A workspace's runs may have finished at DIFFERENT commits, so the commit and the
+ * status belong to each claim; the group lists every commit it was read at and is `mapped` only
+ * when every claim in it was — otherwise `partial` (naming the runs not checked) or `not-checked`. Resolution ACROSS repos (an API
  * client in acme-web proving a route in acme-api) is not attempted; that is system-map slice 2
  * (SCIP), and the page says so.
  *
@@ -41,6 +43,9 @@ export interface ProofClaim {
   /** the weakest tier among its entities (SM-D4), null when no file resolved to one */
   weakest: MapTier | null;
   files: ProofFile[];
+  /** the commit this claim's run was mapped at (its last `reconciled.git.head`), null when none */
+  commit: string | null;
+  status: "mapped" | "not-checked";
   /** why this claim was not checked against a map at all */
   reason?: string;
 }
@@ -48,8 +53,10 @@ export interface ProofClaim {
 export interface ProofGroup {
   /** the workspace's name, or the run's folder when config.json no longer knows it */
   workspace: string;
-  commit: string | null;
-  status: "mapped" | "not-checked";
+  /** every commit a claim here was mapped at, distinct, in run order (R16: never one for all) */
+  commits: string[];
+  /** `mapped` only when every claim was; `partial` when some were */
+  status: "mapped" | "partial" | "not-checked";
   reason?: string;
   claims: ProofClaim[];
 }
@@ -112,7 +119,7 @@ export async function featureProof(ctx: FeatureCtx, id: string, opts: ProofOpts 
   const slugs = new Set(rev.boxes.map((b) => b.slug));
   const paths = ctx.workspacePaths?.() ?? {};
   // the feature's own workspaces first, in its order (R16), each covered even with nothing to show
-  for (const w of state.workspaces) groups.set(w, { workspace: w, commit: null, status: "not-checked", reason: "no finished run in this workspace has a change map yet", claims: [] });
+  for (const w of state.workspaces) groups.set(w, { workspace: w, commits: [], status: "not-checked", reason: "no finished run in this workspace has a change map yet", claims: [] });
 
   for (const r of featureRuns(ctx, id)) {
     if (r.graph === PLAN_GRAPH || !isTerminal(r.status)) continue;
@@ -122,8 +129,7 @@ export async function featureProof(ctx: FeatureCtx, id: string, opts: ProofOpts 
     if (claims.length === 0) continue;
     const ws = workspaceOf(paths, read.cwd) ?? read.cwd ?? "unknown workspace";
     let g = groups.get(ws);
-    if (!g) { g = { workspace: ws, commit: null, status: "not-checked", claims: [] }; groups.set(ws, g); }
-    if (g.claims.length === 0) delete g.reason; // the placeholder "nothing yet" gives way to what this run says
+    if (!g) { g = { workspace: ws, commits: [], status: "not-checked", claims: [] }; groups.set(ws, g); }
     let map: AssembledMap | null = null;
     let why: string | null = null;
     if (!read.repo || !read.cwd) why = `${r.name} did not work in a git repo`;
@@ -133,14 +139,27 @@ export async function featureProof(ctx: FeatureCtx, id: string, opts: ProofOpts 
       const m = await mapAt(read.cwd, read.head, opts);
       if (m.ok) map = m.map; else why = m.reason;
     }
-    if (map) { g.status = "mapped"; g.commit = read.head; } else g.reason = g.reason ?? why ?? undefined;
+    const commit = map ? read.head : null;
+    if (commit && !g.commits.includes(commit)) g.commits.push(commit);
     for (const c of claims) {
       const files = map ? (read.labels[c.id]?.files ?? []).map((f) => proveFile(map!, f)) : [];
       // the claim is only as strong as its weakest entity; no entity at all is no tier, never a pass
-      g.claims.push({ run: r.id, component: c.id, box: c.feature_box!, weakest: weakestTier(files.flatMap((f) => f.entities.map((e) => e.tier))), files, ...(map ? {} : { reason: why ?? "not checked" }) });
+      g.claims.push({ run: r.id, component: c.id, box: c.feature_box!, weakest: weakestTier(files.flatMap((f) => f.entities.map((e) => e.tier))), files, commit, status: map ? "mapped" : "not-checked", ...(map ? {} : { reason: why ?? "not checked" }) });
     }
   }
+  for (const g of groups.values()) settle(g);
   return { groups: [...groups.values()], crossRepo: CROSS_REPO_NOTE };
+}
+
+/** a group's status and reason from its claims: never `mapped` while any claim was not checked */
+function settle(g: ProofGroup): void {
+  if (g.claims.length === 0) return; // the placeholder keeps its "nothing yet" reason
+  const unchecked = g.claims.filter((c) => c.status !== "mapped");
+  if (unchecked.length === 0) { g.status = "mapped"; delete g.reason; return; }
+  // each reason already names its run; one per run, in run order
+  const reasons = [...new Map(unchecked.map((c) => [c.run, c.reason ?? `${c.run} was not checked`])).values()].join("; ");
+  g.status = unchecked.length === g.claims.length ? "not-checked" : "partial";
+  g.reason = reasons;
 }
 
 /** test seam: forget the memoised maps */

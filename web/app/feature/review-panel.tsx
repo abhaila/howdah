@@ -232,20 +232,21 @@ export function ReviewPanel({ view, where, rev, proof, onShowBox }: ReviewPanelP
   );
 }
 
-function ProofSection({ proof, where }: { proof: ProofLoad | null; where: WhereView }) {
+export function ProofSection({ proof, where }: { proof: ProofLoad | null; where: WhereView }) {
   if (!proof || proof.kind === "loading") return <div role="status" aria-busy="true" className="flex flex-col gap-2"><span className="sr-only">Reading the code maps</span><Skeleton className="h-6 w-full" /><Skeleton className="h-6 w-3/4" /></div>;
   if (proof.kind === "error") return <p role="alert" className="m-0 text-sm text-foreground">{proof.message}</p>;
   return (
     <div className="flex flex-col gap-4" data-slot="proof">
       {proof.proof.groups.map((g) => (
         <section key={g.workspace} aria-label={`${g.workspace} map`} className="flex flex-col gap-1.5" data-slot="proof-group" data-status={g.status}>
-          <span className="text-sm font-medium text-foreground">{g.workspace} map {g.commit && <span className="font-mono text-xs text-muted-foreground">{g.commit.slice(0, 10)}</span>}</span>
+          <span className="text-sm font-medium text-foreground">{g.workspace} map {g.commits.length > 0 && <span className="font-mono text-xs text-muted-foreground" data-slot="proof-commits">{g.commits.map((c) => c.slice(0, 10)).join(", ")}</span>}</span>
           {g.status === "not-checked" && <Hint>Not checked: {g.reason ?? "no reason recorded"}</Hint>}
+          {g.status === "partial" && <Hint>Partly checked. Not checked: {g.reason ?? "no reason recorded"}</Hint>}
           {g.claims.length > 0 && (
             <ul className={LIST}>
               {g.claims.map((c) => (
                 <li key={`${c.run}/${c.component}`} className="flex flex-col gap-0.5">
-                  <span className="text-foreground">{where.components[c.run]?.[c.component]?.label ?? c.component} <span className="text-xs text-muted-foreground">· {c.reason ? "not checked" : tierLine(c.weakest)}</span></span>
+                  <span className="text-foreground">{where.components[c.run]?.[c.component]?.label ?? c.component} <span className="text-xs text-muted-foreground">· {c.reason ? "not checked" : tierLine(c.weakest)}</span>{g.commits.length > 1 && c.commit && <span className="font-mono text-xs text-muted-foreground" data-slot="claim-commit"> {c.commit.slice(0, 10)}</span>}</span>
                   {c.files.length === 0 && !c.reason && <span className="text-xs text-muted-foreground">Its change map names no file.</span>}
                   {c.files.map((f) => (
                     <span key={f.path} className="flex min-w-0 flex-col pl-3 text-xs text-muted-foreground">

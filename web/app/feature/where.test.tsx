@@ -9,6 +9,8 @@ import { emptyWhere, type BoxMarker, type Revision } from "../../../core/feature
 import type { WhereView } from "../../feature";
 import { edgeSegment, pathMidpoint, placeCaptions, polylineMidpoint, sceneRect, segmentHitsRect } from "./overlay-place";
 import { ALL_LINKS_FLOW, presentSteps, stepMarks } from "./present";
+import { ProofSection } from "./review-panel";
+import type { ProofClaim, ProofGroup } from "../../feature-proof";
 import { whereOverlay } from "./where";
 
 const rev: Pick<Revision, "boxes" | "links"> = {
@@ -140,5 +142,22 @@ describe("overlay-place: the marks' geometry", () => {
     expect(e.x + 60).toBeLessThanOrEqual(400);
     expect(segmentHitsRect({ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 20, width: 5, height: 5 })).toBe(false);
     expect(segmentHitsRect({ x: 0, y: 0 }, { x: 100, y: 100 }, { x: 40, y: 40, width: 5, height: 5 })).toBe(true);
+  });
+});
+
+describe("ProofSection (R16): a claim's own commit", () => {
+  const claim = (run: string, commit: string | null): ProofClaim => ({ run, component: "c", box: "claimed", weakest: commit ? "syntactic" : null, files: [], commit, status: commit ? "mapped" : "not-checked", ...(commit ? {} : { reason: `${run} recorded no commit` }) });
+  const show = (g: ProofGroup) => render(<ProofSection proof={{ kind: "ready", proof: { groups: [g], crossRepo: "x" } }} where={where} />);
+  test("one commit: on the group only, never repeated per claim", async () => {
+    const html = await show({ workspace: "api", commits: ["aaaaaaaaaaaa1"], status: "mapped", claims: [claim("r1", "aaaaaaaaaaaa1"), claim("r2", "aaaaaaaaaaaa1")] });
+    expect(html.querySelector('[data-slot="proof-commits"]')!.textContent).toBe("aaaaaaaaaa");
+    expect(html.querySelectorAll('[data-slot="claim-commit"]')).toHaveLength(0);
+  });
+  test("two commits: the group lists both and each claim says its own; partial says what was not checked", async () => {
+    const html = await show({ workspace: "api", commits: ["aaaaaaaaaaaa1", "bbbbbbbbbbbb2"], status: "partial", reason: "r3 recorded no commit", claims: [claim("r1", "aaaaaaaaaaaa1"), claim("r2", "bbbbbbbbbbbb2"), claim("r3", null)] });
+    expect(html.querySelector('[data-slot="proof-commits"]')!.textContent).toBe("aaaaaaaaaa, bbbbbbbbbb");
+    expect([...html.querySelectorAll('[data-slot="claim-commit"]')].map((e) => e.textContent!.trim())).toEqual(["aaaaaaaaaa", "bbbbbbbbbb"]);
+    expect(html.querySelector('[data-slot="proof-group"]')!.getAttribute("data-status")).toBe("partial");
+    expect(html.textContent).toContain("Partly checked. Not checked: r3 recorded no commit");
   });
 });

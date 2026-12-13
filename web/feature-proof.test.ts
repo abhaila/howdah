@@ -68,9 +68,9 @@ describe("featureProof (FC-6 2c, R16)", () => {
     child(runs, "c-web", id, "web", web.dir, web.head, ["`src/page.tsx`"]);
     const p = await featureProof(ctxOf(fdir, runs, { "c-api": "done", "c-web": "done" }, { api: api.dir, web: web.dir }), id, { workers: 0, storeDir: join(tmp(), "maps") });
     expect(p.crossRepo).toBe(CROSS_REPO_NOTE);
-    expect(p.groups.map((g) => [g.workspace, g.status, g.commit])).toEqual([["api", "mapped", api.head], ["web", "mapped", web.head]]);
+    expect(p.groups.map((g) => [g.workspace, g.status, g.commits])).toEqual([["api", "mapped", [api.head]], ["web", "mapped", [web.head]]]);
     const claim = p.groups[0]!.claims[0]!;
-    expect(claim).toMatchObject({ run: "c-api", component: "c", box: "api", weakest: "syntactic" });
+    expect(claim).toMatchObject({ run: "c-api", component: "c", box: "api", weakest: "syntactic", commit: api.head, status: "mapped" });
     expect(claim.files.map((f) => [f.path, f.state])).toEqual([["src/handler.ts", "mapped"], ["src/gone.ts", "not-in-commit"]]);
     // the map's own tier, never upgraded
     expect(claim.files[0]!.entities.map((e) => e.tier)).toEqual(claim.files[0]!.entities.map(() => "syntactic"));
@@ -88,8 +88,41 @@ describe("featureProof (FC-6 2c, R16)", () => {
     const api = p.groups.find((g) => g.claims.length > 0)!;
     expect(api.status).toBe("not-checked");
     expect(api.reason).toBe("c-plain did not work in a git repo");
-    expect(api.claims[0]).toMatchObject({ weakest: null, files: [], reason: "c-plain did not work in a git repo" });
+    expect(api.claims[0]).toMatchObject({ weakest: null, files: [], commit: null, status: "not-checked", reason: "c-plain did not work in a git repo" });
+    expect(api.commits).toEqual([]);
     // the feature's workspaces are each listed, covered or not (R16)
     expect(p.groups.find((g) => g.workspace === "web")).toMatchObject({ status: "not-checked", claims: [] });
+  });
+
+  test("R16: two runs in one workspace at DIFFERENT commits — each claim keeps its own, the group lists both", async () => {
+    const api = repoWith({ "src/handler.ts": "export function handle() { return 1; }\n", "package.json": "{}" });
+    writeFileSync(join(api.dir, "src/extra.ts"), "export function extra() { return 2; }\n");
+    git(api.dir, "add", "-A"); git(api.dir, "commit", "-q", "-m", "c2");
+    const second = git(api.dir, "rev-parse", "HEAD");
+    const fdir = tmp(), runs = tmp();
+    const id = await feature(fdir);
+    child(runs, "c-one", id, "api", api.dir, api.head, ["`src/handler.ts`"]);
+    child(runs, "c-two", id, "api", api.dir, second, ["`src/extra.ts`"]);
+    const p = await featureProof(ctxOf(fdir, runs, { "c-one": "done", "c-two": "done" }, { api: api.dir }), id, { workers: 0, storeDir: join(tmp(), "maps") });
+    const g = p.groups.find((x) => x.workspace === "api")!;
+    expect(g.status).toBe("mapped");
+    expect(g.commits).toEqual([api.head, second]);
+    expect(g.claims.map((c) => [c.run, c.commit, c.status])).toEqual([["c-one", api.head, "mapped"], ["c-two", second, "mapped"]]);
+    // each claim read at its OWN commit: extra.ts is not in the first commit, and is in the second
+    expect(g.claims[1]!.files[0]!.state).toBe("mapped");
+  });
+
+  test("R16: a workspace where one run was mapped and another was not is 'partial', naming the one not checked", async () => {
+    const api = repoWith({ "src/handler.ts": "export function handle() { return 1; }\n", "package.json": "{}" });
+    const fdir = tmp(), runs = tmp();
+    const id = await feature(fdir);
+    child(runs, "c-mapped", id, "api", api.dir, api.head, ["`src/handler.ts`"]);
+    child(runs, "c-nohead", id, "api", api.dir, null, ["`src/handler.ts`"]);
+    const p = await featureProof(ctxOf(fdir, runs, { "c-mapped": "done", "c-nohead": "done" }, { api: api.dir }), id, { workers: 0, storeDir: join(tmp(), "maps") });
+    const g = p.groups.find((x) => x.workspace === "api")!;
+    expect(g.status).toBe("partial");
+    expect(g.reason).toBe("c-nohead recorded no commit");
+    expect(g.commits).toEqual([api.head]);
+    expect(g.claims.map((c) => [c.run, c.commit, c.status])).toEqual([["c-mapped", api.head, "mapped"], ["c-nohead", null, "not-checked"]]);
   });
 });
