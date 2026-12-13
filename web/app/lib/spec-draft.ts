@@ -170,6 +170,11 @@ export function seedPredicate(spec: GraphSpec): Predicate {
 }
 
 const withoutKey = (keys: string[], key: string) => keys.filter((k) => k !== key);
+/** HOW-115: the optional inputs without `key`, as a spread — the property is omitted once empty */
+const withoutOptional = (opt: Record<string, string>, key: string): { optionalInputs?: Record<string, string> } => {
+  const rest = Object.fromEntries(Object.entries(opt).filter(([k]) => k !== key));
+  return Object.keys(rest).length ? { optionalInputs: rest } : {};
+};
 
 /**
  * The starting step, kept RUNNABLE. A Finish step cannot be one — `core/graph.ts` validate()
@@ -329,6 +334,8 @@ export function draftReducer(draft: Draft, action: DraftAction): Draft {
           ...spec,
           fields,
           inputs: renamed ? spec.inputs.map(rename) : spec.inputs,
+          // HOW-115: an optional input is keyed by its field too
+          ...(spec.optionalInputs ? { optionalInputs: renamed ? Object.fromEntries(Object.entries(spec.optionalInputs).map(([k, d]) => [rename(k), d])) : spec.optionalInputs } : {}),
           // ...and `reads` comes back off the rewritten body, not off the swap above, so the
           // invariant holds after every action: reads === derivedReads(step, its body)
           nodes: renamedNodes.map((n) => (n.kind === "agent" ? withDerivedReads(n, prompts[n.prompt]) : n)),
@@ -344,12 +351,14 @@ export function draftReducer(draft: Draft, action: DraftAction): Draft {
     }
     case "remove-field": {
       const key = action.key;
+      const { optionalInputs: _optional, ...specRest } = spec;
       return {
         ...draft,
         spec: {
-          ...spec,
+          ...specRest,
           fields: spec.fields.filter((f) => f.key !== key),
           inputs: withoutKey(spec.inputs, key),
+          ...(spec.optionalInputs ? withoutOptional(spec.optionalInputs, key) : {}),
           nodes: spec.nodes.map((n) => dropKeyFromNode(n, key)),
           // a branch that tested a field that no longer exists is removed rather than left
           // dangling: the step may then dead-end, which the rail says in so many words

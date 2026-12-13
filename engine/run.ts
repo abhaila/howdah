@@ -68,7 +68,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentConfigOf, hasTools, independentHarness, isReviewerNode, nodeReads, resolveAgentConfigLayers, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
+import { agentConfigOf, hasTools, independentHarness, inputKeys, isReviewerNode, nodeReads, resolveAgentConfigLayers, seededInputs, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
 import { basename } from "node:path";
 import { ContextStore } from "../core/context";
 import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
@@ -1624,7 +1624,7 @@ export class Engine {
     const { text: rendered, read: contextRead, elided } = renderTemplate(
       body,
       (key) => (key in reads ? reads[key] : this.ctx.get(key, { node: nodeId, visit })),
-      { version: RENDER_VERSION, cap: contextCap, exempt: new Set(this.graph.def.inputs), sourceOf: (key) => this.valueSource(priorEvents, key) },
+      { version: RENDER_VERSION, cap: contextCap, exempt: new Set(inputKeys(this.graph.def)), sourceOf: (key) => this.valueSource(priorEvents, key) },
     );
     // HOW-57 (G8): a stacked run's every agent step judges only its own range
     const stackedOn = this.stackedOn(nodeId, visit);
@@ -1756,10 +1756,10 @@ export class Engine {
 
   private seedInputs(inputs: Record<string, unknown>): void {
     this.ctx.beginAttempt(INPUTS_NODE, 0);
-    for (const k of this.graph.def.inputs) {
-      if (!(k in inputs)) throw new EngineError(`missing run input: ${k}`);
-      this.ctx.set(k, inputs[k]);
-    }
+    for (const k of this.graph.def.inputs) if (!(k in inputs)) throw new EngineError(`missing run input: ${k}`);
+    // HOW-115: an optional input the run was not given takes its default — on resume too, so a
+    // log from before the input existed is seeded exactly like a new run without it
+    for (const [k, v] of Object.entries(seededInputs(this.graph.def, inputs))) this.ctx.set(k, v);
     this.ctx.endAttempt("succeeded");
   }
 

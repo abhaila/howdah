@@ -25,7 +25,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Graph } from "../core/graph";
+import { inputKeys, seededInputs, type Graph } from "../core/graph";
 import type { Scope } from "../core/context";
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
 import { canonicalJson, proposalHash } from "../core/proposal";
@@ -99,7 +99,7 @@ export function resumeGraph(runDir: string, events: readonly LoggedEvent[], curr
 /** the ContextStore declarations a graph implies, with its inputs written by INPUTS_NODE */
 export function contextDeclarations(g: Graph<any>): Record<string, { scope: Scope; writer: string[] }> {
   const declared = g.declarations() as Record<string, { scope: Scope; writer: string[] }>;
-  for (const k of g.def.inputs) {
+  for (const k of inputKeys(g.def)) {
     const existing = declared[k];
     if (existing) existing.writer.push(INPUTS_NODE);
     else declared[k] = { scope: "sticky", writer: [INPUTS_NODE] };
@@ -129,7 +129,8 @@ export function migrationProblems(g: Graph<any>, events: readonly LoggedEvent[])
   try {
     const ctx = new ContextStore<any>(contextDeclarations(g));
     ctx.beginAttempt(INPUTS_NODE, 0);
-    for (const k of g.def.inputs) ctx.set(k, inputs[k]);
+    // HOW-115: an optional input the run was never given is seeded with its default, as resume does
+    for (const [k, v] of Object.entries(seededInputs(g.def, inputs))) ctx.set(k, v);
     ctx.endAttempt("succeeded");
     for (const f of replayed.finishes) {
       ctx.beginAttempt(f.node, f.visit);
@@ -165,6 +166,11 @@ export function describeShapeChange(pinned: Omit<GraphShape, "description"> | nu
   const [inA, inB] = [new Set(pinned.inputs), new Set(current.inputs)];
   for (const k of inB) if (!inA.has(k)) out.push(`input added: ${k}`);
   for (const k of inA) if (!inB.has(k)) out.push(`input removed: ${k}`);
+  // HOW-115: optional inputs appear in a shape only when a graph has some
+  const [oA, oB] = [pinned.optionalInputs ?? {}, current.optionalInputs ?? {}] as Array<Record<string, string>>;
+  for (const k of Object.keys(oB!)) if (!(k in oA!)) out.push(`optional input added: ${k} (default ${JSON.stringify(oB![k])})`);
+  for (const k of Object.keys(oA!)) if (!(k in oB!)) out.push(`optional input removed: ${k}`);
+  for (const k of Object.keys(oA!)) if (k in oB! && oA![k] !== oB![k]) out.push(`optional input default changed: ${k}`);
   if (!same(pinned.defaults, current.defaults)) out.push("graph defaults changed");
   const [nA, nB] = [pinned.nodes as Record<string, Record<string, unknown>>, current.nodes as Record<string, Record<string, unknown>>];
   for (const id of Object.keys(nB)) if (!(id in nA)) out.push(`step added: ${id}`);

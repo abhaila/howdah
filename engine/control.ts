@@ -43,7 +43,7 @@
 import { answersToReplyText, askQuestions, validateAnswers, type AskAnswer } from "../core/ask";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { nodeReads, type Graph } from "../core/graph";
+import { inputKeys, nodeReads, seededInputs, type Graph } from "../core/graph";
 import { ContextStore } from "../core/context";
 import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
 import { EventLog, readLog } from "../log/write";
@@ -233,13 +233,13 @@ export function jumpMissingReads(graph: Graph<any>, replayed: ReplayedState, nod
   const def = graph.def.nodes[node];
   if (!def || !replayed.started) return [];
   const declared = graph.declarations() as Record<string, { scope: any; writer: string[] }>;
-  for (const k of graph.def.inputs) {
+  for (const k of inputKeys(graph.def)) {
     if (declared[k]) declared[k]!.writer.push("__inputs__");
     else declared[k] = { scope: "sticky", writer: ["__inputs__"] };
   }
   const ctx = new ContextStore<any>(declared);
   ctx.beginAttempt("__inputs__", 0);
-  for (const k of graph.def.inputs) ctx.set(k, replayed.started.inputs[k]);
+  for (const [k, v] of Object.entries(seededInputs(graph.def, replayed.started.inputs))) ctx.set(k, v);
   ctx.endAttempt("succeeded");
   for (const f of replayed.finishes) {
     ctx.beginAttempt(f.node, f.visit);

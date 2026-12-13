@@ -20,6 +20,11 @@ export function shapeOf(g: Graph<any>) {
     defaults: d.defaults,
     entry: d.entry,
     inputs: [...d.inputs].sort(),
+    // HOW-115: present ONLY when the graph has optional inputs, so every graph without them keeps
+    // the shape (and the graph_hash) it had before the key existed
+    ...(d.optionalInputs && Object.keys(d.optionalInputs).length
+      ? { optionalInputs: Object.fromEntries(Object.entries(d.optionalInputs as Record<string, string>).sort(([a], [b]) => a.localeCompare(b))) }
+      : {}),
     nodes: Object.fromEntries(
       Object.entries(d.nodes)
         .sort(([a], [b]) => a.localeCompare(b))
