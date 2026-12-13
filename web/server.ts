@@ -40,7 +40,12 @@
  *     localhost:<port> / 127.0.0.1:<port> is refused (DNS rebinding: a page on a hostname
  *     that re-resolves to 127.0.0.1 is same-origin to itself, but still sends its own Host);
  *   - a write carrying a foreign Origin is refused (CSRF); a write with NO Origin is a
- *     non-browser client (the CLI, curl, tests) and passes;
+ *     non-browser client (the CLI, curl, tests) and passes THAT check;
+ *   - HOW-81: every write must carry the capability token as `x-howdah-token` (401
+ *     otherwise), or a supervised agent could curl the routes the way the CLI does and
+ *     approve its own ask. The token is `$HOWDAH_HOME/api-token` (web/api-token.ts, 0600,
+ *     reused across restarts); a non-browser client reads that file, and the viewer reads it
+ *     from the `<meta name="howdah-token">` injected into the shell this server serves;
  *   - a write carrying a body must be application/json (415 otherwise). A cross-origin page
  *     can POST text/plain or a form without a CORS preflight; it cannot send JSON without
  *     one, and we answer no preflight — so this closes the no-preflight path even for
@@ -51,7 +56,9 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { timingSafeEqual } from "node:crypto";
 import { LogTail, readLog } from "../log/write";
+import { API_TOKEN_HEADER, ensureApiToken } from "./api-token";
 import { loadRunReport } from "./report";
 import { deriveDetail, deriveSummary, deriveTimeline, runDigest, snapshotIndex, sortRuns, type RunSummary, type SnapshotIndex } from "./derive";
 import { LiveGitHub, liveTargetOf, type LiveTarget } from "./live-git";
@@ -197,9 +204,10 @@ const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /**
  * The single request guard (system-map 0.4). Returns a response to short-circuit with, or
  * null to let the request through. Order matters only for the error message: Host first
- * (applies to reads too), then Origin, then the body's media type.
+ * (applies to reads too), then Origin, then the write capability token (HOW-81), then the
+ * body's media type.
  */
-export function guardRequest(req: Request, port: number): Response | null {
+export function guardRequest(req: Request, port: number, token: string): Response | null {
   const ownHosts = [`localhost:${port}`, `${LOOPBACK}:${port}`];
   const host = (req.headers.get("host") ?? "").toLowerCase();
   if (!ownHosts.includes(host))
@@ -211,6 +219,9 @@ export function guardRequest(req: Request, port: number): Response | null {
   if (origin !== null && !ownHosts.some((h) => origin === `http://${h}`))
     return json({ error: `foreign Origin ${origin} refused — writes are accepted only from the viewer itself` }, 403);
 
+  if (!tokenMatches(req.headers.get(API_TOKEN_HEADER), token))
+    return json({ error: `a write must carry the ${API_TOKEN_HEADER} header — the token is in $HOWDAH_HOME/api-token` }, 401);
+
   const length = Number(req.headers.get("content-length") ?? 0);
   const hasBody = length > 0 || req.headers.has("transfer-encoding");
   if (hasBody) {
@@ -220,6 +231,21 @@ export function guardRequest(req: Request, port: number): Response | null {
       return json({ error: `content-type ${contentType ?? "(none)"} refused — a write body must be application/json` }, 415);
   }
   return null;
+}
+
+/** constant-time, and a wrong LENGTH is a plain mismatch rather than timingSafeEqual's throw */
+function tokenMatches(sent: string | null, token: string): boolean {
+  if (sent === null || token === "") return false;
+  const a = Buffer.from(sent);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** the app shell, carrying the write token for the same-origin page that loads it (HOW-81) */
+function shellWithToken(token: string): Response {
+  const html = readFileSync(join(import.meta.dir, "public", "index.html"), "utf8")
+    .replace("<head>", `<head>\n  <meta name="howdah-token" content="${token}" />`);
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
 }
 
 /** prompts/, feedback/ and reviser/proposals/ come from the repo; runs come from the server's dir */
@@ -241,6 +267,7 @@ export function createHowdahServer(opts: ServerOpts) {
   const root = opts.repoRoot ?? repoRoot();
   const home = dirname(opts.runsDir);
   ensureHowdahHome(home);
+  const apiToken = ensureApiToken(home);
   const promptStore = new PromptStore(join(root, "prompts"));
   /**
    * Built-ins plus the operator's own from `$HOWDAH_HOME`, re-read per request: local graphs
@@ -348,7 +375,7 @@ export function createHowdahServer(opts: ServerOpts) {
     idleTimeout: 0,
     async fetch(req, server) {
       // server.port is typed optional only for unix sockets; we always listen on TCP
-      const refused = guardRequest(req, server.port ?? opts.port ?? 4711);
+      const refused = guardRequest(req, server.port ?? opts.port ?? 4711, apiToken);
       if (refused) return refused;
       const url = new URL(req.url);
 
@@ -940,9 +967,10 @@ export function createHowdahServer(opts: ServerOpts) {
         // revalidate every load (a cached stale /app.css once served a whole old UI)
         const noCache = { "cache-control": "no-cache" };
         const asset = url.pathname.replace(/^\//, "");
+        if (asset === "index.html") return shellWithToken(apiToken);
         const file = Bun.file(join(import.meta.dir, "public", asset));
         if (asset && (await file.exists())) return new Response(file, { headers: noCache });
-        return new Response(Bun.file(join(import.meta.dir, "public", "index.html")), { headers: noCache });
+        return shellWithToken(apiToken);
       }
       const [, id, sub] = m;
 

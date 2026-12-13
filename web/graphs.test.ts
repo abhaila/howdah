@@ -13,6 +13,10 @@ import { join } from "node:path";
 import { createHowdahServer } from "./server";
 import { localGraphPath } from "../graphs/local";
 import { EventLog } from "../log/write";
+import { withApiToken } from "./test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const ROOT = join(import.meta.dir, "..");
 const base = mkdtempSync(join(tmpdir(), "howdah-gapi-"));

@@ -14,6 +14,10 @@ import { localGraphPath, loadLocalGraph } from "../graphs/local";
 import { specOf, type GraphSpec } from "../core/graph-spec";
 import { CATALOG, cleanDraft } from "../core/fixtures/graph-draft";
 import type { ReadyDraft } from "./draft";
+import { withApiToken } from "./test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const ROOT = join(import.meta.dir, "..");
 const home = mkdtempSync(join(tmpdir(), "howdah-draft-api-"));

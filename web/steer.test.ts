@@ -13,6 +13,10 @@ import { claimRunner, releaseRunner } from "../engine/control";
 import { softStop, softStopRefusal, steer, steerRefusal } from "../engine/steer";
 import { MAX_STEER_CHARS } from "../core/steer";
 import { createHowdahServer } from "./server";
+import { withApiToken } from "./test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const claimed: string[] = [];
 afterEach(() => { for (const d of claimed.splice(0)) releaseRunner(d); });

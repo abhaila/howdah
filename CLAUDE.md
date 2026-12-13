@@ -557,6 +557,8 @@ Break one of these and the design stops working, so check them before changing t
   records the NAMES, never values. Codex opens `workspace-write` by default; `danger-full-access`
   is an opt-in (workspace `codexSandbox`, or a node's `permissionMode: "bypassPermissions"`),
   and `plan` still beats both. The command/verify shell spawn is not an agent and is untouched.
+  The viewer's write token (HOW-81) is in NO environment variable — no `HOWDAH_*` carries it
+  or its path — so the allowlist has nothing to pass.
 - **A running turn is reachable without killing it (HOW-47, HOW-48).** A steer or a soft stop is
   a log event (engine/steer.ts, one precheck for route and CLI). The claude executor writes it
   to stdin only while a tool call is in flight, proves delivery by the CLI's
@@ -771,7 +773,12 @@ pause/abort/resume/jump, open-in-IDE, open-run-folder, settings, tuning, feedbac
 accept/reject, slice comments/approval/redesign). Jump is spawned detached (it resumes the
 run), so the route refuses in-process first with the CLI's own precheck (`jumpRefusal`). It binds 127.0.0.1 and `guardRequest()` runs before every
 route: a foreign Host is refused (DNS rebinding), a foreign Origin on a write is refused
-(CSRF), and a write body must be JSON.
+(CSRF), a write must carry the `$HOWDAH_HOME/api-token` capability as `x-howdah-token` (401
+otherwise — HOW-81: a write with no Origin is what the CLI and curl send, so without it a
+supervised agent could approve its own ask), and a write body must be JSON. The token
+(`web/api-token.ts`, 0600, reused across restarts) reaches the viewer in a `<meta>` in the
+shell it serves, and `lib/net.ts` `installApiToken` attaches it to every same-origin fetch;
+server tests shadow `fetch` with `web/test-token.ts` `withApiToken`, which reads it the same way.
 `ServerOpts.repoRoot` overrides where `prompts/`, `feedback/` and `reviser/proposals/` are
 read and written — tests must pass a temp root, or accepting a proposal mutates the repo. It never owns an engine loop —
 launching spawns `cli/main.ts` detached. Live updates are SSE polling the log file. The

@@ -15,6 +15,10 @@ import type { InboxItem } from "../engine/attention-inbox";
 import { CATALOG, cleanDraft } from "../core/fixtures/graph-draft";
 import { REDRAFT_MARKER } from "../core/draft-launch";
 import type { ReadyDraft, ReadyItem } from "./draft";
+import { withApiToken } from "./test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const ROOT = join(import.meta.dir, "..");
 const home = mkdtempSync(join(tmpdir(), "howdah-ready-api-"));

@@ -22,7 +22,7 @@ import type { ProposalView } from "../../prompts/proposals";
 import type { InboxItem } from "../../engine/attention-inbox";
 import type { ReadyItem } from "../draft";
 import { PROPOSALS_CHANGED } from "@/lib/types";
-import { getJSON } from "@/lib/net";
+import { getJSON, installApiToken } from "@/lib/net";
 import { navigate } from "@/lib/nav";
 import { observeAsks } from "@/lib/attention-sound";
 import { startPresence } from "@/lib/presence";
@@ -326,4 +326,8 @@ export function App() {
 
 // guarded: component tests import screens directly into a DOM with no #root
 const mount = document.getElementById("root");
-if (mount) createRoot(mount).render(<App />);
+if (mount) {
+  // HOW-81: attach the shell's write token to every same-origin fetch before anything runs
+  installApiToken();
+  createRoot(mount).render(<App />);
+}

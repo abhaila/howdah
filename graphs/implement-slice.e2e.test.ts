@@ -34,6 +34,10 @@ import type { MapAfter } from "../engine/slice-map";
 import {
   sliceRepo, implementedV2, COMMENT_V1, GHOSTS_V1, GHOSTS_V2, DELETE_ROUTE, DELETE_USER_TS, SLICE_GOAL, SLICE_WORK, APP_KT,
 } from "./slice-fixture";
+import { withApiToken } from "../web/test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const FAKE = join(dirname(import.meta.dir), "engine", "executors", "fake-claude.ts");
 const PROMPTS = join(dirname(import.meta.dir), "prompts");

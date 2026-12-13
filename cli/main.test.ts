@@ -15,6 +15,10 @@ import { AttentionCenter } from "../engine/attention";
 import { notifierCheck, splitProposalFlag } from "./main";
 import { notifierStatus } from "../engine/attention";
 import { createHowdahServer } from "../web/server";
+import { withApiToken } from "../web/test-token";
+
+// HOW-81: every write to the viewer carries its token, read from the shell it serves
+const fetch = withApiToken(globalThis.fetch);
 
 const MAIN = join(import.meta.dir, "main.ts");
 
