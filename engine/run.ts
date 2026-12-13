@@ -68,7 +68,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentConfigOf, hasTools, independentHarness, inputKeys, isReviewerNode, nodeReads, resolveAgentConfigLayers, seededInputs, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
+import { agentConfigOf, hasTools, independentHarness, inputKeys, isReviewerNode, nodeReads, resolveAgentConfigLayers, questionKey, seededInputs, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
 import { basename } from "node:path";
 import { ContextStore } from "../core/context";
 import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
@@ -81,7 +81,7 @@ import { waivedCriteria } from "./acceptance-decision";
 import { repairScope } from "./repair-scope";
 import { softStopState, stopResumeFor, undeliveredSteers } from "./steer-state";
 import { previousTree, sameTrees } from "./no-progress";
-import { replayState, effectKey, parallelProgress } from "./replay";
+import { replayState, effectKey, parallelProgress, type AnswerNote, type ReplayedState } from "./replay";
 import type { PromptId } from "../core/prompt-ids";
 import { proposalHash } from "../core/proposal";
 import { describeFingerprintChange, fingerprint, headTree, worktreeTree, type Fingerprint } from "./reconcile";
@@ -129,6 +129,11 @@ export interface ExecArgs {
    * reported nothing new — derived from the log by waitStreak(), so a resume backs off the same
    */
   waitStreak?: number;
+  /**
+   * HOW-125 (D8): the graph refuses mid-turn harness asks (GraphDef.midTurnAsks) — an agent
+   * executor answers one itself with ASK_IN_OUTPUT_REFUSAL and never parks.
+   */
+  refuseAsks?: true;
 }
 
 export interface AttemptResult {
@@ -222,6 +227,8 @@ interface Park {
   visit: number;
   code: ParkCode;
   reason: string;
+  /** what the park asks, logged on attention-raised (HOW-125: `{kind: "answer", question}`) */
+  ask?: unknown;
 }
 
 /** what one attempt of a step came to (Engine.runStep) */
@@ -481,6 +488,8 @@ export class Engine {
   private pinnedIncludes: Record<string, Record<string, number>> = {};
   /** system-map 1c: why the node's last proposal was refused, for its next attempt (suffix v3) */
   private refusalNote: { node: string; message: string } | null = null;
+  /** HOW-125: the operator's answer awaiting the asking step's next visit (suffix v12) */
+  private answerNote: AnswerNote | null = null;
 
   constructor(graph: Graph<any>, opts: EngineOpts) {
     graph.validateOrThrow();
@@ -600,6 +609,10 @@ export class Engine {
     // its replyNote is adopted; if not, resume's own resolution goes in atomically — source
     // "resume", bookkeeping that never renders into a prompt.
     let replyNote = replayed.replyNote;
+    // HOW-125 (D2): a resume carries no answer, so an unanswered `awaiting-answer` park is not
+    // resolved by it — nothing is appended, no turn runs and nothing routes; the same park
+    // stands on the same visit (and whileHeld re-raises its attention record)
+    let unanswered: ReplayedState["parked"] = null;
     // system-map 1a (D17) / HOW-3: a park an operator action already answered — a decided
     // approval round, or an ambiguous effect the operator resolved — is closed here too, in
     // case the route that answered it died before resolving it: the log then reads as answered
@@ -607,10 +620,20 @@ export class Engine {
       const now = replayState(events);
       replyNote = now.replyNote;
       const open = now.parked ?? now.answeredPark;
+      if (open && open === now.parked && open.code === "awaiting-answer") {
+        unanswered = open;
+        return null;
+      }
       return open ? { type: "attention-resolved", node: open.node, visit: open.visit, reply: "resume", source: "resume" } : null;
     });
+    if (unanswered !== null) {
+      const ask: NonNullable<ReplayedState["parked"]> = unanswered;
+      return { state: "parked", node: ask.node, reason: ask.reason, code: "awaiting-answer" };
+    }
     this.replyNote = replyNote;
     this.refusalNote = replayed.refusalNote;
+    // re-read: an answer may have landed during the probes, like a reply
+    this.answerNote = replayState(this.log.read()).answerNote;
 
     const position = replayed.position ?? { node: this.graph.def.entry, midFlight: false };
     // a mid-flight node re-attempts on the SAME visit number (the attempt never finished)
@@ -661,6 +684,14 @@ export class Engine {
     if (def.kind === "parallel") {
       this.log.append({ type: "edge-taken", from: node, to: def.join });
       return this.loop(def.join);
+    }
+    // HOW-125 (R6a): an asking step routes on only once an OPERATOR answered its question. With
+    // no answer pending — a log cut between the finish and its park, or a park some other
+    // resolution closed — it asks the same question again rather than routing unanswered
+    if (def.kind === "agent" && def.awaitsAnswer && this.answerNote?.node !== node) {
+      const finish = this.log.read().findLast((e) => e.type === "node-finished" && e.node === node && e.visit === visit);
+      const question = finish?.type === "node-finished" ? String(finish.writes[questionKey(def) ?? ""] ?? "") : "";
+      return this.park(node, visit, "awaiting-answer", question, [], { kind: "answer", question });
     }
     if (this.progressChecked.has(node)) {
       const finish = this.log.read().findLast((e) => e.type === "node-finished" && e.node === node && e.visit === visit);
@@ -827,6 +858,7 @@ export class Engine {
         rounds = checked.rounds;
       }
       if (result.status === "succeeded") result = this.seedRedesignFeedback(current, result);
+      if (result.status === "succeeded") result = this.requireQuestion(current, def, result);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.ctx.endAttemptOf(current, "failed");
@@ -898,8 +930,31 @@ export class Engine {
       return park(current, visit, result.code ?? "attempt-failed", result.reason ?? "attempt failed");
     }
 
+    // HOW-125 (D1): an asking step parks on its question AFTER its finish and BEFORE routing —
+    // the finish and the park are one write (HOW-89), and no edge is taken until it is answered
+    if (def.kind === "agent" && def.awaitsAnswer) {
+      const question = String(result.writes[questionKey(def) ?? ""]);
+      return { kind: "park", park: { node: current, visit, code: "awaiting-answer", reason: question, ask: { kind: "answer", question } }, finished };
+    }
     if (def.kind === "agent" && softStopState(this.log.read(), current, visit)) this.pauseAtBoundary = true;
     return { kind: "done", finished };
+  }
+
+  /**
+   * HOW-125: an asking step's visit succeeds only with a question to ask — a blank or missing
+   * one would park the run on nothing. It fails as an ordinary (ringing) attempt instead.
+   */
+  private requireQuestion(node: string, def: NodeDef<any>, result: AttemptResult): AttemptResult {
+    if (def.kind !== "agent" || !def.awaitsAnswer) return result;
+    const key = questionKey(def);
+    const value = key === null ? undefined : result.writes[key];
+    if (typeof value === "string" && value.trim() !== "") return result;
+    return {
+      status: "failed",
+      writes: {},
+      code: "attempt-failed",
+      reason: `"${node}" waits for an answer, but its "${key ?? "question"}" output is ${typeof value === "string" ? "blank" : "not a string"} — it must ask one question`,
+    };
   }
 
   /**
@@ -1008,6 +1063,7 @@ export class Engine {
       log: this.log,
       reads, renderedPrompt, agentConfig, effects,
       ...(def.kind === "wait" && def.backoff?.length ? { waitStreak: waitStreak(this.log.read(), nodeId) } : {}),
+      ...(def.kind === "agent" && this.graph.def.midTurnAsks === "refuse" ? { refuseAsks: true as const } : {}),
     });
   }
 
@@ -1614,6 +1670,11 @@ export class Engine {
       replyMessage = this.replyNote.message;
       this.replyNote = null; // consumed by this attempt (replay: at node-started)
     }
+    let answered: AnswerNote | undefined;
+    if (this.answerNote && this.answerNote.node === nodeId) {
+      answered = this.answerNote;
+      this.answerNote = null; // consumed by this attempt (replay: at node-started)
+    }
     let refusalMessage: string | undefined;
     if (this.refusalNote && this.refusalNote.node === nodeId) {
       refusalMessage = this.refusalNote.message;
@@ -1658,6 +1719,7 @@ export class Engine {
       ...(unproven.length ? { notProven: unproven } : {}),
       jumpMessage,
       replyMessage,
+      ...(answered ? { answer: answered.answer } : {}),
       refusalMessage,
       reentryAfterVisit,
       ...(handoff ? { handoff } : {}),
@@ -1693,6 +1755,7 @@ export class Engine {
       ...(Object.keys(elided).length ? { context_sources: elided } : {}),
       ...(carried.length ? { steers_carried: carried.map((c) => c.seq) } : {}),
       ...(stopResume ? { resumed_after_stop: stopResume.seq } : {}),
+      ...(answered ? { answered: answered.seq } : {}),
       ...(stackedOn ? { stacked_on: stackedOn } : {}),
       ...(scope ? { repair_scope: scope } : {}),
       ...(unproven.length ? { not_proven: unproven } : {}),
@@ -1779,12 +1842,21 @@ export class Engine {
   }
 
   private parkOn(p: Park, finished?: RunEvent): RunState {
-    return this.park(p.node, p.visit, p.code, p.reason, finished ? [finished] : []);
+    return this.park(p.node, p.visit, p.code, p.reason, finished ? [finished] : [], p.ask);
   }
 
-  /** `before` (HOW-89): events that must land in the same write as the park — a step's finish */
-  private park(node: string, visit: number, code: ParkCode, reason: string, before: RunEvent[] = []): RunState {
-    const raised: RunEvent = { type: "attention-raised", node, visit, reason, code };
+  /**
+   * `before` (HOW-89): events that must land in the same write as the park — a step's finish.
+   * HOW-125 (D4): a code the graph declares page-scoped is stamped `page_scoped` here, the one
+   * place an engine park is raised, so the attention record copies it at raise.
+   */
+  private park(node: string, visit: number, code: ParkCode, reason: string, before: RunEvent[] = [], ask?: unknown): RunState {
+    const quiet = (this.graph.def.pageScopedParks as readonly ParkCode[] | undefined)?.includes(code) === true;
+    const raised: RunEvent = {
+      type: "attention-raised", node, visit, reason, code,
+      ...(ask !== undefined ? { ask } : {}),
+      ...(quiet ? { page_scoped: true as const } : {}),
+    };
     if (before.length) this.log.appendAll([...before, raised]);
     else this.log.append(raised);
     return { state: "parked", node, reason, code };

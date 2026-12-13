@@ -63,6 +63,7 @@ import {
 } from "../../adapter/codex";
 import type { TurnUsage } from "../../adapter/events";
 import { answersToReplyText, askReason, normalizeAskPayload, parseFreeTextAnswer, validateAnswers, type UserQuestion } from "../../core/ask";
+import { ASK_IN_OUTPUT_REFUSAL } from "../../core/answer";
 import { isDenyReply } from "./reply";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
 import { RanCommands } from "./ran-commands";
@@ -167,7 +168,7 @@ export const CODEX_SKILL_INSTRUCTIONS =
   "or `.claude/skills/<name>/SKILL.md` in the repository. A missing Skill tool is never a reason to stop.";
 
 export function codexExecutor(opts: CodexExecutorOpts): Executor {
-  return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
+  return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads, refuseAsks }) => {
     if (def.kind !== "agent") throw new Error("codexExecutor on non-agent node");
     const writeKeys = Object.keys(def.writes ?? {});
     // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
@@ -320,6 +321,13 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
      * read is refused on the wire with a note, never left waiting.
      */
     const answerQuestion = async (rpcRequestId: string, raw: unknown) => {
+      // HOW-125 (D8): on a graph that refuses mid-turn asks the question is refused on the wire
+      // with the reason — it belongs in the step's output — and nothing parks or rings
+      if (refuseAsks) {
+        send(buildCodexErrorResponse(rpcRequestId, ASK_IN_OUTPUT_REFUSAL));
+        chunk("text", "\n[codex asked the operator mid-turn — refused: this step asks its question in its output]");
+        return;
+      }
       const questions = normalizeAskPayload(raw);
       const ownIds = ((raw as { questions?: Array<{ id?: unknown }> } | null)?.questions ?? []).map((q) => (typeof q?.id === "string" ? q.id : null));
       if (!questions || ownIds.some((id) => id === null)) {

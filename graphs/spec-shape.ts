@@ -25,6 +25,10 @@ export function shapeOf(g: Graph<any>) {
     ...(d.optionalInputs && Object.keys(d.optionalInputs).length
       ? { optionalInputs: Object.fromEntries(Object.entries(d.optionalInputs as Record<string, string>).sort(([a], [b]) => a.localeCompare(b))) }
       : {}),
+    // HOW-125: likewise present only when declared — a graph that waits quietly for answers, or
+    // refuses mid-turn asks, is a different graph; every other graph's shape is untouched
+    ...(d.pageScopedParks && d.pageScopedParks.length ? { pageScopedParks: [...d.pageScopedParks].sort() } : {}),
+    ...(d.midTurnAsks ? { midTurnAsks: d.midTurnAsks } : {}),
     nodes: Object.fromEntries(
       Object.entries(d.nodes)
         .sort(([a], [b]) => a.localeCompare(b))

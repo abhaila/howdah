@@ -53,6 +53,8 @@ const BY_CODE: Record<ParkCode, (node: string) => ParkSummary> = {
   "repair-stalled": () => ({ label: "Repair stalled", title: "The pull request still needs the same repair and nothing new has arrived.", hint: "Act on the pull request, then retry the probe." }),
   "graph-changed": () => ({ label: "Graph changed", title: "The graph changed since this run started.", hint: "Continue on the pinned graph or migrate to the current one." }),
   "feature-unclaimed": () => ({ label: "Not launched from its feature", title: "This plan was started by hand, not from its feature.", hint: "Launch the feature's plan with feature launch, then abort this run." }),
+  // HOW-125: an asking step's question — parkSummary titles it with the question itself
+  "awaiting-answer": (n) => ({ label: "Question", title: `${n} asked you a question.`, hint: "Answer it, skip it, or ask to be shown." }),
   "engine-error": (n) => ({ label: "Runner crashed", title: `${n === "runner" ? "This run" : n} keeps crashing the runner.`, hint: "Fix the error below, then retry." }),
 };
 
@@ -74,6 +76,10 @@ function firstQuestion(ask: unknown): string | null {
 /** The one sentence. Never throws: an unknown park degrades to a plain "needs you". */
 export function parkSummary(park: ParkLike): ParkSummary {
   const node = park.node && park.node.trim() !== "" ? park.node : "The step";
+  if (park.code === "awaiting-answer") {
+    const q = (park.ask as { question?: unknown } | null | undefined)?.question;
+    if (typeof q === "string" && q.trim() !== "") return { ...BY_CODE["awaiting-answer"](node), title: q.trim() };
+  }
   if (isCode(park.code)) return BY_CODE[park.code](node);
   const kind = askKind(park.ask);
   if (kind === "user-question") {

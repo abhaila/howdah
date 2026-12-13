@@ -17,6 +17,7 @@
  * writer; wall-clock ts is informational.
  */
 import type { AskAnswer } from "../core/ask";
+import type { OperatorAnswer } from "../core/answer";
 import type { PromptId } from "../core/prompt-ids";
 import type { Harness } from "../core/graph";
 import type { TurnUsage } from "../adapter/events";
@@ -119,7 +120,15 @@ export type ParkCode =
    * is planned. A reply cannot fix it and a resume parks again: launch the feature's plan the
    * supported way, and abort this run.
    */
-  | "feature-unclaimed";
+  | "feature-unclaimed"
+  /**
+   * HOW-125 (CP-5, D1): an `awaitsAnswer` agent step SUCCEEDED and asked the operator a
+   * question (its `ask` is `{kind: "answer", question}`). Raised after the step's finish and
+   * BEFORE routing, in the same write as the finish. An operator's answer routes on from the
+   * finished step and reaches its next visit (suffix v12); a resume with no answer re-raises
+   * the same park (D2). Quiet when the graph declares it page-scoped (`page_scoped`).
+   */
+  | "awaiting-answer";
 
 export type ResolutionSource = "operator" | "resume";
 
@@ -285,6 +294,11 @@ export type RunEvent =
        * (suffix v7+) — logged so reconstruction reads the same last message.
        */
       resumed_after_stop?: number;
+      /**
+       * HOW-125: the seq of the `attention-resolved` whose answer this render carries (suffix
+       * v12's answer builder) — logged so reconstruction reads the same answer.
+       */
+      answered?: number;
       /**
        * HOW-57: what this run's branch was stacked on when it rendered (`deps.base` @
        * `deps.base_tip`, suffix v8+) — the STACKED briefing's input, logged so reconstruction
@@ -539,6 +553,12 @@ export type RunEvent =
        */
       code?: ParkCode;
       ask?: unknown;
+      /**
+       * HOW-125 (D4): the raising graph declared this park code page-scoped
+       * (GraphDef.pageScopedParks), so it is durable but quiet. Copied onto the attention record
+       * at raise; read ONLY through core/page-scope.ts isPageScoped. Absent = rings as ever.
+       */
+      page_scoped?: true;
     }
   | {
       type: "attention-resolved";
@@ -559,6 +579,13 @@ export type RunEvent =
        * untouched. Absent on every other kind of resolution.
        */
       answers?: AskAnswer[];
+      /**
+       * HOW-125 (R6b): the STRUCTURED answer to an `awaiting-answer` park — its kind and its
+       * typed and drawn parts, kept apart so a marker typed inside the text cannot pose as the
+       * drawn part. Additive like `answers`: `reply` still carries it as prose
+       * (core/answer.ts answerReplyText). Absent on every other kind of resolution.
+       */
+      answer?: OperatorAnswer;
     }
   | {
       type: "allowance";

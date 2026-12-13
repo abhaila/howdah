@@ -70,6 +70,7 @@ import {
   answersToReplyText, askReason, askResultMessage, normalizeAskPayload, parseFreeTextAnswer,
   validateAnswers, type UserQuestion,
 } from "../../core/ask";
+import { ASK_IN_OUTPUT_REFUSAL } from "../../core/answer";
 
 export interface ClaudeExecutorOpts {
   /** HOW-56 T5: copies → text, so the outputs check can judge a `graph.draft` (outputs.ts) */
@@ -137,7 +138,7 @@ export function claudeToolFlags(agentConfig: AgentConfig | undefined): { allowed
 }
 
 export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
-  return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
+  return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads, refuseAsks }) => {
     if (def.kind !== "agent") throw new Error("claudeExecutor on non-agent node");
     const writeKeys = Object.keys(def.writes ?? {});
     // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
@@ -483,6 +484,14 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
               if (readOnly && ev.requires_user_interaction !== true) {
                 send(buildClaudePermissionResponse(ev.id, { behavior: "deny", message: READ_ONLY_REFUSAL }));
                 chunk("tool_result", `refused: ${ev.tool_name} — this step is read-only`, { id: ev.tool_use_id, name: ev.tool_name });
+                break;
+              }
+              // HOW-125 (D8): on a graph that refuses mid-turn asks, a question FOR the operator is
+              // answered here with the refusal — the question belongs in the step's output, where
+              // the engine parks on it. Never awaitOperator, so nothing rings; the turn carries on.
+              if (refuseAsks && ev.requires_user_interaction === true) {
+                send(buildClaudePermissionResponse(ev.id, { behavior: "deny", message: ASK_IN_OUTPUT_REFUSAL }));
+                chunk("tool_result", `refused: ${ev.tool_name} — ask your question in your output, not mid-turn`, { id: ev.tool_use_id, name: ev.tool_name });
                 break;
               }
               // HOW-48: once the operator has asked for a stop, nothing new is asked of them —

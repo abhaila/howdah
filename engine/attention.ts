@@ -37,6 +37,7 @@ import { dirname, join } from "node:path";
 import { howdahHome, loadConfig } from "../config/config";
 import { writeFileAtomic } from "./atomic-write";
 import { readPresence, viewerDelivers, type ViewerPresence } from "./viewer-presence";
+import { isPageScoped } from "../core/page-scope";
 
 export interface AttentionRecord {
   id: string; // `${run}:${node}:${visit}`
@@ -67,6 +68,13 @@ export interface AttentionRecord {
   acknowledged_at?: string;
   /** HOW-94: when the record was escalated to Slack; absent = never posted there */
   escalated_at?: string;
+  /**
+   * HOW-125 (D4): the raising graph declared this park page-scoped — durable (this record is
+   * still written first) but quiet. Stamped at raise from the logged `attention-raised`; read
+   * only through core/page-scope.ts isPageScoped: `notify` never rings it, `reRaise` never
+   * makes it due, `escalate` never posts it, and the inbox (engine/attention-inbox.ts) skips it.
+   */
+  page_scoped?: true;
 }
 
 export interface Notification {
@@ -304,12 +312,16 @@ export class AttentionCenter {
    * the link are rewritten (the later raise knows more: `park: no matching edge` says more
    * than `Bash needs permission`), and the ring is skipped inside NOTIFY_COOLDOWN_MS.
    */
-  async raise(input: { run: string; node: string; visit: number; reason: string }): Promise<AttentionRecord> {
+  async raise(input: { run: string; node: string; visit: number; reason: string; page_scoped?: boolean }): Promise<AttentionRecord> {
     const id = `${input.run}:${input.node}:${input.visit}`;
     const prior = this.read(id);
+    const { page_scoped, ...fields } = input;
     const record: AttentionRecord = {
       id,
-      ...input,
+      ...fields,
+      // HOW-125 (D4): from THIS raise, never inherited — a later ringing park on the same
+      // step@visit (graph-changed) must ring even though the question before it was quiet
+      ...(page_scoped === true ? { page_scoped: true as const } : {}),
       raised_at: prior?.raised_at ?? this.now().toISOString(),
       deep_link: RUNLESS_NODES.has(input.node)
         ? `${this.viewerBase()}/attention` // no /run/howdah exists to land on; see RUNLESS_NODES
@@ -322,7 +334,8 @@ export class AttentionCenter {
     this.write(record);
     const cooldown = this.opts.notifyCooldownMs ?? NOTIFY_COOLDOWN_MS;
     const rang = prior?.notified_at ? this.now().getTime() - new Date(prior.notified_at).getTime() : Infinity;
-    if (rang >= cooldown) await this.notify(record);
+    // HOW-125 (D4): a page-scoped record is durable, never rung
+    if (rang >= cooldown && !isPageScoped(record)) await this.notify(record);
     return record;
   }
 
@@ -339,7 +352,8 @@ export class AttentionCenter {
    * inbox, instead of a banner per record (what the watchdog tick does with a backlog).
    */
   async notify(records: AttentionRecord | AttentionRecord[]): Promise<void> {
-    const list = Array.isArray(records) ? records : [records];
+    // HOW-125 (D4): the one ring path never rings a page-scoped record, whoever hands it one
+    const list = (Array.isArray(records) ? records : [records]).filter((r) => !isPageScoped(r));
     if (list.length === 0) return;
     // HOW-94: a batch holding any record that has rung before is a reminder, and a reminder is
     // never left to the viewer (makeOsNotifier)
@@ -420,7 +434,7 @@ export class AttentionCenter {
   async escalate(afterMs: number, notifier: Notifier): Promise<string[]> {
     const now = this.now().getTime();
     const list = this.pending().filter(
-      (r) => !r.acknowledged_at && !r.escalated_at && now - new Date(r.raised_at).getTime() >= afterMs,
+      (r) => !isPageScoped(r) && !r.acknowledged_at && !r.escalated_at && now - new Date(r.raised_at).getTime() >= afterMs,
     );
     if (list.length === 0) return [];
     const result = await notifier(this.message(list));
@@ -486,6 +500,8 @@ export class AttentionCenter {
         this.resolve(r.id);
         continue;
       }
+      // HOW-125 (D4): quiet by declaration — it waits on its page, never re-rung
+      if (isPageScoped(r)) continue;
       // HOW-94: a ring left to the viewer that the viewer never acknowledged was shown by
       // nobody (an open tab beating is no proof — HOW-68's rule read it as one). It is due NOW,
       // and as a reminder it cannot be left to the viewer again, so it rings through the OS.

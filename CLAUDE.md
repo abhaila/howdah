@@ -121,6 +121,7 @@ bun cli/main.ts feature launch <id> [--retry] # HOW-115: claim and start the app
 bun cli/main.ts setup                        # create $HOWDAH_HOME's layout (config.json, runs/, repos/, attention/)
 bun cli/main.ts runs | graphs | doctor
 bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes if the runner died
+bun cli/main.ts reply <run-id> [text] --kind skip|show-me|look-again   # HOW-125: answer an asking step's question without words
 bun cli/main.ts resolve-effect <run-id> <effect> happened|not-happened [--node <n>]
                                              # HOW-3: attest to an ambiguous side effect, then resume
 bun cli/main.ts resume|pause|abort <run-id>  # pause/abort also interrupt a PROVEN live runner mid-turn
@@ -518,12 +519,49 @@ Break one of these and the design stops working, so check them before changing t
   watchdog (`escalated_at`; a failed post retries next tick; no webhook, nothing posted) —
   Slack is in no first-ring notifier list. Records, the heartbeat and viewer.json are written
   temp-then-rename (`engine/atomic-write.ts`) and `pending()` skips a torn record.
+- **A page-scoped park is durable but quiet, and ONE predicate says so (HOW-125, D4).** A graph
+  declares which park codes are page-scoped (`GraphDef.pageScopedParks`), and its type admits
+  ONLY `awaiting-answer`, so every other park of that graph — a failed turn, a logged-out CLI,
+  an engine error — still rings. The engine stamps `page_scoped: true` on the `attention-raised`
+  event (`Engine.park`, the one place an engine park is written), `raiseParkAttention` copies it
+  onto the `AttentionRecord` — which is still written FIRST — and nothing re-derives it: every
+  reader asks `core/page-scope.ts` `isPageScoped`. `raise`/`notify` never ring it, `reRaise`
+  never makes it due (it may still resolve it), `escalate` never posts it, `inboxItems` skips it
+  (so GET /api/attention — the inbox, the nav count, the browser Notification and the chime —
+  never sees it), and `web/derive.ts` `deriveStatus` reads it as `waiting`, not `needs-input`,
+  with the ask kept so the run page can still answer it (the Runs list, the run page and a
+  feature's run rollup all read their status there). The stamp comes from THIS raise, never
+  the previous record, so a ringing park landing on the same step@visit rings.
 - **Human gates read decision events, never `attention-resolved`.** `resume()` auto-resolves
   every standing park, so an approval that trusted `attention-resolved` would let any resume
   through. `engine/slice-decision.ts` is the only place that answers "what is the current
   proposal round, and what was decided" — the approval executor, the `requires` gate, replay
   and the routes all call it. Decisions are round-keyed (`proposal_id`), idempotent and
   appended with `EventLog.appendIf` under the log lock.
+- **An asking step parks AFTER its finish and BEFORE routing; only an operator's answer moves
+  it on (HOW-125, CP-5, D1/D2/R6a/R6b).** An agent node with `awaitsAnswer: true` declares
+  exactly one write named `question` or ending in `.question` (validate(); never a parallel
+  branch; never progress-checked). A successful visit with a non-blank question returns a park
+  `awaiting-answer` (reason = the question, `ask: {kind: "answer", question}`) that is written
+  in the SAME append as its `node-finished` (HOW-89); a blank one fails as an ordinary ringing
+  attempt. Replay KEEPS `position.finishedVisit` across that park — the one park after a finish
+  that does — so: a resume with no answer (CLI, the viewer's Retry, crash recovery, `up`, which
+  never resumes it anyway) appends NOTHING inside its `appendIf` and returns the same park on
+  the same visit (D2 — and no `source: "resume"` resolution, so no gate is touched); an
+  operator's answer leaves `parked` null and resume routes on through `continueAfterFinish`
+  (R6a), which itself re-asks rather than routing when no answer is pending (a log torn between
+  the finish and its park). The answer is structured and additive on `attention-resolved`
+  (`answer: {kind: answer|skip|show-me|look-again, typed, drawn}`, `core/answer.ts`; `reply`
+  carries the same as prose, `reply --kind` and the route's `answer` send it); `rendersReply`
+  returns `{answer}` for any operator reply to that park — Skip with blank text included — and
+  replay holds it as `answerNote` (the replyNote lifecycle) until the asking step's NEXT visit,
+  which renders it through suffix v12's answer builder (typed and drawn parts each quoted line
+  by line, so a marker typed in the text cannot pose as the drawing) and logs `answered: <seq>`
+  so reconstruction feeds the same answer. D8: a graph with `midTurnAsks: "refuse"` has its
+  agents' mid-turn questions (claude's AskUserQuestion, codex's request_user_input) answered by
+  the executor with `ASK_IN_OUTPUT_REFUSAL` — never parked, never rung, no `tools` restriction.
+  Known edge, left to HOW-126's generations: a `graph-changed` park raised on top of a standing
+  question clears `finishedVisit`, so after the `--graph` choice the turn re-runs.
 - **Visit numbers are identity; budgets are floors.** `${node}#${visit}` attempt ids,
   side-effect attempt ids and the viewer's `node@visit` rows rely on visits only climbing.
   A `reset_budgets` operator-jump sets per-node floors; `maxVisits` counts above the floor.
@@ -832,7 +870,7 @@ Break one of these and the design stops working, so check them before changing t
 
 | Path | Role |
 |---|---|
-| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold; HOW-124: `pictureGaps`, the co-pilot's Picture checks — structural gaps in a drawing found by code, drawn by `web/app/feature/copilot-panel.tsx`), generated `prompt-ids.ts` |
+| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), an asking step's structured answer (`answer.ts`) and the one quiet-park predicate (`page-scope.ts`, HOW-125), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold; HOW-124: `pictureGaps`, the co-pilot's Picture checks — structural gaps in a drawing found by code, drawn by `web/app/feature/copilot-panel.tsx`), generated `prompt-ids.ts` |
 | `graphs/` | the runnable graphs + `index.ts` registry, `local.ts` (the operator's own, from `$HOWDAH_HOME`), `registry.ts` (merged catalog), `typecheck.ts` (tsc gate), `builder.ts` (HOW-22: renders a GraphSpec into a module and saves it transactionally over the graph AND its prompts); `implement-ticket`, `implement-slice` (design on the map → approve → build → drift), `plan-feature` (HOW-23: decompose → approve → ticket each → launch a run each) with its pure `slice-plan.ts` contract, `implement-stacked` (HOW-57: `stackedFrom(implement-ticket)` for a slice with dependencies), `improve-codebase`, `review-teammate-pr`, `write-doc`, `research`, `quick-task`; `delivery.ts` shared publish/repair half |
 | `map/` | the code-derived system map (syntactic tier): tree-sitter extraction (`extract.ts`, `facts.ts`, `adapters.ts` + `queries/`), content-addressed store, `assemble.ts` (identity keys, MountResolver), `ghosts.ts` (GhostSet validator), `drift.ts`, `neighbourhood.ts` |
 | `prompts/` | one `.md` per prompt (front-matter `id`/`version`), codegen, `store.ts` (load/list/accept with stale-base + undeclared-read guards), `proposals.ts` (lifecycle + review view), `library.ts` (read model: consumers, feedback, outcome join, render reconstruction) |

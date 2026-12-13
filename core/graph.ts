@@ -355,6 +355,15 @@ export type NodeDef<C extends object> =
        * three rejects on three different rules, each about code an earlier repair wrote.
        */
       reviewsWorkOf?: readonly string[];
+      /**
+       * HOW-125 (CP-5, D1): this step ASKS the operator one question per visit. After a
+       * successful visit the engine parks the run `awaiting-answer`, carrying the question from
+       * the step's one `question` write, BEFORE routing. An operator's answer routes on from the
+       * finished step (continueAfterFinish, R6a) and reaches this step's next visit through
+       * suffix v12; a resume with no answer re-parks the same question (D2). validate() requires
+       * exactly one write named `question` or ending in `.question`, and refuses it on a branch.
+       */
+      awaitsAnswer?: true;
     } & AgentConfig)
   | {
       kind: "command";
@@ -452,6 +461,20 @@ export interface GraphDef<C extends object> {
   nodes: Record<string, NodeDef<C>>;
   edges: EdgeDef<C>[];
   /**
+   * HOW-125 (D4): the park codes this graph declares PAGE-SCOPED — durable (an attention
+   * record is still written) but quiet: no OS banner, browser notification, chime, re-ring,
+   * Slack escalation, inbox row or amber status (core/page-scope.ts isPageScoped). Typed so
+   * that ONLY `awaiting-answer` can be declared: every other park of the graph still rings.
+   * OMITTED when a graph has none, so `shapeOf` and every other graph's `graph_hash` stay put.
+   */
+  pageScopedParks?: readonly PageScopableParkCode[];
+  /**
+   * HOW-125 (D8): `"refuse"` — a mid-turn harness ask (claude's AskUserQuestion, codex's
+   * request_user_input) is answered by the executor itself with a refusal telling the turn to
+   * put its question in its output; it never parks. Absent: a mid-turn ask parks as before.
+   */
+  midTurnAsks?: "refuse";
+  /**
    * system-map 1a (hook for 1c's GhostSet validator): checks a proposal before it becomes a
    * round. Called with the value a node wrote to an approval node's `proposal` key; a
    * non-null result is the reason the write is refused — the proposer's attempt fails and
@@ -485,6 +508,15 @@ export interface ProposalRun {
 }
 
 export class GraphError extends Error {}
+
+/** HOW-125 (D4): the only park code a graph may declare page-scoped (GraphDef.pageScopedParks) */
+export type PageScopableParkCode = "awaiting-answer";
+
+/** HOW-125: the one key an `awaitsAnswer` step's question is published under, or null */
+export function questionKey(node: { writes?: object }): string | null {
+  const keys = Object.keys(node.writes ?? {}).filter((k) => k === "question" || k.endsWith(".question"));
+  return keys.length === 1 ? keys[0]! : null;
+}
 
 /** HOW-115: every run input a graph takes — the required ones, then the optional ones */
 export function inputKeys(def: Pick<GraphDef<any>, "inputs" | "optionalInputs">): string[] {
@@ -674,6 +706,7 @@ export class Graph<C extends object> {
 
     structural.push(...this.approvalProblems());
     structural.push(...this.acceptanceProblems());
+    structural.push(...this.awaitsAnswerProblems());
     const parallel = this.parallelProblems();
     structural.push(...parallel);
 
@@ -801,6 +834,27 @@ export class Graph<C extends object> {
   }
 
   /**
+   * HOW-125: an `awaitsAnswer` step publishes exactly one question key, and is not a parallel
+   * branch — a branch's park would stop its siblings mid-visit, and its finish has no edge for
+   * an answer to route along. Only `awaiting-answer` may be declared page-scoped (the type says
+   * so; this catches a hand-written graph that cast past it).
+   */
+  private awaitsAnswerProblems(): string[] {
+    const problems: string[] = [];
+    const branches = new Set(this.parallelNodes().flatMap(([, p]) => p.branches));
+    for (const [id, node] of Object.entries(this.def.nodes)) {
+      if (node.kind !== "agent" || !node.awaitsAnswer) continue;
+      const keys = Object.keys(node.writes ?? {}).filter((k) => k === "question" || k.endsWith(".question"));
+      if (keys.length !== 1)
+        problems.push(`node "${id}" awaits an answer but declares ${keys.length === 0 ? "no" : keys.length} question write${keys.length === 1 ? "" : "s"} — it needs exactly one write named "question" or ending in ".question"`);
+      if (branches.has(id)) problems.push(`node "${id}" awaits an answer but is a branch of a parallel step — a branch cannot park between its finish and its join`);
+    }
+    for (const code of (this.def.pageScopedParks ?? []) as readonly string[])
+      if (code !== "awaiting-answer") problems.push(`park code "${code}" cannot be page-scoped — only "awaiting-answer" may be quiet`);
+    return problems;
+  }
+
+  /**
    * HOW-54: the agent nodes whose visits are checked for progress — on a cycle, expected to
    * change files (not readOnly, not `changesFiles: false`). A reviewer changes nothing by design
    * and a straight-line node is never revisited, so neither is ever a stalled loop.
@@ -810,7 +864,8 @@ export class Graph<C extends object> {
     return new Set(
       [...onCycle].filter((id) => {
         const n = this.def.nodes[id];
-        return n?.kind === "agent" && !n.readOnly && n.changesFiles !== false;
+        // HOW-125: a question loop changes no files by design
+        return n?.kind === "agent" && !n.readOnly && n.changesFiles !== false && !n.awaitsAnswer;
       }),
     );
   }
