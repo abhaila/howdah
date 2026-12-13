@@ -1,0 +1,136 @@
+{
+  "pr": 67,
+  "url": "https://github.com/abhaila/howdah/pull/67",
+  "title": "fix(codex): A refused turn/start parks with codex's words; no codex turn waits forever (HOW-97)",
+  "note": "One agent's tagging, transcribed from the PR's '## Where this sits (S3)' table. Scored in docs/designs/feature-canvas-s3.md; not ground truth.",
+  "rows": [
+    {
+      "component": "`engine/executors/codex.ts`",
+      "files": [
+        "engine/executors/codex.ts"
+      ],
+      "box": "codex-run",
+      "neighbours": [
+        "codex",
+        "raise-error"
+      ],
+      "why": "The part that drives codex now treats codex's refusal as a failure and stops a turn that runs too long or goes quiet.",
+      "changed_lines": 80,
+      "is_test": false
+    },
+    {
+      "component": "`engine/executors/stuck.ts`",
+      "files": [
+        "engine/executors/stuck.ts"
+      ],
+      "box": "none",
+      "neighbours": [
+        "codex-run"
+      ],
+      "why": "Internal timers (default ceiling, idle watchdog) and their reason text; a helper, not a part the operator sees.",
+      "changed_lines": 68,
+      "is_test": false
+    },
+    {
+      "component": "`core/graph.ts`",
+      "files": [
+        "core/graph.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Documentation of the new default on the existing turn-timeout setting.",
+      "changed_lines": 9,
+      "is_test": false
+    },
+    {
+      "component": "`engine/executors/fake-codex.ts`",
+      "files": [
+        "engine/executors/fake-codex.ts"
+      ],
+      "box": "none",
+      "neighbours": [
+        "codex-run"
+      ],
+      "why": "Test stand-in for codex, taught to refuse a turn and to go silent.",
+      "changed_lines": 21,
+      "is_test": true
+    },
+    {
+      "component": "`engine/executors/codex-turn-start-error.test.ts`",
+      "files": [
+        "engine/executors/codex-turn-start-error.test.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Reproduction test for the hang.",
+      "changed_lines": 96,
+      "is_test": true
+    },
+    {
+      "component": "`engine/executors/executors.test.ts`",
+      "files": [
+        "engine/executors/executors.test.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Tests that a refusal parks with codex's words and a quota refusal still falls back.",
+      "changed_lines": 34,
+      "is_test": true
+    },
+    {
+      "component": "`engine/executors/stuck.test.ts`",
+      "files": [
+        "engine/executors/stuck.test.ts"
+      ],
+      "box": "none",
+      "neighbours": [],
+      "why": "Tests for the idle watchdog and default ceiling.",
+      "changed_lines": 103,
+      "is_test": true
+    }
+  ],
+  "none_share": {
+    "lines_none": 331,
+    "lines_none_tests": 254,
+    "lines_none_not_tests": 77,
+    "lines_total": 411,
+    "reported": "About 81% of the changed lines (331 of 411) sit under `none`."
+  },
+  "files": [
+    {
+      "path": "core/graph.ts",
+      "additions": 6,
+      "deletions": 3
+    },
+    {
+      "path": "engine/executors/codex-turn-start-error.test.ts",
+      "additions": 96,
+      "deletions": 0
+    },
+    {
+      "path": "engine/executors/codex.ts",
+      "additions": 68,
+      "deletions": 12
+    },
+    {
+      "path": "engine/executors/executors.test.ts",
+      "additions": 34,
+      "deletions": 0
+    },
+    {
+      "path": "engine/executors/fake-codex.ts",
+      "additions": 20,
+      "deletions": 1
+    },
+    {
+      "path": "engine/executors/stuck.test.ts",
+      "additions": 102,
+      "deletions": 1
+    },
+    {
+      "path": "engine/executors/stuck.ts",
+      "additions": 68,
+      "deletions": 0
+    }
+  ]
+}

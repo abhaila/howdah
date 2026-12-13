@@ -1,0 +1,39 @@
+{
+  "ticket": "HOW-94",
+  "title": "Reminders are swallowed while a viewer is open, and the Slack setting does nothing",
+  "goal": "Making notifications useful",
+  "boxes": [
+    { "slug": "dashboard", "name": "Dashboard" },
+    { "slug": "runs", "name": "Runs" },
+    { "slug": "to-be-runs", "name": "To be - Runs" },
+    { "slug": "notifications-centre", "name": "Notifications centre" },
+    { "slug": "to-be-dashboard", "name": "To be - Dashboard" },
+    { "slug": "slack", "name": "Slack" }
+  ],
+  "links": [
+    { "from": "runs", "to": "dashboard", "label": null }
+  ],
+  "unbound_arrows": [
+    { "from": "Dashboard", "to": "Runs" },
+    { "from": null, "to": null, "comment": "an arrow attached to no shape" },
+    { "from": null, "to": null, "comment": "an arrow attached to no shape" },
+    { "from": "Runs", "to": "Notifications centre" },
+    { "from": "Notifications centre", "to": "To be - Dashboard" },
+    { "from": "To be - Dashboard", "to": "Notifications centre" },
+    { "from": "Notifications centre", "to": "Runs" },
+    { "from": "Notifications centre", "to": "Slack" }
+  ],
+  "unbound_arrows_comment": "Endpoints are the shapes' text as drawn. The 'After' half of the drawing has a second shape whose text is 'Runs' (bound as 'To be - Runs'), so 'Runs' next to 'Notifications centre' is most likely to-be-runs. Only runs -> dashboard was bound at approval.",
+  "notes": [
+    "Notifications",
+    "Acknowledged / not acknowledged",
+    "Legend",
+    "Before",
+    "After",
+    "Messages sent",
+    "Acknowledged",
+    "Back and forth \ncomms to runs",
+    "For urgent things when not responding\nslack is messaged"
+  ],
+  "drawing_comment": "A Before/After drawing: the 'To be -' boxes are the intended state of 'Dashboard' and 'Runs'. The box model has no notion of current versus intended."
+}

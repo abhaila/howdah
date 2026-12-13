@@ -1,0 +1,1 @@
+**In plain words:** while a Howdah tab is open, you get one notification for a waiting run, and if you dismiss it and walk away, no reminder ever comes. Also, the Slack webhook in Settings is saved but never used. What you'd notice: a run waiting on you, notifications (Mac banner and browser), the Needs you list, and the Slack setting.
