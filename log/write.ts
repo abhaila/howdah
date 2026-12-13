@@ -1,10 +1,32 @@
 /**
  * Durable append-only run log (shaping A5.2 / D10).
  *
- * One JSONL file per run. Every append hits disk synchronously before returning — the
- * durability contract is "if append() returned, a crash cannot lose it". No buffering,
- * no batch flush: chunk events during streaming are exactly the writes a crash must
- * preserve, so they are exactly the writes that cannot sit in memory.
+ * One JSONL file per run. HOW-92: how hard a write is pushed to disk follows WHAT the event is,
+ * because the three costs differ by orders of magnitude (measured on APFS, Bun: write 0.003 ms,
+ * fsync 0.026 ms, F_FULLFSYNC 4.4 ms; a locked append was 0.18 ms, mostly lockfile + tail scan):
+ *   - CONTROL events (`CONTROL_TYPES`: side-effect intent/done/resolved, node-finished,
+ *     edge-taken, a park, and the Feature log's launch claim) get the FULL sync — F_FULLFSYNC on
+ *     macOS (log/durable.ts), since fsync there leaves the data in the drive's cache and a power
+ *     loss could drop an acknowledged intent, so the effect would run again without a probe;
+ *   - a `chunk` gets NO sync. The page cache survives the death of the process, so a crash never
+ *     needed one; only power loss can lose it, and only what came after the last control event,
+ *     because a sync flushes the whole file and every unsynced chunk before it goes with it;
+ *   - everything else is fsynced, as before.
+ * A batch is synced at the strongest level any of its events needs. The first write to a new
+ * file also syncs its directory and that directory's parent, once, so the name survives too.
+ *
+ * Streaming (HOW-92). A harness emits chunks many times a second, and each locked append pays a
+ * lock and a tail scan. `stream(event)` queues the event instead, in a buffer kept PER LOG PATH
+ * for the whole process (so every EventLog instance and a bare `readLog` see one queue), and it
+ * is written as one batch: every `flushMs` (250 ms), at 256 queued events, before ANY other
+ * append to that log in this process (in the same single write, ahead of it — so a
+ * `turn-finalized`, a `node-finished` or a park always lands after the chunks that preceded it),
+ * before any read of it in this process, and on process exit. The queue is a pre-write buffer,
+ * never a store: nothing reads it except to write it, seq and ts are stamped under the lock at
+ * write time, and the file stays the only record. What it costs: a SIGKILL or a power loss can
+ * drop the last ≤250 ms of streamed chunks (the ticket's trade), and a write from ANOTHER process
+ * (a reply from the viewer) can take a seq between a chunk's arrival and its write — nothing
+ * routes on that order (steer delivery keys on tool ids).
  *
  * Reading tolerates a torn final line (the one legal corruption for an append-only file
  * killed mid-write): the last line is dropped iff it fails to parse.
@@ -20,7 +42,7 @@
  *      until `lockTimeoutMs`, then we throw naming the lock and holder rather than hang;
  *   2. reads the tail seq from the FILE, scanning only its last few KB (chunk streams append
  *      many times a second and run.jsonl reaches MBs, so a full read per append is O(n²));
- *   3. stamps seq = tail + 1, appends, fsyncs, releases.
+ *   3. stamps seq = tail + 1, appends, syncs at the batch's level, releases.
  * `appendIf(build)` runs `build` over the whole log inside the same critical section, so a
  * decision that depends on what the log already holds is atomic across processes.
  * `appendAllIf(build)` is the same for several events that must land together (system-map
@@ -36,14 +58,63 @@
  */
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { fullSync, syncDir } from "./durable";
 import type { RunEvent, Stamped } from "./events";
 import { acquireLock, held, releaseLock } from "./lockfile";
+
+/**
+ * HOW-92: the events whose loss on power loss breaks the exactly-once and routing story, so they
+ * pay the full sync. Strings, not a typed union, because the set spans two disjoint unions (the
+ * run log's and the Feature log's `plan-launch-claimed`/`plan-launched`, HOW-115's exactly-once
+ * pair).
+ */
+export const CONTROL_TYPES: ReadonlySet<string> = new Set([
+  "side-effect-intent",
+  "side-effect-done",
+  "side-effect-resolved",
+  "node-finished",
+  "edge-taken",
+  "attention-raised",
+  "plan-launch-claimed",
+  "plan-launched",
+]);
+
+export type SyncLevel = "full" | "data" | "none";
+
+/** the strongest sync any event in the batch needs */
+export function syncLevelOf(events: readonly { type: string }[]): SyncLevel {
+  let level: SyncLevel = "none";
+  for (const e of events) {
+    if (CONTROL_TYPES.has(e.type)) return "full";
+    if (e.type !== "chunk") level = "data";
+  }
+  return level;
+}
+
+/** How each level reaches the disk. Injectable so tests can see which level a write used. */
+export interface Syncer {
+  full(fd: number): void;
+  data(fd: number): void;
+  /** a newly created log's directory (called for it and for its parent) */
+  dir(path: string): void;
+}
+
+export const defaultSyncer: Syncer = {
+  // HOWDAH_LOG_FULLSYNC=off downgrades to fsync (an escape hatch, e.g. a slow test machine)
+  full: (fd) => { if (process.env.HOWDAH_LOG_FULLSYNC === "off") fsyncSync(fd); else fullSync(fd); },
+  data: (fd) => fsyncSync(fd),
+  dir: (path) => syncDir(path),
+};
 
 export interface EventLogOptions {
   /** How long a writer waits on a live lock holder before throwing. Default 5s. */
   lockTimeoutMs?: number;
   /** Age after which a lock with no readable PID (holder died mid-create) is broken. Default 2s. */
   staleLockMs?: number;
+  /** HOW-92: how long a streamed chunk may wait in memory before it is written. Default 250ms. */
+  flushMs?: number;
+  /** HOW-92: tests only — observe which sync each write used. */
+  syncer?: Syncer;
 }
 
 const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
@@ -51,6 +122,32 @@ const DEFAULT_STALE_LOCK_MS = 2_000;
 /** First tail window; doubles until it holds a complete line. Most events are well under this. */
 const TAIL_WINDOW = 16 * 1024;
 const NL = 0x0a;
+const DEFAULT_FLUSH_MS = 250;
+/** a streamed batch is written once it holds this many events, whatever the timer says */
+const MAX_PENDING = 256;
+
+/**
+ * HOW-92: streamed events not yet written, per resolved log path, for the whole process. `log`
+ * is the instance that writes them (its clock, lock options and syncer).
+ */
+interface Pending {
+  events: { type: string }[];
+  timer: ReturnType<typeof setTimeout> | undefined;
+  log: EventLog<any>;
+}
+const pending = new Map<string, Pending>();
+let exitHooked = false;
+
+/** write every log's queued stream; the exit hook, and for tests */
+export function flushAllStreams(): void {
+  for (const p of [...pending.values()]) {
+    try {
+      p.log.flush();
+    } catch (err) {
+      process.stderr.write(`howdah: could not flush streamed events to ${p.log.path}: ${String(err)}\n`);
+    }
+  }
+}
 
 
 /**
@@ -64,6 +161,9 @@ export class EventLog<E extends { type: string } = RunEvent> {
   private readonly lockPath: string;
   private readonly lockTimeoutMs: number;
   private readonly staleLockMs: number;
+  private readonly key: string;
+  private readonly flushMs: number;
+  private readonly syncer: Syncer;
 
   constructor(
     readonly path: string,
@@ -71,16 +171,68 @@ export class EventLog<E extends { type: string } = RunEvent> {
     opts: EventLogOptions = {},
   ) {
     mkdirSync(dirname(path), { recursive: true });
-    this.lockPath = `${resolve(path)}.lock`;
+    this.key = resolve(path);
+    this.lockPath = `${this.key}.lock`;
     this.lockTimeoutMs = opts.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
     this.staleLockMs = opts.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
+    this.flushMs = opts.flushMs ?? DEFAULT_FLUSH_MS;
+    this.syncer = opts.syncer ?? defaultSyncer;
     // Resume-safe by construction: there is no in-memory seq to seed — every write reads the
     // tail from the file under the lock, so an instance never goes stale behind other writers.
   }
 
-  /** Append one event durably. Returns the stamped event as written. */
+  /**
+   * Append one event, synced at its level (HOW-92: a chunk is written but not synced). Returns
+   * the stamped event as written. Anything this process streamed to the log is written first.
+   */
   append(event: E): (E & Stamped) {
     return this.withLock(() => this.appendLocked(event));
+  }
+
+  /**
+   * HOW-92: queue a high-frequency event (a harness's streamed chunk) to be written in a batch —
+   * see the header for when. Not for anything a decision depends on: use `append`.
+   */
+  stream(event: E): void {
+    let p = pending.get(this.key);
+    if (p === undefined) {
+      p = { events: [], timer: undefined, log: this };
+      pending.set(this.key, p);
+    }
+    p.events.push(event);
+    if (!exitHooked) {
+      exitHooked = true;
+      process.on("exit", flushAllStreams);
+    }
+    if (p.events.length >= MAX_PENDING && !held.has(this.lockPath)) {
+      this.flush();
+      return;
+    }
+    if (p.timer === undefined) {
+      const timer = setTimeout(() => {
+        const q = pending.get(this.key);
+        if (q === undefined) return;
+        q.timer = undefined;
+        try {
+          q.log.flush();
+        } catch (err) {
+          // the lock is busy past its timeout: keep the events and try again later
+          process.stderr.write(`howdah: could not flush streamed events to ${this.path}: ${String(err)}\n`);
+          if (pending.get(this.key) === q && q.timer === undefined) {
+            q.timer = setTimeout(() => this.flush(), this.flushMs);
+            q.timer.unref?.();
+          }
+        }
+      }, this.flushMs);
+      timer.unref?.(); // never keeps a process alive; the exit hook writes what is left
+      p.timer = timer;
+    }
+  }
+
+  /** Write whatever this process has streamed to this log. A no-op when nothing is queued. */
+  flush(): void {
+    if (!pending.has(this.key) || held.has(this.lockPath)) return;
+    this.withLock(() => { this.writeLocked([]); });
   }
 
   /**
@@ -88,7 +240,7 @@ export class EventLog<E extends { type: string } = RunEvent> {
    * fsync, so no crash can leave the first without the rest. Returns the stamped events.
    */
   appendAll(events: E[]): (E & Stamped)[] {
-    return events.length === 0 ? [] : this.withLock(() => this.appendLockedAll(events));
+    return events.length === 0 ? [] : this.withLock(() => this.writeLocked(events));
   }
 
   /**
@@ -98,6 +250,7 @@ export class EventLog<E extends { type: string } = RunEvent> {
    */
   appendIf(build: (events: (E & Stamped)[]) => E | null): (E & Stamped) | null {
     return this.withLock(() => {
+      this.writeLocked([]); // HOW-92: build sees what this process streamed
       const next = build(readLog<E>(this.path));
       return next === null ? null : this.appendLocked(next);
     });
@@ -110,8 +263,9 @@ export class EventLog<E extends { type: string } = RunEvent> {
    */
   appendAllIf(build: (events: (E & Stamped)[]) => E[]): (E & Stamped)[] {
     return this.withLock(() => {
+      this.writeLocked([]); // HOW-92: build sees what this process streamed
       const next = build(readLog<E>(this.path));
-      return next.length === 0 ? [] : this.appendLockedAll(next);
+      return next.length === 0 ? [] : this.writeLocked(next);
     });
   }
 
@@ -140,12 +294,39 @@ export class EventLog<E extends { type: string } = RunEvent> {
     }
   }
 
-  /** The one write path. Caller holds the lock. */
+  /** Caller holds the lock. */
   private appendLocked(event: E): (E & Stamped) {
-    return this.appendLockedAll([event])[0]!;
+    return this.writeLocked([event])[0]!;
   }
 
+  /**
+   * HOW-92: `events` behind everything this process queued for the log, in ONE write. Returns
+   * only `events` stamped. If the write throws, the queue is put back, so nothing is lost to a
+   * failed attempt. Caller holds the lock.
+   */
+  private writeLocked(events: E[]): (E & Stamped)[] {
+    const p = pending.get(this.key);
+    const queued = (p?.events ?? []) as E[];
+    if (p !== undefined) {
+      if (p.timer !== undefined) clearTimeout(p.timer);
+      pending.delete(this.key);
+    }
+    if (queued.length + events.length === 0) return [];
+    try {
+      return this.appendLockedAll([...queued, ...events]).slice(queued.length);
+    } catch (err) {
+      if (queued.length > 0) {
+        const now = pending.get(this.key);
+        if (now === undefined) pending.set(this.key, { events: queued, timer: undefined, log: this });
+        else now.events.unshift(...queued);
+      }
+      throw err;
+    }
+  }
+
+  /** The one write path. Caller holds the lock. */
   private appendLockedAll(events: E[]): (E & Stamped)[] {
+    const created = !existsSync(this.path);
     const fd = openSync(this.path, "a+");
     try {
       const tail = scanTail(fd, this.path);
@@ -153,7 +334,17 @@ export class EventLog<E extends { type: string } = RunEvent> {
       const ts = this.clock().toISOString();
       const stamped = events.map((e, i): (E & Stamped) => ({ ...e, seq: tail.seq + 1 + i, ts }));
       appendFileSync(fd, (tail.unterminated ? "\n" : "") + stamped.map((e) => JSON.stringify(e) + "\n").join(""));
-      fsyncSync(fd);
+      const level = syncLevelOf(events);
+      if (level === "full") this.syncer.full(fd);
+      else if (level === "data") this.syncer.data(fd);
+      if (created) {
+        // HOW-92: the file's name must survive too — once, when it is born. The parent's entry
+        // is the run dir (runs/<id>) or features/<id>, usually made just before the first write.
+        if (level === "none") this.syncer.data(fd); // a name pointing at unsynced bytes is no use
+        const dir = dirname(this.key);
+        this.syncer.dir(dir);
+        this.syncer.dir(dirname(dir));
+      }
       return stamped;
     } finally {
       closeSync(fd);
@@ -236,6 +427,7 @@ export class CorruptLogError extends Error {
  * `RunLogEvents` (below) instead.
  */
 export function readLog<E extends { type: string } = RunEvent>(path: string): (E & Stamped)[] {
+  if (pending.size > 0) flushBeforeRead(path);
   if (!existsSync(path)) return [];
   const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.length > 0);
   const events: (E & Stamped)[] = [];
@@ -248,6 +440,22 @@ export function readLog<E extends { type: string } = RunEvent>(path: string): (E
     }
   }
   return events;
+}
+
+/**
+ * HOW-92: a read in this process sees what this process streamed. Skipped while this process
+ * holds the log's lock (an appendIf build reads under it, after the queue was written). A flush
+ * that fails (the lock busy past its timeout) is not the reader's problem: the read goes on and
+ * the timer retries.
+ */
+function flushBeforeRead(path: string): void {
+  const p = pending.get(resolve(path));
+  if (p === undefined) return;
+  try {
+    p.log.flush();
+  } catch {
+    /* read what the file holds; the queue is kept for the next flush */
+  }
 }
 
 // ---------------------------------------------------------------------------------------
