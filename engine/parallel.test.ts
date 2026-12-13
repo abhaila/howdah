@@ -186,6 +186,36 @@ describe("parallel step: parking and resuming", () => {
     expect(finishes(events, "fan")).toHaveLength(1);
   });
 
+  test("HOW-89: the parallel step's finish and its edge to the join are one write", async () => {
+    const { engine } = engineFor(parallelReviewRouted());
+    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
+    const events = engine.log.read();
+    const i = events.findIndex((e) => e.type === "node-finished" && e.node === "fan");
+    expect(events[i + 1]).toMatchObject({ type: "edge-taken", from: "fan", to: "decide", seq: events[i]!.seq + 1, ts: events[i]!.ts });
+  });
+
+  test("HOW-89: a cut after the parallel step's finish resumes at the join — no branch, no new visit of fan", async () => {
+    const { engine, dir } = engineFor(parallelReviewRouted());
+    await engine.start({ goal: "g" });
+    const all = readLog(join(dir, "run.jsonl"));
+    const at = all.findIndex((e) => e.type === "node-finished" && e.node === "fan");
+    crashLog(dir, (e) => e.seq <= all[at]!.seq);
+    expect(replayState(readLog(join(dir, "run.jsonl"))).position).toEqual({ node: "fan", midFlight: false, finishedVisit: 1 });
+
+    const ran: string[] = [];
+    const { engine: again } = engineFor(parallelReviewRouted(), {
+      dir,
+      executors: { agent: async (a) => { ran.push(a.nodeId); return pass(a); }, command: async (a) => { ran.push(a.nodeId); return ok({ decision: "made" }); } },
+    });
+    expect(await again.resume()).toEqual({ state: "finished", outcome: "success" });
+    expect(ran).toEqual(["decide"]);
+    const events = again.log.read();
+    expect(starts(events, "fan")).toHaveLength(1);
+    expect(finishes(events, "fan")).toHaveLength(1);
+    expect(starts(events, "decide")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "edge-taken" && e.from === "fan")).toHaveLength(1);
+  });
+
   test("an ambiguous effect in one branch parks for resolve-effect; resolving re-runs only that branch", async () => {
     const effectful: Executor = async (a) => {
       if (a.nodeId === "review_ux" && !a.effects.claim("post-comment")) a.effects.done("post-comment", { id: 1 });

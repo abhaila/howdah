@@ -24,7 +24,9 @@
  * `appendIf(build)` runs `build` over the whole log inside the same critical section, so a
  * decision that depends on what the log already holds is atomic across processes.
  * `appendAllIf(build)` is the same for several events that must land together (system-map
- * 1a: a redesign request and its jump) — one lock, one write, one fsync.
+ * 1a: a redesign request and its jump) — one lock, one write, one fsync. `appendAll(events)`
+ * is that write with no condition (HOW-89: a step's `node-finished` and the `edge-taken` or
+ * park that follows it, so no crash or pause SIGKILL can land between the two).
  * The lockfile primitives live in log/lockfile.ts (shared with the engine's runner lock).
  *
  * A torn tail is repaired under the lock before appending: its bytes are cut (they were
@@ -72,6 +74,14 @@ export class EventLog {
   /** Append one event durably. Returns the stamped event as written. */
   append(event: RunEvent): LoggedEvent {
     return this.withLock(() => this.appendLocked(event));
+  }
+
+  /**
+   * HOW-89: several events as ONE transition — stamped consecutively, one lock, one write, one
+   * fsync, so no crash can leave the first without the rest. Returns the stamped events.
+   */
+  appendAll(events: RunEvent[]): LoggedEvent[] {
+    return events.length === 0 ? [] : this.withLock(() => this.appendLockedAll(events));
   }
 
   /**

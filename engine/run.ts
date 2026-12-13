@@ -74,7 +74,7 @@ import { ContextStore, type Scope } from "../core/context";
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
 import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness } from "../core/harnesses";
 import { EventLog } from "../log/write";
-import type { LoggedEvent, ParkCode } from "../log/events";
+import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
 import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
 import { waivedCriteria } from "./acceptance-decision";
 import { repairScope } from "./repair-scope";
@@ -219,7 +219,12 @@ interface Park {
 }
 
 /** what one attempt of a step came to (Engine.runStep) */
-type StepOutcome = { kind: "done" } | { kind: "retry" } | { kind: "park"; park: Park };
+/**
+ * HOW-89: a SUCCEEDED step's `node-finished` is returned, not appended — the caller writes it in
+ * one `appendAll` with what follows it (the `edge-taken`, or the park), so replay can never see a
+ * finished step with nothing after it from a run written after this change.
+ */
+type StepOutcome = { kind: "done"; finished: RunEvent } | { kind: "retry" } | { kind: "park"; park: Park; finished?: RunEvent };
 
 /** a proposal a node just wrote, validated, waiting to be logged as a round */
 interface ProposalRound {
@@ -562,7 +567,35 @@ export class Engine {
     const position = replayed.position ?? { node: this.graph.def.entry, midFlight: false };
     // a mid-flight node re-attempts on the SAME visit number (the attempt never finished)
     if (position.midFlight) this.visits[position.node] = (this.visits[position.node] ?? 1) - 1;
+    // HOW-89: a visit that SUCCEEDED with nothing after it (a log cut between node-finished and
+    // its edge — written before the two became one append) is LEFT, not re-entered: routing is a
+    // pure function of the replayed context, so re-running the step would only repeat its work
+    else if (position.finishedVisit !== undefined) return this.continueAfterFinish(position.node, position.finishedVisit);
     return this.loop(position.node);
+  }
+
+  /**
+   * HOW-89: resume from a step whose visit finished successfully but whose edge was never
+   * written. Takes no visit and no step: the context route() reads is exactly what the original
+   * runner saw. A parallel step always continues at its join. A progress-checked step re-asks
+   * the no-progress question first, because the park that answered it may be what was cut off.
+   */
+  private async continueAfterFinish(node: string, visit: number): Promise<RunState> {
+    const def = this.graph.def.nodes[node];
+    if (!def) throw new EngineError(`unknown node: ${node}`);
+    if (def.kind === "parallel") {
+      this.log.append({ type: "edge-taken", from: node, to: def.join });
+      return this.loop(def.join);
+    }
+    if (this.progressChecked.has(node)) {
+      const finish = this.log.read().findLast((e) => e.type === "node-finished" && e.node === node && e.visit === visit);
+      if (finish?.type === "node-finished" && finish.tree !== undefined) {
+        const stalled = this.noProgress(node, visit, finish.tree, finish.head_tree);
+        if (stalled) return this.park(node, visit, "no-progress", stalled);
+      }
+    }
+    const moved = this.advance(node, visit);
+    return typeof moved === "string" ? this.loop(moved) : moved;
   }
 
   // ---- the loop --------------------------------------------------------------
@@ -621,16 +654,33 @@ export class Engine {
 
       const outcome = await this.runStep(current, def);
       if (outcome.kind === "retry") continue;
-      if (outcome.kind === "park") return this.parkOn(outcome.park);
+      if (outcome.kind === "park") return this.parkOn(outcome.park, outcome.finished);
 
-      const visit = this.visits[current] ?? 1;
-      const next = this.route(current, visit);
-      if (!next) return this.park(current, visit, "no-edge", "no edge matched (conditions exhausted)");
-      this.log.append({ type: "edge-taken", from: current, to: next.to, label: next.condition?.label });
-      this.attributeVerdict(current, next);
-      current = next.to;
+      const moved = this.advance(current, this.visits[current] ?? 1, outcome.finished);
+      if (typeof moved !== "string") return moved;
+      current = moved;
     }
     return this.park(current, this.visits[current] ?? 0, "max-steps", `maxSteps reached (${maxSteps})`);
+  }
+
+  /**
+   * HOW-89: leave a step whose visit succeeded — route (a pure function of the context), then
+   * write its `node-finished` (when the caller still holds it), the `edge-taken` and the verdict
+   * attribution as ONE append; or, with no edge, the finish and the `no-edge` park together.
+   * Returns the next node, or the state the run stops in. resume() calls it with no `finished`
+   * for a log whose finish is already written but whose edge is not (one written before HOW-89).
+   */
+  private advance(current: string, visit: number, finished?: RunEvent): string | RunState {
+    const before = finished ? [finished] : [];
+    const next = this.route(current, visit);
+    if (!next) return this.park(current, visit, "no-edge", "no edge matched (conditions exhausted)", before);
+    const verdict = this.verdictEvent(current, next);
+    this.log.appendAll([
+      ...before,
+      { type: "edge-taken", from: current, to: next.to, label: next.condition?.label },
+      ...(verdict ? [verdict] : []),
+    ]);
+    return next.to;
   }
 
   private finishAborted(): RunState {
@@ -642,7 +692,8 @@ export class Engine {
   /**
    * ONE attempt of one step — visit, budget, gates, node-started, execute, publish, node-finished
    * and the failure handling — shared by the sequential loop and every branch of a parallel step
-   * (HOW-73). It never routes and never APPENDS a park: it returns one, and the caller logs it —
+   * (HOW-73). It never routes and never APPENDS a park, nor a SUCCEEDED node-finished (HOW-89): it
+   * returns them, and the caller logs them — the finish in the same write as its edge or park —
    * at once for a sequential step (so its log is byte-identical to before), and once for the whole
    * parallel step after the siblings have finished their attempts. `retry` is an automatic re-run
    * of the same step (an allowance hop, a context continuation, a forge-read retry).
@@ -719,15 +770,20 @@ export class Engine {
     // HOW-54: what the worktree holds now, for the steps whose visits must make progress
     const tree = this.progressChecked.has(current) ? worktreeTree(this.workCwd()) ?? undefined : undefined;
     const committed = tree !== undefined ? headTree(this.workCwd()) ?? undefined : undefined;
-    this.log.append({
+    const finished: RunEvent = {
       type: "node-finished", node: current, visit, status: result.status, writes: result.writes,
       ...(result.refused !== undefined ? { refused: result.refused } : {}),
       ...(tree !== undefined ? { tree } : {}),
       ...(committed !== undefined ? { head_tree: committed } : {}),
-    });
+    };
+    // HOW-89: a failed finish is written at once — the hop, continuation and park below all
+    // follow it, and a failed visit with nothing after it already resumes as a new attempt.
+    // A succeeded one is handed back, to be written WITH its edge or park.
+    if (result.status !== "succeeded") this.log.append(finished);
     if (result.status === "succeeded" && tree !== undefined) {
+      // noProgress compares with EARLIER visits only, so this finish need not be logged yet
       const stalled = this.noProgress(current, visit, tree, committed);
-      if (stalled) return park(current, visit, "no-progress", stalled);
+      if (stalled) return { kind: "park", park: { node: current, visit, code: "no-progress", reason: stalled }, finished };
     }
 
     if (result.status === "failed") {
@@ -758,7 +814,7 @@ export class Engine {
     }
 
     if (def.kind === "agent" && softStopState(this.log.read(), current, visit)) this.pauseAtBoundary = true;
-    return { kind: "done" };
+    return { kind: "done", finished };
   }
 
   /**
@@ -803,6 +859,9 @@ export class Engine {
           this.steps++;
           const outcome = await this.runStep(branch, bdef, { node: id, visit });
           if (outcome.kind === "retry") continue;
+          // a branch has no edge: its own finish is what parallelProgress counts, so it is
+          // written the moment the branch ends (HOW-89 leaves a branch's log unchanged)
+          if (outcome.finished) this.log.append(outcome.finished);
           if (outcome.kind === "park") parks.push(outcome.park);
           break;
         }
@@ -822,8 +881,11 @@ export class Engine {
       this.log.append({ type: "run-paused", by: "operator" });
       return { state: "paused", node: id };
     }
-    this.log.append({ type: "node-finished", node: id, visit, status: "succeeded", writes: {} });
-    this.log.append({ type: "edge-taken", from: id, to: def.join });
+    // HOW-89: one transition — a death between these two re-ran every branch on resume
+    this.log.appendAll([
+      { type: "node-finished", node: id, visit, status: "succeeded", writes: {} },
+      { type: "edge-taken", from: id, to: def.join },
+    ]);
     return null;
   }
 
@@ -1586,11 +1648,12 @@ export class Engine {
 
   // ---- attribution (A5.3) ------------------------------------------------------
 
-  private attributeVerdict(node: string, edge: EdgeDef<any>): void {
+  /** the routing verdict's attribution, built (not appended) so it joins the edge's write (HOW-89) */
+  private verdictEvent(node: string, edge: EdgeDef<any>): RunEvent | null {
     const hash = this.lastRender.get(node);
-    if (!hash || !edge.condition) return;
+    if (!hash || !edge.condition) return null;
     const visit = this.visits[node] ?? 1;
-    this.log.append({ type: "prompt-outcome", rendered_hash: hash, node, visit, verdict_downstream: edge.condition.label });
+    return { type: "prompt-outcome", rendered_hash: hash, node, visit, verdict_downstream: edge.condition.label };
   }
 
   private attributeTerminal(outcome: "success" | "failed" | "aborted"): void {
@@ -1619,12 +1682,15 @@ export class Engine {
     this.ctx.endAttempt("succeeded");
   }
 
-  private parkOn(p: Park): RunState {
-    return this.park(p.node, p.visit, p.code, p.reason);
+  private parkOn(p: Park, finished?: RunEvent): RunState {
+    return this.park(p.node, p.visit, p.code, p.reason, finished ? [finished] : []);
   }
 
-  private park(node: string, visit: number, code: ParkCode, reason: string): RunState {
-    this.log.append({ type: "attention-raised", node, visit, reason, code });
+  /** `before` (HOW-89): events that must land in the same write as the park — a step's finish */
+  private park(node: string, visit: number, code: ParkCode, reason: string, before: RunEvent[] = []): RunState {
+    const raised: RunEvent = { type: "attention-raised", node, visit, reason, code };
+    if (before.length) this.log.appendAll([...before, raised]);
+    else this.log.append(raised);
     return { state: "parked", node, reason, code };
   }
 }
