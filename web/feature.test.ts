@@ -250,7 +250,7 @@ describe("approve (FC-4, R17)", () => {
     expect(featureView(ctxFor(dir), id).unapproved.map((c) => c.kind)).toEqual(["box-renamed"]);
     expect(approve(dir, id, { scene_hash: hash }).status).toBe(200);
     expect(readFeatureEvents(dir, id).at(-1)).toMatchObject({ type: "feature-approved", revision: 2 });
-    // nothing else: no launch claimed (HOW-115)
+    // approve() itself launches nothing: the route calls claimAndLaunchPlan after it (HOW-115)
     expect(readFeatureEvents(dir, id).map((e) => e.type).filter((t) => t.startsWith("plan-"))).toEqual([]);
   });
 

@@ -516,6 +516,11 @@ export class Engine {
   }
 
   private async startOwned(inputs: Record<string, unknown>): Promise<RunState> {
+    // HOW-115: a deterministic run id (a feature's plan, a slice's child) may be started twice —
+    // a retry racing a slow first start. Decided here, UNDER the runner lock, so the second start
+    // can never append a second run-started onto a log the first one began.
+    if (this.log.read().some((e) => e.type === "run-started"))
+      throw new EngineError(`run ${basename(this.opts.dir)} has already started — resume it instead of starting it again`);
     // an approval binds to a git fingerprint: refuse before anything is logged
     if (this.graph.approvalNodes().length > 0 && (await fingerprint(this.workCwd())) === null)
       throw new EngineError(

@@ -339,6 +339,13 @@ export function createHowdahServer(opts: ServerOpts) {
       return target;
     },
   });
+  /** HOW-66/HOW-115: the ONE spawn of `cli/main.ts run …` the viewer makes (the test seam is opts.spawnRun) */
+  const spawnCli = (args: string[]) => {
+    if (opts.spawnRun) opts.spawnRun(args);
+    else Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), ...args], {
+      stdout: "ignore", stderr: "ignore", env: { ...process.env },
+    }).unref();
+  };
   const board = new BoardCache();
   /**
    * HOW-114: the Feature routes. A feature's runs are found by their first line (web/feature.ts);
@@ -356,6 +363,9 @@ export function createHowdahServer(opts: ServerOpts) {
       const summary = withRunnerLiveness(deriveSummary(rid, events), events, join(opts.runsDir, rid));
       return { status: summary.status, graph: summary.graph, name: summary.name, goal: summary.goal };
     },
+    // HOW-115: the plan's launch (claimAndLaunchPlan) goes through the same spawn as every run
+    repoNames: () => Object.keys(loadConfig(home).repos),
+    spawnRun: (argv) => spawnCli(argv),
   };
   /**
    * HOW-122: a run's feature NAME, filled in from the feature's own log. The run's feature itself
@@ -378,13 +388,7 @@ export function createHowdahServer(opts: ServerOpts) {
    * HOW-66: the ONE way the viewer starts a run — New run and a draft's Ask for changes both
    * come through here, so the argv is launchArgs' in both and the spawn is the same.
    */
-  const startRun = (request: LaunchRequest, runId: string) => {
-    const args = launchArgs(request, runId);
-    if (opts.spawnRun) opts.spawnRun(args);
-    else Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), ...args], {
-      stdout: "ignore", stderr: "ignore", env: { ...process.env },
-    }).unref();
-  };
+  const startRun = (request: LaunchRequest, runId: string) => spawnCli(launchArgs(request, runId));
   /** explicit operator resume: start a runner unless one is live */
   const spawnResume = (id: string) => {
     if (!runnerAlive(join(opts.runsDir, id))) launchResume(id);
