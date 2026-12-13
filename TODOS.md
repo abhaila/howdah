@@ -152,3 +152,39 @@ the space.
 **Depends on:** slice 1b (object store + manifests)
 
 ## Completed
+
+## Feature Canvas
+
+### Cap the size of drawing uploads
+
+**What:** One size limit (for example 10 MB) shared by the Feature routes that store scenes, images
+and, after co-pilot B1b, the PNG preview of each saved scene.
+
+**Why:** No Feature route caps an upload today (`web/feature.ts`). An Excalidraw export with large
+pasted images can store many MB on every save. Only the operator can write, so this is about disk
+use and a clear refusal, not security.
+
+**Pros:** Predictable disk use; a clear error instead of a slow save. **Cons:** A limit to choose
+and a refusal message to word.
+
+**Context:** Raised by the co-pilot eng review (2026-12-13, `docs/designs/feature-copilot.md`).
+Start in `web/feature.ts`'s save route.
+
+**Depends on / blocked by:** Nothing.
+
+### Let page-scoped parks follow the run's pinned graph
+
+**What:** The log-derived surfaces (Runs list status, Build rollup, run page) should decide whether
+a park is page-scoped from the run's pinned graph (`graph.json` in the run folder), not the current
+registry.
+
+**Why:** Co-pilot D4 stamps `page_scoped` on the attention record at raise time. Those surfaces
+read the graph's current declaration, which `shapeOf` does not hash (`graphs/spec-shape.ts`). If
+the declaration changes, an old run's record and those surfaces can disagree.
+
+**Pros:** One source of truth. **Cons:** The surfaces must read the pinned graph.
+
+**Context:** Outside voice finding OV-8 in the co-pilot eng review. Low risk while only
+`question-feature` declares it, and D7's generations replace stale runs quickly.
+
+**Depends on / blocked by:** Co-pilot B1b.

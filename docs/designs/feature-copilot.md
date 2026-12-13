@@ -147,7 +147,7 @@ A **session** is the turns since the operator last pressed Question my drawing; 
 a logged reply (below), so the session boundary is in the log.
 
 1. **Question my drawing** — starts the feature's co-pilot run if it has none (its id is
-   deterministic, `copilot--<feature id>`, so a second tab or a double press finds the run
+   deterministic, `copilot--<feature id>--g<n>` (eng review D3, D7), so a second tab or a double press finds the run
    directory and joins it instead of launching another). Otherwise it answers the standing park
    with a reply of kind **look again**, carrying the change description (CP-7) if the saved scene
    differs from the one the standing question was asked about. A look again starts a new session.
@@ -185,8 +185,8 @@ logs as they stood at the approval's timestamp.
   `question-feature` with two steps in a loop: the command built-in `feature:scene` (CP-2), then
   one read-only agent step, `copilot.turn`, whose only edge goes back to `feature:scene`, and which
   declares that it waits for an answer after each success (CP-5).
-  It is launched through the existing launch route with `inputs.feature` (HOW-122) the first time
-  the operator presses Question my drawing; the page finds it afterwards the way `featureRuns`
+  It is launched by a feature helper shaped like `claimAndLaunchPlan` (eng review D3), carrying
+  `inputs.feature` (HOW-122), the first time the operator presses Question my drawing; the page finds it afterwards the way `featureRuns`
   finds any run of a feature. Why turns, not one long conversation: a wait inside a turn is a
   live harness process, and nothing bounds it by default (`askTimeoutMs` is an unset executor
   option and the turn ceiling pauses while the operator is asked). A turn that ends leaves nothing
@@ -261,9 +261,10 @@ logs as they stood at the approval's timestamp.
     "Waiting for your answer on the Feature page".
   This is the one place the design touches the attention invariant, and /plan-eng-review owns
   the mechanism.
-- **CP-6 Continuity comes from the log; nothing new is stored.** Each turn's prompt carries, from a
-  versioned suffix derived from this run's own log (like the HOW-36 re-entry handoff, so a resume
-  in a fresh process renders identically): the current level of each box (the latest accepted
+- **CP-6 Continuity comes from the log; nothing new is stored.** Each turn's prompt reads
+  `copilot.history`, which feature:scene folds from the log of every generation of this feature's
+  co-pilot run and publishes as a context value (eng review D5), so a resume in a fresh process
+  renders identically: the current level of each box (the latest accepted
   `levels` entry per slug across all visits), the last eight question/answer exchanges,
   the current session's skipped questions, and whether the run holds any answered exchange yet
   (the diagnostic rule).
@@ -514,3 +515,228 @@ issues verified: 7 of 7
 
 Verification is deterministic: a fix counts when its `applied_text` is in the current design and absent from the round-2 snapshot. It confirms applied edits, never a review verdict; no reviewer was launched past the cap.
 <!-- gstack:office-hours:concerns:end -->
+
+## Eng review (2026-12-13)
+
+Target: docs/designs/feature-copilot.md (this file), focus B1b: CP-1, CP-2, CP-5.
+
+### Scope record
+feature answers: none asked (B1b already sliced from B1a/B1c/B2); structure: B Original arrangement (D1, operator answer 2026-12-13 — chosen over a smaller `answer:await` built-in step); accepted scope: B1b as designed in CP-1, CP-2, CP-5, CP-6; pending remedies: none (R1 approved, D2).
+
+### Decision ledger
+
+### R1: what a resume with no answer does to an `awaiting-answer` park
+Finding: 1, CRITICAL, confidence 8/10, engine/replay.ts:51-57 and engine/run.ts:610, reviewer: in-host
+Plan baseline: CP-5 "after a successful visit the engine parks the run with the code awaiting-answer … before routing. A reply resolves it the way a reply resolves any park." No rule for a resume that carries no answer.
+Runtime evidence: replay.ts:56 "A park after the finish clears it (the park decides what resume does)"; run.ts:610 every resume appends `attention-resolved {source: "resume"}` for the standing park. The approval precedent is safe because its executor re-checks for a decision on re-attempt (run.ts:833-837); a park after a finished visit has no such re-check, so a bare resume (CLI `resume`, a viewer Retry, a crash-recovery resume) would either re-run copilot.turn as a new visit (a second unanswered question) or route on with no answer. `up` skips parked runs (cli/main.ts:484), so only operator/route resumes hit it.
+Comparison grid:
+| Choice | Current | A | B |
+|---|---|---|---|
+| R1 bare resume on awaiting-answer | unspecified | re-park the same question, same visit; no turn, no route | route on as if Skip |
+Question D2: (below)
+Header: Bare resume
+Options:
+A) Re-park the same question (recommended)
+A resume that carries no operator answer re-raises the same awaiting-answer park on the same visit: no new turn, no routing, no AI cost. Needs one replay rule (an unanswered awaiting-answer park stays parked) plus tests: CLI resume, viewer Retry, crash mid-park. ~1 file + tests.
+B) Treat it as Skip
+A bare resume routes on as if the operator pressed Skip; the next turn asks another question. No new replay rule, but an accidental resume spends a turn and drops the question.
+
+State: approved
+Actual answer: A) Re-park the same question (D2, operator answer 2026-12-13)
+Accepted scope: CP-5 gains one rule: a resume carrying no operator answer re-raises the same awaiting-answer park on the same visit (no new turn, no routing). One replay rule plus tests: CLI resume, viewer Retry, crash mid-park.
+History: none
+
+### R2: how the co-pilot run gets its deterministic id
+Finding: 2, CRITICAL, confidence 9/10, web/server.ts:915 and web/feature.ts:504-536, reviewer: in-host
+Plan baseline: CP-1 "launched through the existing launch route with inputs.feature (HOW-122)"; "its id is deterministic, copilot--<feature id>, so a second tab or a double press finds the run directory and joins it".
+Runtime evidence: POST /api/runs names every run `${body.graph}-${Date.now().toString(36)}` (server.ts:915), so the existing route cannot give a deterministic id and a double press launches two runs. HOW-115's claimAndLaunchPlan (web/feature.ts:504) already launches a feature's run under a deterministic id (planRunId, feature.ts:523) through the same argv builder (launchArgs(..., run_id), feature.ts:536; core/launch-args.ts:30 passes --id).
+Comparison grid:
+| Choice | Current | A | B |
+|---|---|---|---|
+| R2 co-pilot launch path | existing POST /api/runs (random id) | feature route beside claimAndLaunchPlan: copilotRunId(id), exists-check, launchArgs(--id) | POST /api/runs accepts a caller-chosen id |
+| R1 bare resume | approved D2 (re-park) | unchanged | unchanged |
+Question D3: (below)
+Header: Launch path
+Options:
+A) Feature route, like the plan (recommended)
+Add copilotRunId(featureId) to core/feature.ts and a launch helper in web/feature.ts shaped like claimAndLaunchPlan: if runs/copilot--<id> exists, join it; else spawn launchArgs(request, copilotRunId) with inputs.feature. One argv builder kept; tests: double press makes one run, second tab joins. ~2 files + tests.
+B) Let POST /api/runs take an id
+The generic launch route accepts an optional id. Smaller for this caller, but any client could then pick ids, and the join-if-exists rule would live in the generic route.
+
+State: approved
+Actual answer: A) Feature route, like the plan (D3, operator answer 2026-12-13)
+Accepted scope: copilotRunId(featureId) in core/feature.ts; a launch helper in web/feature.ts shaped like claimAndLaunchPlan (join if runs/copilot--<id> exists, else spawn launchArgs(request, copilotRunId) with inputs.feature); CP-1's "existing launch route" wording corrected to this. Tests: a double press makes one run; a second tab joins. A press racing past the exists-check is refused by the engine, which since HOW-115 (#71) will not start a run whose log has already begun.
+History: none
+
+### R3: how every attention surface knows a park is page-scoped
+Finding: 3, CRITICAL, confidence 8/10, engine/attention.ts:41-70 (AttentionRecord), watchdog/check.ts:112, engine/attention-inbox.ts:132, reviewer: in-host (design-twice red flag 8, hand-synced list)
+Plan baseline: CP-5 lists seven surfaces that must each treat a page-scoped park differently; Open Question 1 leaves open "a graph-level declaration read by the attention layer, or the surfaces filtering on the code".
+Runtime evidence: the durable AttentionRecord carries id, run, node, visit, reason and delivery stamps but no park code (attention.ts:41-70); the watchdog (out of process) and the inbox read records via pending(), not the run log. So "filter on the code" would make each surface read the run log, and seven separate filters is a hand-synced list.
+Comparison grid:
+| Choice | Current | A | B |
+|---|---|---|---|
+| R3 page-scoped marking | open question | record gains `page_scoped: true`, stamped at raise from the graph's declaration; one node-free predicate `isPageScoped(record)` used by every surface | each surface reads the run log and filters on code `awaiting-answer` |
+| R1, R2 | approved | unchanged | unchanged |
+Question D4: (below)
+Header: Quiet parks
+Options:
+A) Stamp it on the record (recommended)
+engine/attention.ts writes `page_scoped: true` when the raising graph declares that park code page-scoped; notify, chime, watchdog re-ring, Slack escalation, inbox, nav count, Runs list and Build rollup all call one isPageScoped(record). A test per surface plus one that a non-declared park still rings. ~8 files touched, one rule.
+B) Filter on the park code
+Each surface looks up the park's code (from the run log) and skips `awaiting-answer`. No record change, but seven filters, an extra log read in the watchdog, and the code becomes quiet for every graph, not only those that declare it.
+
+State: approved
+Actual answer: A) Stamp it on the record (D4, operator answer 2026-12-13)
+Accepted scope: AttentionRecord gains `page_scoped?: true`, stamped by engine/attention.ts at raise when the raising graph declares that park code page-scoped (question-feature declares awaiting-answer). Every record reader (OS notifier, browser Notification, chime, watchdog re-ring, Slack escalation, inbox and nav count) calls one node-free isPageScoped(record). The surfaces that draw from the run log rather than the record (Runs list status, Build rollup, run page) derive the same fact from the park code plus the graph's declaration through one shared core function, not a per-surface copy. Tests: one per surface, plus one showing a park the graph did not declare still rings. Answers Open Question 1.
+History: none
+
+### R4: where a turn's continuity (levels, recent exchanges, skips) comes from
+Finding: 4, INFORMATIONAL, confidence 8/10, engine/executors/feature-claim.ts:41 (a command built-in receives the run's `log`), core/template.ts:202 (SUFFIX_VERSION 11), reviewer: in-host
+Plan baseline: CP-6 "Each turn's prompt carries, from a versioned suffix derived from this run's own log (like the HOW-36 re-entry handoff)…"; CP-5 adds the answer builder in a new suffix version (D1 Original).
+Runtime evidence: command built-ins get the run log (feature-claim.ts:41 destructures `log`), and feature:scene already runs before every turn and publishes `feature.scene` into the ContextStore, whose values `reconstructRender` re-hashes. A context value is proven the same way a suffix is, without a suffix builder.
+Comparison grid:
+| Choice | Current | A | B |
+|---|---|---|---|
+| R4 continuity source | suffix builder (CP-6) | feature:scene also publishes `copilot.history` (levels per slug, last 8 exchanges, session skips, any-answer flag), folded from the run log by one node-free function the panel also uses | a CP-6 builder in the same new suffix version as the answer builder |
+| D1 answer delivery | approved: answer suffix (Original) | unchanged | unchanged |
+| R1–R3 | approved | unchanged | unchanged |
+Question D5: (below)
+Header: Continuity
+Options:
+A) Publish it as context (recommended)
+feature:scene publishes `copilot.history` next to `feature.scene`; the prompt reads it like any context key; the browser panel folds the same log with the same core function. The new suffix version then holds only the answer builder. Tests: fold unit tests, and a resumed turn reconstructs VERIFIED.
+B) Suffix builder, as designed
+The new suffix version carries both the answer builder and a CP-6 continuity builder derived at render time. Matches the doc; two builders in a version that can never be edited afterwards.
+
+State: approved
+Actual answer: A) Publish it as context (D5, operator answer 2026-12-13)
+Accepted scope: feature:scene publishes `copilot.history` (levels per slug, last 8 exchanges, session skips, any-answer flag) beside `feature.scene`. It is folded from the run log by one node-free core function, which the browser panel also uses. CP-6 is reworded from "versioned suffix" to this. The new suffix version carries only the CP-5 answer builder. feature:scene runs after the reply is logged, so the history already includes the latest answer. Tests: fold unit tests; a resumed turn reconstructs VERIFIED.
+History: none
+
+### Outside voice (Claude subagent, native fallback; Codex CLI not on PATH)
+Verdict: FINDINGS (8). Verified in-host: (1) planRunId carries a revision (core/feature.ts:554) and claimAndLaunchPlan joins an existing id (web/feature.ts:525-528), while runs pin their prompts and graph (CLAUDE.md, engine/graph-pin.ts), so a forever `copilot--<id>` run never picks up prompt or graph changes, and B1c's outputs change would park every co-pilot run `graph-changed`, which rings — CONFIRMED. (2) a park after the finish deletes finishedVisit (engine/replay.ts:270-271) and resume then calls loop(position.node) (engine/run.ts:621-622), re-entering copilot.turn and skipping feature:scene after an ANSWERED park — CONFIRMED. (3) the answer suffix duplicates copilot.history (D5), and rendersReply drops blank replies (engine/replay.ts:96-103), so Skip / Show me render nothing — CONFIRMED. (4) one finished run per question — new alternative, not yet weighed. (5)–(8) reply kind and parts not structured in attention-resolved; button states when no awaiting-answer park stands; mid-turn harness asks not page-scoped; page-scoped declaration not hashed in shapeOf — plausible, pending.
+
+### R5: one co-pilot run per feature, or one short run per question
+Finding: OV-1/OV-4 (with OV-2, OV-3), CRITICAL, confidence 9/10, core/feature.ts:554, web/feature.ts:525-528, engine/replay.ts:270-271, engine/run.ts:621-622, reviewer: outside voice (Claude subagent), verified in-host
+Plan baseline: CP-1 one run per feature for its whole life; D1 (awaitsAnswer + answer suffix), D2 (bare-resume re-park), D3 (copilotRunId, join if exists), D4 (page_scoped record), D5 (copilot.history from the run log).
+Runtime evidence: as verified above. Reopening D1–D4 for a concrete new risk: a forever run is pinned to its first prompt and graph and has no way to start a fresh generation.
+Comparison grid:
+| Choice | Current | A Apply | B Keep | C Investigate | D Defer |
+|---|---|---|---|---|---|
+| Run model | one run per feature (CP-1, D1–D4) | one finished run per question: `copilot--<feature>--t<n>`, feature:scene → copilot.turn → finish; answer + kind are run inputs; claim in the feature log makes a double press safe | unchanged | unchanged until a bounded spike (≤1 day) compares both on pinning, page-scoping and cost | unchanged; this proposal stays open |
+| D1/D2 awaitsAnswer, re-park | approved | dropped (no park between questions) | kept | kept, pending | kept |
+| D3 launch id | approved, no generation | per-question id with a feature-log claim | kept | kept, pending | kept |
+| D4 page_scoped | approved | dropped (a finished run raises nothing) | kept | kept, pending | kept |
+| D5 copilot.history | approved | kept, folded across the feature's earlier co-pilot runs | kept | kept | kept |
+Question D6: (below)
+Header: Run model
+Options:
+A) Apply: one run per question
+Each question is its own short run that finishes. Removes awaitsAnswer, D2's rule, the answer suffix, the page_scoped change and the pinning trap; each new question uses the current prompt. Costs one process spawn per question and many small run dirs (hidden by a graph filter). Smaller engine change.
+B) Keep one run per feature
+Keep D1–D4. Still needs fixes for the outside voice's findings: a generation in the id and a way to start one, a rule to route through feature:scene after an answered park, and a way for blank replies to reach the turn.
+C) Investigate first
+A bounded spike (at most a day) builds both loops on a stub harness and compares them; D1–D4 stay approved but B1b waits.
+D) Defer this proposal
+Leave D1–D4 as approved and this proposal open; the confirmed defects (OV-1–OV-3) still need their own answers before B1b is built.
+
+State: approved
+Actual answer: B) Keep one run per feature (D6, operator answer 2026-12-13)
+Accepted scope: no change to CP-1 or D1–D5. The confirmed defects are handled below: OV-1 as R6 (a question); OV-2 and OV-3 as common work, because each is necessary implementation of an already approved contract (R6a, R6b).
+History: D1 (Original arrangement), D2–D4 approved earlier in this review; reopened for OV-1.
+
+### R6a: after an answered awaiting-answer park, resume routes through feature:scene (common work)
+Necessary implementation of the approved loop (CP-1: feature:scene → copilot.turn) and D5 ("feature:scene runs after the reply is logged"). An operator-answered awaiting-answer park resumes from the finished turn through continueAfterFinish, never loop(copilot.turn) (engine/replay.ts:270-271 and engine/run.ts:621-622 would otherwise skip feature:scene). Tests: the answered park routes to feature:scene, then the turn; D2's bare resume still re-parks. No question needed; it cites D1, D2 and D5.
+
+### R6b: the answer builder renders every reply kind, typed and drawn parts structured (common work)
+Necessary implementation of approved CP-5 and D1 ("the typed part, the drawn-change part and the reply's kind — answer, skip, show me, look again — each marked") and of CP-4's quote rule (typed part only). rendersReply (engine/replay.ts:96-103) drops blank replies, so it gains an awaiting-answer branch that renders kind-only replies (Skip, Show me, look again). The reply carries a structured, additive `answer: {kind, typed, drawn}` on attention-resolved, so the typed part cannot be forged with markers inside prose. CP-4 reads `typed` from that field. Button states when no awaiting-answer park stands follow approved CP-5: disabled with a spinner while a turn runs; while any other park stands, the panel shows that park's parkSummary remedy instead. Tests: Skip with blank text reaches the next turn; a typed marker cannot pose as the drawn part.
+
+### R6: a way to replace a co-pilot run (generation)
+Finding: OV-1, CRITICAL, confidence 9/10, core/feature.ts:554 (planRunId has a revision), web/feature.ts:525-528 (join if exists), engine/graph-pin.ts, reviewer: outside voice, verified in-host
+Plan baseline: D3 copilotRunId(featureId) = copilot--<id>, join if the directory exists.
+Runtime evidence: runs pin prompts and graph; a changed graph parks `graph-changed` (rings, CLI-only remedy); a finished, aborted or broken co-pilot run would hold the id for the feature's life.
+Comparison grid:
+| Choice | Current | A | B |
+|---|---|---|---|
+| R6 replacement | none | id `copilot--<id>--g<n>`; Question my drawing starts generation n+1 when generation n is finished, aborted, parked on graph-changed or engine-error, or pinned to a graph whose hash differs from the current built-in; history (D5) folds across generations | fixed id; operator migrates with `resume --graph current` (CLI) or aborts and loses the run |
+| D1–D5, R6a, R6b | approved | unchanged | unchanged |
+Question D7: (below)
+Header: Generations
+Options:
+A) Add a generation (recommended)
+copilot--<id>--g<n>. A new generation starts automatically when the current one cannot continue or is on an old graph; the history fold reads every generation, so levels and exchanges carry over. Tests: B1c-style graph change starts g2 with history kept; an aborted run starts g2; a double press still makes one.
+B) Fixed id, migrate by hand
+Keep copilot--<id>. A graph change parks every co-pilot run graph-changed, which rings, and you run `resume <run> --graph current` per feature; a broken run cannot be replaced.
+
+State: approved
+Actual answer: A) Add a generation (D7, operator answer 2026-12-13)
+Accepted scope: the id becomes copilot--<id>--g<n>; D3's helper picks the current generation. Question my drawing starts g<n+1> when g<n> is finished, aborted, parked graph-changed or engine-error, or pinned to a graph hash that differs from the current built-in. The history fold (D5) reads every generation. As necessary implementation of the quiet-park contract, an answer (Send, Skip and the rest) sent to a stale-graph generation starts g<n+1> with that answer as its first input, rather than resuming into a ringing graph-changed park. Tests: a graph change starts g2 with history kept; an aborted run starts g2; a double press makes one run; an answer to a stale generation does not ring.
+History: none
+
+### R7: harness questions asked mid-turn by copilot.turn
+Finding: OV-7, INFORMATIONAL, confidence 7/10, CLAUDE.md "A harness question reaches a human" (a mid-turn ask is a `user-question` park with no code, so it rings and lands in Needs you); core/harnesses.ts tool flags (a restriction codex cannot honour parks tools-unsupported), reviewer: outside voice, verified in-host by reading the rules
+Plan baseline: CP-5 page-scopes only the awaiting-answer park; nothing is said about the turn asking mid-turn.
+Comparison grid:
+| Choice | Current | A | B |
+|---|---|---|---|
+| R7 mid-turn asks | unspecified (would ring) | the tutor prompt forbids asking mid-turn (the question IS the output); any mid-turn ask that still arrives on this graph is answered by the executor itself with a refusal telling the turn to put its question in the output (claude: deny + message through core/ask.ts; codex: request_user_input refused), never parked; no node `tools` restriction, since a restriction codex cannot honour parks tools-unsupported | treat any mid-turn ask on this graph as page-scoped too (stamp it like awaiting-answer) |
+Question D8: (below)
+Header: Mid-turn asks
+Options:
+A) Refuse mid-turn asks (recommended)
+The question belongs in the turn's output. The executor answers any mid-turn ask on this graph with a refusal ("put your question in your output"), on claude through core/ask.ts and on codex by refusing request_user_input; it never parks. No node tools restriction (that would park codex tools-unsupported). Tests on both fakes. Keeps one way to ask.
+B) Make them quiet too
+Allow mid-turn asks and page-scope them like awaiting-answer. Two ways for the co-pilot to ask, and a live harness process waits while you answer (the unbounded wait CP-1 was written to avoid).
+
+State: approved
+Actual answer: A) Refuse mid-turn asks (D8, operator answer 2026-12-13)
+Accepted scope: the tutor prompt forbids mid-turn asks. On question-feature, the executor answers any mid-turn ask with a refusal ("put your question in your output") and never parks: on claude through core/ask.ts, on codex by refusing request_user_input. No node tools restriction. Tests on fake-claude and fake-codex.
+History: none
+
+Approval readiness: PASS — R1 (D2), R2 (D3), R3 (D4), R4 (D5), R5 (D6), R6 (D7), R6a/R6b (common work citing D1, D2, D5 and CP-4/CP-5), R7 (D8); structure D1. TODOs: upload cap (A, TODOS.md), page-scoped drift (A, TODOS.md).
+
+### Sections 2–4 (code quality, tests, performance)
+- Code quality: no new findings. Requirements carried into B1b: feature:scene must call B1a's structural-check function (HOW-124, #73), never a copy; the CP-4 outputs check is node-free beside core/acceptance.ts; the new suffix version (12) holds only the answer builder (D5).
+- Tests: see the test plan artifact (~/.gstack/projects/abhaila-howdah/*-main-eng-review-test-plan-*.md). Coverage of the proposed paths: 0/14 today (nothing built); every path has a planned ★★★ test or eval; one [→EVAL] (copilot.turn prompt over the S3 fixtures).
+- Performance: per question, feature:scene reads one gzipped scene (KB), folds the co-pilot runs' logs (O(events), single user) and copies one PNG. No findings; upload size → TODO.
+
+### NOT in scope
+- B1c levels, B2 drawing answers/ghosts/pins, B3 modes: later slices.
+- One run per question: offered (D6), declined.
+- A smaller `answer:await` step: offered (D1), declined.
+
+### What already exists
+- claimAndLaunchPlan / planRunId (web/feature.ts:504, core/feature.ts:554): the launch pattern for D3/D7.
+- launchArgs --id (core/launch-args.ts:30): one argv builder.
+- Approval `awaiting` park (engine/run.ts:833-837): the precedent CP-5 differs from (park after a finished visit), hence R1/R6a.
+- Command built-ins receive the run log (engine/executors/feature-claim.ts:41): basis for D5.
+- B1a structural checks (HOW-124, PR #73).
+
+### Failure modes
+- feature:scene cannot read the scene → executor-threw park, rings, panel shows remedy (CP-5 non-page-scoped).
+- Harness logged out mid-session → harness-unauthenticated park, rings.
+- Outputs check refuses twice → park with reason, rings.
+- Stale graph after a co-pilot change → next press or answer starts g<n+1> (D7), nothing rings.
+- Accidental resume → same question re-parked (D2).
+
+## GSTACK REVIEW REPORT
+
+| Review | Runs | Status | Findings |
+|---|---|---|---|
+| Eng review (plan-eng-review) | 1 | DONE_WITH_CONCERNS | 4 in-host (R1–R4), 8 outside voice (3 confirmed CRITICAL/HIGH, 5 plausible) |
+| Outside voice | 1 | completed (Claude subagent, native fallback; Codex CLI not on PATH) | FINDINGS |
+
+Decisions: D1 Original arrangement · D2 re-park on bare resume · D3 feature launch helper · D4 page_scoped on the record · D5 copilot.history as context · D6 keep one run per feature · D7 generations · D8 refuse mid-turn asks. Common work: R6a route answered parks through feature:scene; R6b structured answer + kind-only rendering.
+Scope Challenge: scope accepted as-is.
+CROSS-MODEL: outside voice confirmed by in-host reading for OV-1..OV-3; OV-4 declined by operator (D6); OV-7 → D8; OV-8 → TODO; OV-5/OV-6 folded into R6b.
+PLAN_REALITY: premise-table unverified=2 (codex read-only sandbox reads the run-dir PNG; tutor prompt parity across harnesses) — verify in B1b's first real turn.
+REALITY: premise-table finding 2 of 14 claims unverified (codex read-only sandbox reads the run-dir PNG; tutor parity across harnesses); 12 verified with receipts in R1-R7 engine/executors/codex.ts:194
+REALITY: already-done pass no awaitsAnswer, awaiting-answer, feature:scene or question-feature on origin/main (git log --grep) engine/run.ts:837
+REALITY: surface-check finding POST /api/runs cannot take a deterministic id (resolved by D3) web/server.ts:915
+REALITY: binding-decisions pass Feature Canvas eng review (D8 feature log owns bindings, D10/D22 one guarded launch path) honoured by D3/D7 web/feature.ts:504
+REALITY: numbers pass file counts estimated (~16 files B1b) [estimated]; scene text 1-3k chars [estimated] docs/designs/feature-copilot.md:205
+REALITY: deferred-asks pass HOW-123 asks (gaps, Socratic questions, drawing on canvas) mapped to B1a done, B1b/B1c/B2 slices; nothing dropped docs/designs/feature-copilot.md:478
+REALITY: pr-count pass one PR per slice; B1b engine change (awaitsAnswer, answer suffix, page_scoped) reviewable first, as Next Steps says docs/designs/feature-copilot.md:483
+VERDICT: READY FOR B1b with the amendments above (CP-1, CP-6 reworded; D1–D8 binding).
+
+NO UNRESOLVED DECISIONS
