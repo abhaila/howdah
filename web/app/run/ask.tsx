@@ -761,7 +761,9 @@ export function NoReplyCard({ runId, ask, detail, refusal, retry, onResolved }: 
         return;
       }
       setState("delivered");
-      toast(`Retrying ${ask.node}@${ask.visit}. The run is resuming.`);
+      // HOW-121: a pending abort is honoured rather than cleared, so the run ends instead
+      const body = (await r.json().catch(() => ({}))) as { aborted?: boolean };
+      toast(body.aborted ? "The run had a pending abort. It is now aborted, not resumed." : `Retrying ${ask.node}@${ask.visit}. The run is resuming.`);
       setTimeout(onResolved, 420); // the collapse plays, then the thread takes over — the motion moment
     } catch {
       setError("the retry did not reach the runner");

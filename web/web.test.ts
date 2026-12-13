@@ -2189,6 +2189,41 @@ describe("abort signals only a PROVEN runner (system-map 1a final review)", () =
   });
 });
 
+describe("abort and a pending abort on resume (HOW-121)", () => {
+  const base = mkdtempSync(join(tmpdir(), "howdah-abort121-"));
+  const runsDir = join(base, "runs");
+  mkdirSync(runsDir, { recursive: true });
+  const resumed: string[] = [];
+  const server = createHowdahServer({ runsDir, attentionDir: join(base, "attention"), port: 0, resumeRun: (id) => void resumed.push(id) });
+  afterAll(() => server.stop(true));
+  const post = (id: string, verb: string) => fetch(`http://localhost:${server.port}/api/runs/${id}/${verb}`, { method: "POST" });
+
+  test("resume of a run with a pending abort seals it aborted and resumes nothing", async () => {
+    const log = new EventLog(join(runsDir, "pending", "run.jsonl"));
+    log.append({ type: "run-started", graph: "write-doc", inputs: {}, pinned_prompts: {} });
+    writeFileSync(join(runsDir, "pending", "control.json"), JSON.stringify({ command: "abort" }));
+    const res = await post("pending", "resume");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, aborted: true });
+    expect(log.read().filter((e) => e.type === "run-finished")).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+    await Bun.sleep(50);
+    expect(resumed).not.toContain("pending");
+  });
+
+  test("abort of an unknown run is a 404 and leaves no directory behind", async () => {
+    expect((await post("ghost", "abort")).status).toBe(404);
+    expect(existsSync(join(runsDir, "ghost"))).toBe(false);
+  });
+
+  test("abort twice lands one run-finished", async () => {
+    const log = new EventLog(join(runsDir, "twice", "run.jsonl"));
+    log.append({ type: "run-started", graph: "write-doc", inputs: {}, pinned_prompts: {} });
+    expect((await post("twice", "abort")).status).toBe(200);
+    expect((await post("twice", "abort")).status).toBe(200);
+    expect(log.read().filter((e) => e.type === "run-finished")).toHaveLength(1);
+  });
+});
+
 describe("POST /api/runs/:id/effects — resolving an ambiguous side effect (HOW-3)", () => {
   const base = mkdtempSync(join(tmpdir(), "howdah-web-effect-"));
   const runsDir = join(base, "runs");

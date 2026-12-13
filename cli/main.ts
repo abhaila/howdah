@@ -49,7 +49,7 @@ import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, work
 import { loadTuning } from "../config/tuning";
 import { normalizeRunName } from "../core/run-name";
 import {
-  readControl, writeControl, clearControl, interruptRunner, markPaused, resolveReply, runnerAlive, supervisorShouldResume, jumpMissingReads, jumpRefusal, forceReleaseRunner,
+  readControl, writeControl, clearControl, interruptRunner, markPaused, abortRun, resolveReply, runnerAlive, supervisorShouldResume, jumpMissingReads, jumpRefusal, forceReleaseRunner,
   runnerHolder, raiseRunnerLock, raiseCorruptLog,
   approve, sendFeedback, pinComment, redesign, afterDecision, clearAsks, type DecisionResult,
   resolveEffect, EFFECT_VERDICTS, type EffectVerdict,
@@ -755,16 +755,24 @@ if (import.meta.main) {
       if (graphFlag !== undefined && graphFlag !== "pinned" && graphFlag !== "current")
         throw new Error(`--graph takes pinned or current, not "${graphFlag}"`);
       const id = restNoGraph.find((a) => a !== "--force" && a !== "--harness" && restNoGraph[restNoGraph.indexOf(a) - 1] !== "--harness") ?? "";
-      const harnessFlag = rest.indexOf("--harness");
-      const harness = harnessFlag >= 0 ? rest[harnessFlag + 1] : undefined;
-      if (harness !== undefined) {
-        if (!isHarness(harness)) throw new Error(`unknown harness "${harness}" — have: ${harnessNames().join(", ")}`);
-        const runDir = join(runsDir, id);
-        if (!existsSync(join(runDir, "run.jsonl"))) throw new Error(`unknown run: ${id}`);
-        new EventLog(join(runDir, "run.jsonl")).append({ type: "harness-pinned", harness, by: "operator" });
+      // HOW-121: a pending abort is honoured, not cleared — the run finishes aborted and nothing
+      // re-runs (this also finishes a run the pre-HOW-121 `abort` left half-aborted)
+      if (readControl(join(runsDir, id)) === "abort") {
+        const r = await abortRun(join(runsDir, id));
+        if (!r.ok) throw new Error(`unknown run: ${id}`);
+        console.log(r.appended ? `run ${id} had a pending abort — aborted, not resumed` : `run ${id} already finished: ${r.outcome}`);
+      } else {
+        const harnessFlag = rest.indexOf("--harness");
+        const harness = harnessFlag >= 0 ? rest[harnessFlag + 1] : undefined;
+        if (harness !== undefined) {
+          if (!isHarness(harness)) throw new Error(`unknown harness "${harness}" — have: ${harnessNames().join(", ")}`);
+          const runDir = join(runsDir, id);
+          if (!existsSync(join(runDir, "run.jsonl"))) throw new Error(`unknown run: ${id}`);
+          new EventLog(join(runDir, "run.jsonl")).append({ type: "harness-pinned", harness, by: "operator" });
+        }
+        clearControl(join(runsDir, id));
+        await resumeCommand(id, { force: rest.includes("--force"), ...(graphFlag ? { graph: graphFlag } : {}) });
       }
-      clearControl(join(runsDir, id));
-      await resumeCommand(id, { force: rest.includes("--force"), ...(graphFlag ? { graph: graphFlag } : {}) });
     }
     else if (verb === "pause") {
       const runDir = join(runsDir, rest[0] ?? "");
@@ -775,7 +783,13 @@ if (import.meta.main) {
       const interrupted = await interruptRunner(runDir);
       console.log(interrupted ? "pause requested — interrupted live runner" : "pause requested");
     }
-    else if (verb === "abort") { writeControl(join(runsDir, rest[0] ?? ""), "abort"); console.log("abort requested — lands at the next node boundary"); }
+    else if (verb === "abort") {
+      // HOW-121: the same abortRun the viewer's abort calls
+      const r = await abortRun(join(runsDir, rest[0] ?? ""));
+      if (!r.ok) throw new Error(`unknown run: ${rest[0] ?? ""} (checked ${runsDir}; set HOWDAH_HOME to the home used by the web server)`);
+      if (!r.appended) console.log(`run ${rest[0]} already finished: ${r.outcome}`);
+      else console.log(r.interrupted ? "aborted — interrupted live runner" : "aborted");
+    }
     else if (verb === "jump") await jumpCommand(rest[0] ?? "", rest[1] ?? "", rest.slice(2).join(" ") || undefined);
     // HOW-73: `--node <step>` names the branch when several steps are running at once
     else if (verb === "steer") { const { node, args } = takeNodeFlag(rest); steerCommand(args[0] ?? "", args.slice(1).join(" "), node); }
