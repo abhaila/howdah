@@ -67,6 +67,12 @@ const GHOST_SM = buttonVariants({ variant: "ghost", size: "sm" });
 const GHOST_ICON = buttonVariants({ variant: "ghost", size: "icon" });
 /** HOW-122: Start a run is primary on Build and outline beside Approve on Plan */
 const START_PRIMARY = buttonVariants({ size: "sm" });
+/**
+ * HOW-122: with Start a run beside Approve, the header no longer fits a 1024px window (the pane is
+ * ~975px), so under 1100px of pane Start a run and Focus keep their glyph, name and tooltip but drop
+ * the visible word. `run-wide` waits until 860px, which is too late for this header.
+ */
+const START_LABEL = "@max-[1100px]:hidden";
 
 export type FeatureTab = "plan" | "build";
 const TABS: Array<{ value: FeatureTab; label: string; hint: string }> = [
@@ -384,11 +390,11 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   // HOW-122: Approve keeps the one primary on Plan, so Start a run is outline there and primary on Build
   const startRun = closed ? null : canStart ? (
     <Tooltip content="Start one run for this feature">
-      <a className={primary ? OUTLINE_SM : START_PRIMARY} href={startHref} data-slot="start-run"><Play aria-hidden />Start a run</a>
+      <a className={primary ? OUTLINE_SM : START_PRIMARY} href={startHref} data-slot="start-run" aria-label="Start a run"><Play aria-hidden /><span className={START_LABEL}>Start a run</span></a>
     </Tooltip>
   ) : (
     <Tooltip content="Approve the drawing first">
-      <Button data-slot="start-run" variant={primary ? "outline" : undefined} size="sm" disabled><Play aria-hidden />Start a run</Button>
+      <Button data-slot="start-run" variant={primary ? "outline" : undefined} size="sm" disabled aria-label="Start a run"><Play aria-hidden /><span className={START_LABEL}>Start a run</span></Button>
     </Tooltip>
   );
   const more = (
@@ -465,7 +471,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
               {primary}
               {panelToggle}
               <Tooltip content={<span className="inline-flex items-center gap-2">Focus the pane <Kbd keys="f" /></span>} side="bottom" align="end">
-                <Button variant="ghost" size="sm" aria-pressed={false} aria-label="Focus the pane" onClick={() => setFocus(true)}><Maximize2 /><span className="run-wide">Focus</span></Button>
+                <Button variant="ghost" size="sm" aria-pressed={false} aria-label="Focus the pane" onClick={() => setFocus(true)}><Maximize2 /><span className={START_LABEL}>Focus</span></Button>
               </Tooltip>
               {more}
             </Toolbar>

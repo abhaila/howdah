@@ -426,7 +426,8 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
   // "Part of <feature>" chip, and New run with a feature attached (chip + box checklist) or picked
   await step("feature-start-run-disabled", async () => {
     await openFeature(page, go, FEAT.bound, "plan");
-    await page.locator("[data-slot=start-run]").hover();
+    // the disabled button takes no pointer events (as Approve's); its Tooltip trigger is the span around it
+    await page.locator("[data-slot=tooltip-trigger]:has([data-slot=start-run])").hover();
     await snap("feature-start-run-disabled-tooltip", { wait: 600 });
   });
   await step("run-feature-chip", async () => {
