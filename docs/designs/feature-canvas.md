@@ -184,6 +184,25 @@ the premises and the repo cold.
   naming each problem, while any bound box is not in the drawing or any bound arrow is not
   attached to two bound boxes. A flow is an ordered list of bound links plus plain-English steps (FC-8).
 
+#### Boxes are drawn at the operator's level (2026-12-13)
+The first real drawings changed an assumption. The operator draws what they see and use, such as
+"To-do List", "Runs", "Review work", "Notification" or "Settings", not code parts like "a queue, a
+worker". They could not draw a ticket in architecture terms at all. That is the point of the
+feature, not a gap in the operator: the Where lens exists so they can see where work sits without
+reading the code. So:
+- A box names a part of the product as the operator experiences it. Nothing in FC-3 changes: the
+  binding, the slug and the refusals are the same.
+- Much of any change has no user-level home: wiring, tests, internals. `implementation.report`
+  must be able to tag a component with no box. It must never force a component into the nearest
+  box, because a forced guess turns the Where lens into noise.
+- The Where lens (PR 2) has to show that untagged share honestly, for example "30% of this
+  change has no box". It must not hide it.
+- S3 (HOW-112) measures tagging against user-level boxes. The three tickets each carry an "In
+  plain words" paragraph, and the operator draws from that paragraph alone. Its findings decide
+  how PR 1b's planner and PR 2's lens treat untagged work.
+- Linear tickets that feed a Feature lead with an "In plain words" paragraph that says what the
+  operator would notice.
+
 ### FC-4 Approval freezes a revision and launches the plan exactly once
 
 - **Approve** first saves the scene (R5), then appends `feature-approved` with an incrementing `revision` and a snapshot of the
