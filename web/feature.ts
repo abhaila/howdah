@@ -503,6 +503,31 @@ export function runTag(runsDir: string, runId: string): FeatureRunTag | null {
   return tag;
 }
 
+/** feature id → its name; a feature is never renamed (log/feature-events.ts), so a hit is final */
+const nameCache = new Map<string, string>();
+
+/**
+ * HOW-122: a feature's name, from its log's first line (`feature-created`), for the run side's
+ * "Part of <name>" chip and the Runs row. Null for a feature that does not exist (yet) — not
+ * cached, so one created later resolves — and the viewer falls back to the id.
+ */
+export function featureName(featuresDir: string, id: string): string | null {
+  const key = `${featuresDir}\0${id}`;
+  const hit = nameCache.get(key);
+  if (hit !== undefined) return hit;
+  if (!FEATURE_ID.test(id)) return null;
+  const line = firstLine(featurePaths(featuresDir, id).log);
+  if (line === null) return null;
+  try {
+    const e = JSON.parse(line) as { type?: string; name?: unknown };
+    if (e.type === "feature-created" && typeof e.name === "string" && e.name) {
+      nameCache.set(key, e.name);
+      return e.name;
+    }
+  } catch { /* a torn first line: ask again next time */ }
+  return null;
+}
+
 /** every run that carries this feature's tag, with its status */
 export function featureRuns(ctx: FeatureCtx, id: string): FeatureRunView[] {
   if (!existsSync(ctx.runsDir)) return [];

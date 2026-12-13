@@ -28,7 +28,7 @@ const iso = (agoMs: number) => new Date(NOW - agoMs).toISOString();
 
 function row(over: Partial<RunBoardRow> & Pick<RunBoardRow, "id" | "status">): RunBoardRow {
   return {
-    graph: "implement-ticket", name: null, parent: null, goal: over.id, started_at: iso(3_600_000), last_event_at: iso(1000),
+    graph: "implement-ticket", name: null, parent: null, feature: null, goal: over.id, started_at: iso(3_600_000), last_event_at: iso(1000),
     waiting_since: null, needs_input_reason: null, failure: null, paused: false, outcome: null,
     current: null, last_activity_at: null, cost_usd: 0, cost_partial: false, commits: null, pr: null, park: null,
     ...over,
@@ -99,6 +99,23 @@ const text = (rowEl: Element, name: string) => {
   if (name === "line") cell.querySelector('[data-col="pr"]')?.remove();
   return cell.textContent!.replace(/\s+/g, " ").trim();
 };
+
+describe("a run that is part of a feature (HOW-122)", () => {
+  test("its row names the feature as secondary text under its own name; others have none", async () => {
+    serve([
+      row({ id: "for-feature", status: "running", name: "Fix the totals", feature: { id: "checkout-abc123", boxes: ["api"], name: "Checkout redesign" } }),
+      row({ id: "nameless", status: "running", feature: { id: "gone-feature-1", boxes: [], name: null } }),
+      row({ id: "plain", status: "running" }),
+    ]);
+    const el = await mount();
+    const rowOf = (id: string) => el.querySelector(`a[data-nav-row="${id}"]`)!;
+    const feature = rowOf("for-feature").querySelector('[data-col="feature"]')!;
+    expect(feature.textContent).toBe("Checkout redesign");
+    expect(feature.closest('[data-col="name"]')!.textContent).toContain("Fix the totals");
+    expect(rowOf("nameless").querySelector('[data-col="feature"]')!.textContent).toBe("gone-feature-1");
+    expect(rowOf("plain").querySelector('[data-col="feature"]')).toBeNull();
+  });
+});
 
 describe("the board", () => {
   test("needs-you is drawn above running, each row with ONE status glyph", async () => {
@@ -224,6 +241,8 @@ describe("the row's words (lib/board.ts)", () => {
     const r = row({ id: "implement-ticket-abc", status: "needs-input", name: "Rate-limit headers", current: { node: "delivery.publish", visit: 1, since: iso(0) } });
     for (const q of ["", "rate", "RATE headers", "implement-ticket", "needs input", "needs-input", "publish", "abc rate"]) expect(matchesFilter(r, q), q).toBe(true);
     for (const q of ["webhook", "rate webhook", "done"]) expect(matchesFilter(r, q), q).toBe(false);
+    // HOW-122: a feature run is found by its feature's name
+    expect(matchesFilter({ ...r, feature: { id: "checkout-abc123", boxes: [], name: "Checkout redesign" } }, "checkout")).toBe(true);
   });
 
   test("a notification's words: the run's name and the question, for waiting runs only", () => {

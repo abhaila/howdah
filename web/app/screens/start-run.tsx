@@ -31,9 +31,19 @@
  *   Run overrides behind an "Advanced options" disclosure — six fields most runs never touch.
  *   ⌘↵ / Ctrl ↵ launches from anywhere on the form, text fields included. The launch bar is the
  *   frame's foot, so it is on screen at 1024×640 however long the graph's inputs are.
+ *
+ * HOW-122: a run can be FOR A FEATURE. The Feature page's Start a run lands here as
+ * `?feature=<id>`, or the operator picks one from the Feature list (only open features with an
+ * approved revision). The attached feature is a removable chip ("For feature: <name>") over a
+ * checklist of its approved boxes, all ticked, and the feature's goal prefills an empty `goal`
+ * input (still editable). On launch the feature rides the request as one more input —
+ * `inputs.feature = featureInput(id, boxes)`, the shape core/feature.ts `featureRunTag` reads
+ * and HOW-115's runs:launch writes — through the same POST /api/runs → core/launch-args.ts
+ * path, for any graph. No second launch path, and nothing stored beyond run-started. A
+ * `?feature=` that cannot be attached says why and is never sent.
  */
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Copy, Play } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Play, X } from "lucide-react";
 import type { GraphCatalog, GraphInfo, Workspaces } from "@/lib/types";
 import { getJSON } from "@/lib/net";
 import { graphDescription } from "@/lib/format";
@@ -41,6 +51,9 @@ import { useShortcuts } from "@/lib/shortcuts";
 import { DRAFT_GRAPH } from "../../../core/catalog";
 import { draftLaunchRequest } from "../../../core/draft-launch";
 import { launchArgs, type LaunchRequest } from "../../../core/launch-args";
+import { featureInput, latestRevision, type BoxRef } from "../../../core/feature";
+import type { FeatureSummary, FeatureView } from "../../feature";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { AgentConfigDto } from "../graph-dag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +83,36 @@ export function launchCommand(request: LaunchRequest): string {
   return ["bun", "cli/main.ts", ...args].map(shellWord).join(" ");
 }
 
+/** HOW-122: the graph input the feature rides on — `featureRunTag` reads exactly this name */
+export const FEATURE_INPUT = "feature";
+
+/** a feature the form can attach: open, with an approved revision for the run to cover */
+export const attachable = (f: Pick<FeatureSummary, "closed" | "phase">): boolean => !f.closed && f.phase.kind !== "drawing";
+
+type Attached =
+  | { kind: "none" }
+  | { kind: "loading"; id: string }
+  | { kind: "ready"; id: string; name: string; goal: string; boxes: BoxRef[] }
+  | { kind: "error"; id: string; message: string };
+
+async function loadFeature(id: string): Promise<Attached> {
+  const res = await fetch(`/api/features/${encodeURIComponent(id)}`).catch(() => null);
+  if (!res) return { kind: "error", id, message: "The viewer's server did not answer, so the feature could not be attached." };
+  const body = (await res.json().catch(() => null)) as (FeatureView & { error?: string }) | null;
+  if (!res.ok || !body?.state) return { kind: "error", id, message: `No feature "${id}" could be found${body?.error ? `: ${body.error}` : "."}` };
+  if (body.state.closed) return { kind: "error", id, message: `"${body.state.name}" is closed. Reopen it before starting a run for it.` };
+  const rev = latestRevision(body.state);
+  if (!rev) return { kind: "error", id, message: `"${body.state.name}" has no approved drawing yet. Approve it on its Plan tab first.` };
+  return { kind: "ready", id, name: body.state.name, goal: body.state.goal, boxes: rev.boxes };
+}
+
+/** HOW-122: the request with the feature added as its `feature` input, ticked boxes in revision order */
+export function withFeature(request: LaunchRequest, attached: Attached, ticked: ReadonlySet<string>): LaunchRequest {
+  if (attached.kind !== "ready") return request;
+  const boxes = attached.boxes.map((b) => b.slug).filter((slug) => ticked.has(slug));
+  return { ...request, inputs: { ...(request.inputs ?? {}), [FEATURE_INPUT]: featureInput(attached.id, boxes) } };
+}
+
 export function StartRun() {
   const [catalog, setCatalog] = useState<GraphInfo[]>([]);
   // HOW-68: a catalog that could not be read is said. The form used to open with an empty graph
@@ -90,6 +133,29 @@ export function StartRun() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
+  // HOW-122: the feature this run is for, its ticked boxes, and the features the picker offers
+  const [attached, setAttached] = useState<Attached>(() => {
+    const id = new URLSearchParams(location.search).get("feature");
+    return id ? { kind: "loading", id } : { kind: "none" };
+  });
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [features, setFeatures] = useState<FeatureSummary[] | null>(null);
+  const [prefilled, setPrefilled] = useState<string>("");
+  const attach = (id: string) => {
+    if (!id) { setAttached({ kind: "none" }); return; }
+    setAttached({ kind: "loading", id });
+  };
+  const attachingId = attached.kind === "loading" ? attached.id : null;
+  useEffect(() => {
+    if (attachingId === null) return;
+    let live = true;
+    void loadFeature(attachingId).then((a) => {
+      if (!live) return;
+      setAttached(a);
+      if (a.kind === "ready") setTicked(new Set(a.boxes.map((b) => b.slug)));
+    });
+    return () => { live = false; };
+  }, [attachingId]);
 
   const loadWorkspaces = () => getJSON<Workspaces>("/api/workspaces").then(setWorkspaces).catch(() => {});
   // a graph another graph starts takes inputs only its parent can fill (implement-stacked's
@@ -98,6 +164,7 @@ export function StartRun() {
   useEffect(() => {
     void loadCatalog();
     loadWorkspaces();
+    getJSON<FeatureSummary[]>("/api/features").then(setFeatures).catch(() => setFeatures([]));
   }, []);
   const graphs = catalog.filter((g) => !g.launched_by);
   // a base is anything the drafter's catalog offers: every graph the builder can open
@@ -106,15 +173,27 @@ export function StartRun() {
   const selected = graphs.find((g) => g.name === graph);
   const drafting = graph === DRAFT_GRAPH;
   const options = selected?.kind === "repo" ? workspaces.repos : [...workspaces.repos, ...workspaces.folders];
+  // the chip carries the graph's own `feature` input, if it declares one
+  const formInputs = selected?.inputs.filter((k) => !(k === FEATURE_INPUT && attached.kind === "ready")) ?? [];
+
+  // HOW-122: the feature's goal fills an EMPTY goal once per (feature, graph); after that it is the operator's
+  const prefillKey = attached.kind === "ready" && selected?.inputs.includes("goal") ? `${attached.id}\0${graph}` : "";
+  useEffect(() => {
+    if (!prefillKey || prefillKey === prefilled || attached.kind !== "ready") return;
+    setPrefilled(prefillKey);
+    if (!(inputs.goal ?? "").trim()) setInputs((cur) => ({ ...cur, goal: attached.goal }));
+  }, [prefillKey, prefilled, attached, inputs.goal]);
 
   // what is still missing, in the form's own words — the reason the button is not ready
   const missing: string[] = !selected ? ["a graph"] : [
-    ...(drafting ? (intent.trim() ? [] : ["what the graph should do"]) : selected.inputs.filter((k) => !(inputs[k] ?? "").trim())),
+    ...(drafting ? (intent.trim() ? [] : ["what the graph should do"]) : formInputs.filter((k) => !(inputs[k] ?? "").trim())),
     ...(selected.kind === "repo" && !workspace ? ["a repo workspace"] : []),
+    ...(attached.kind === "loading" ? ["the feature to finish loading"] : attached.kind === "error" ? ["a feature that can be attached, or remove it"] : []),
   ];
-  const request: LaunchRequest | null = !selected ? null : drafting
+  const plain: LaunchRequest | null = !selected ? null : drafting
     ? draftLaunchRequest({ intent, base: chosenBase || undefined, workspace: workspace || undefined, name: name.trim() || undefined, overrides })
     : { graph, name: name.trim() || undefined, inputs, workspace: workspace || undefined, overrides };
+  const request = plain && withFeature(plain, attached, ticked);
   const command = request ? launchCommand(request) : "";
 
   const launch = async () => {
@@ -182,6 +261,15 @@ export function StartRun() {
         )}
       </Section>
 
+      {/* HOW-122: after the graph, before the inputs it may prefill */}
+      <FeatureSection
+        attached={attached}
+        features={features}
+        ticked={ticked}
+        onAttach={attach}
+        onTick={(slug, on) => setTicked((cur) => { const next = new Set(cur); if (on) next.add(slug); else next.delete(slug); return next; })}
+      />
+
       {selected && (
         <Section title={drafting ? "The graph to draft" : "Inputs"}>
           {drafting && (
@@ -199,8 +287,8 @@ export function StartRun() {
               </Label>
             </>
           )}
-          {!drafting && selected.inputs.length === 0 && <Hint>This graph takes no inputs.</Hint>}
-          {!drafting && selected.inputs.map((k) => (
+          {!drafting && formInputs.length === 0 && <Hint>This graph takes no inputs.</Hint>}
+          {!drafting && formInputs.map((k) => (
             <Label key={k}>
               {k}
               <Input value={inputs[k] ?? ""} onChange={(e) => setInputs({ ...inputs, [k]: e.target.value })} />
@@ -248,5 +336,64 @@ export function StartRun() {
 
       {error && <FieldError pre>{error}</FieldError>}
     </Screen>
+  );
+}
+
+/**
+ * HOW-122: the feature a run is for. Attached, it is a removable chip over the approved boxes'
+ * checklist; otherwise a picker of the features a run can be for. Existing primitives only, no
+ * amber: being for a feature is lineage, not news.
+ */
+function FeatureSection({ attached, features, ticked, onAttach, onTick }: {
+  attached: Attached;
+  features: FeatureSummary[] | null;
+  ticked: ReadonlySet<string>;
+  onAttach: (id: string) => void;
+  onTick: (slug: string, on: boolean) => void;
+}) {
+  const offered = (features ?? []).filter(attachable);
+  return (
+    <Section title="Feature (optional)">
+      {attached.kind === "ready" ? (
+        <>
+          <span data-slot="launch-feature" className="inline-flex min-h-7 max-w-full items-center gap-1 self-start rounded-[var(--radius-sm)] border border-border py-0.5 pl-2.5 pr-0.5 text-sm text-foreground">
+            <span className="min-w-0 [overflow-wrap:anywhere]">For feature: {attached.name}</span>
+            <Tooltip content="Remove the feature" side="top" align="center">
+              <Button variant="ghost" size="icon-sm" aria-label="Remove the feature" onClick={() => onAttach("")}><X /></Button>
+            </Tooltip>
+          </span>
+          {attached.boxes.length === 0 ? <Hint>Its approved drawing has no boxes, so the run is for the feature as a whole.</Hint> : (
+            <fieldset data-slot="launch-feature-boxes" className="m-0 flex flex-col gap-2 border-0 p-0">
+              <legend className="mb-1 p-0 text-sm font-medium text-foreground">Boxes this run covers</legend>
+              {attached.boxes.map((b) => (
+                <Checkbox key={b.slug} label={b.name} checked={ticked.has(b.slug)} onChange={(e) => onTick(b.slug, e.target.checked)} />
+              ))}
+              <Hint>Untick any box this run does not touch. The feature's Build tab shows the run on each ticked box.</Hint>
+            </fieldset>
+          )}
+        </>
+      ) : (
+        <>
+          <Label>
+            Feature
+            <Select data-slot="launch-feature-picker" value={attached.kind === "none" ? "" : attached.id} onChange={(e) => onAttach(e.target.value)} disabled={attached.kind === "loading"}>
+              <option value="">No feature</option>
+              {attached.kind !== "none" && !offered.some((f) => f.id === attached.id) && <option value={attached.id}>{attached.id}</option>}
+              {offered.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </Select>
+          </Label>
+          {attached.kind === "error" ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <FieldError>{attached.message}</FieldError>
+              <Button variant="outline" size="sm" onClick={() => onAttach("")}>Remove the feature</Button>
+            </span>
+          ) : features !== null && offered.length === 0 ? (
+            <Hint>No feature is ready for a run. A feature can have runs once its drawing is approved. <a className={LINK} href="/features">See Features</a>.</Hint>
+          ) : (
+            <Hint>Start this run as part of a feature, and it shows on that feature's Build tab.</Hint>
+          )}
+        </>
+      )}
+    </Section>
   );
 }

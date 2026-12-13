@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FeatureEvent } from "../log/feature-events";
 import {
-  approvalProblems, boxSlugFor, canonicalScene, featureRunTag, FEATURE_ID, foldFeature, newFeatureId, phaseOf,
+  approvalProblems, boxSlugFor, canonicalScene, featureInput, featureRunTag, FEATURE_ID, foldFeature, newFeatureId, phaseOf,
   resolvePicture, rollupStatus, sceneHash, snapshotOf, unapprovedChanges, whereFold,
   type FeatureRun, type Revision, type SceneElement, type WhereChild,
 } from "./feature";
@@ -179,6 +179,13 @@ describe("featureRunTag: which runs belong to a feature", () => {
       expect(featureRunTag(bad as never)).toBeNull();
     }
     expect(featureRunTag({ feature: { id: "ok-1", boxes: [null, 3, { slug: 4 }, "q"] } })).toEqual({ feature: "ok-1", boxes: ["q"] });
+  });
+
+  test("HOW-122: featureInput writes exactly what featureRunTag reads, as a CLI-safe string", () => {
+    const v = featureInput("billing-abc123", ["api", "queue"]);
+    expect(typeof v).toBe("string");
+    expect(featureRunTag({ inputs: { feature: v } })).toEqual({ feature: "billing-abc123", boxes: ["api", "queue"] });
+    expect(featureRunTag({ inputs: { feature: featureInput("billing-abc123", []) } })).toEqual({ feature: "billing-abc123", boxes: [] });
   });
 });
 
