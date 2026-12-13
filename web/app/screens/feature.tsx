@@ -1,11 +1,11 @@
 /**
- * The Feature page: Plan and Build (HOW-114, T7, DT2, DT3, DT5, DT7; docs/designs/
- * feature-canvas.md FC-2, FC-3, FC-4, FCD-1, FCD-3, FCD-6–FCD-8, FCD-10–FCD-12, R5, R9).
+ * The Feature page: Plan, Build and Review (HOW-114, T7, DT2, DT3, DT5, DT7; HOW-116, T13, DT8;
+ * docs/designs/feature-canvas.md FC-2, FC-3, FC-4, FC-6, FC-7, FCD-1, FCD-3, FCD-5–FCD-12, R5, R9).
  *
  * FCD-1's frame, built from the run view's own parts so it reads as the same app:
  *
  *   header  ‹ Features · name · phase glyph + word · save status · [one primary action] · More
- *   tabs    1 Plan · 2 Build                       (Tabs "Feature"; the pane is its tabpanel)
+ *   tabs    1 Plan · 2 Build · 3 Review            (Tabs "Feature"; the pane is its tabpanel)
  *   body    canvas (all remaining room)  |  side panel 320px (its own ScrollPane)
  *
  * Under 1100px of PANE the side panel becomes the existing Drawer (⌘I, remembered, resizable)
@@ -13,7 +13,8 @@
  * drawer never hides an ask (FCD-11). Focus (F) gives the pane the window, as on a run.
  *
  * The opening tab follows the phase — Drawing or Approved opens Plan, anything later opens
- * Build — and within a session the last tab visited wins (sessionStorage). A `?tab=plan|build`
+ * Build, every child terminal opens Review — and within a session the last tab visited wins
+ * (sessionStorage). A `?tab=plan|build|review`
  * in the URL beats both: a run's "Part of <feature>" chip opens Build that way (HOW-122).
  *
  * START A RUN (HOW-122) is the single-run path: a link to New run with the feature attached
@@ -46,6 +47,12 @@
  * BUILD shows the latest APPROVED scene read-only with one status glyph per box that has runs
  * (feature/overlay.tsx, an HTML overlay that never touches the scene — FCD-7, FCD-10).
  *
+ * REVIEW (HOW-116) shows the same approved scene with the Where lens (feature/where.tsx: FC-6's
+ * markers in FCD-9's vocabulary, all overlay), the untagged figure and the two lanes in a band
+ * under the picture that is never behind a toggle (feature/untagged-band.tsx, S3), and the panel
+ * (feature/review-panel.tsx) that says every marker again in words, with the map proof (2c).
+ * Export ADR (FC-7) and Present (FCD-5, `P`) are under More. A ready feature opens on Review.
+ *
  * No amber anywhere except a run that is waiting on you; red only for a run that failed.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -66,10 +73,13 @@ import { Toolbar } from "@/components/ui/toolbar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
-import { approvalProblems, gapCounts, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
+import { approvalProblems, gapCounts, isTerminal, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
+import { adrFiles, featureAdr } from "../../../core/feature-adr";
 import type { FeatureView } from "../../feature";
 
 const NO_OUTLINES: readonly OutlineItem[] = [];
+const NO_ITEMS: readonly OverlayItem[] = [];
+const NO_MARKS: readonly Mark[] = [];
 
 /**
  * HOW-115 (FCD-4): one ring per box any open-proposal slice names, solid for the selected
@@ -109,11 +119,16 @@ import { STATUS_LABEL, StatusGlyph } from "../status";
 import { createAutosave, excalidrawFile, forgetKeptCopy, keptCopyToOffer, type Autosave, type Drawing, type KeptCopy, type SaveState } from "../feature/autosave";
 import { BuildPanel } from "../feature/build-panel";
 import { CanvasLoader, CanvasSkeleton } from "../feature/canvas-loader";
-import type { CanvasApi, CanvasScene, FeatureCanvasProps, OutlineItem } from "../feature/excalidraw-host";
+import type { CanvasApi, CanvasScene, FeatureCanvasProps, Mark, OutlineItem, OverlayItem } from "../feature/excalidraw-host";
 import { COPILOT_LIST, CopilotPanel } from "../feature/copilot-panel";
+import { Hint } from "./frame";
 import { buildOverlay, runHref } from "../feature/overlay";
 import { PlanPanel } from "../feature/plan-panel";
 import { PlanStatus, planRunOf } from "../feature/plan-status";
+import { PresentLine, presentSteps, stepMarks } from "../feature/present";
+import { ReviewPanel, useProof } from "../feature/review-panel";
+import { UntaggedBand } from "../feature/untagged-band";
+import { whereOverlay } from "../feature/where";
 import { postFeature, useFeature } from "../feature/use-feature";
 
 /** links that wear Button's appearance: an `<a>` because each goes somewhere */
@@ -130,11 +145,13 @@ const START_PRIMARY = buttonVariants({ size: "sm" });
  */
 const START_LABEL = "@max-[1100px]:hidden";
 
-export type FeatureTab = "plan" | "build";
+export type FeatureTab = "plan" | "build" | "review";
 const TABS: Array<{ value: FeatureTab; label: string; hint: string }> = [
   { value: "plan", label: "Plan", hint: "1" },
   { value: "build", label: "Build", hint: "2" },
+  { value: "review", label: "Review", hint: "3" },
 ];
+const isTab = (t: string | null): t is FeatureTab => t === "plan" || t === "build" || t === "review";
 
 /** FCD-11: the side panel stands beside the canvas from this much PANE, and is a drawer below it */
 export const PANEL_SIDE_FROM = 1100;
@@ -152,11 +169,25 @@ export const tabKey = (id: string) => `howdah.feature.${id}.tab`;
  * tab the URL asks for (`?tab=`, HOW-122's run chip) beats both
  */
 export function openingTab(id: string, phase: PhaseKind, store: Pick<Storage, "getItem"> | null = typeof sessionStorage === "undefined" ? null : sessionStorage, asked: string | null = null): FeatureTab {
-  if (asked === "plan" || asked === "build") return asked;
+  if (isTab(asked)) return asked;
   let kept: string | null = null;
   try { kept = store?.getItem(tabKey(id)) ?? null; } catch { kept = null; }
-  if (kept === "plan" || kept === "build") return kept;
-  return phase === "drawing" || phase === "approved" ? "plan" : "build";
+  if (isTab(kept)) return kept;
+  // HOW-116 (FCD-1): every child terminal → Review
+  return phase === "drawing" || phase === "approved" ? "plan" : phase === "ready" ? "review" : "build";
+}
+
+/** HOW-116 (FC-7): hand the browser a file to save */
+function download(blob: Blob, name: string): void {
+  if (typeof URL.createObjectURL !== "function") return;
+  const href = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 0);
 }
 
 /**
@@ -254,7 +285,7 @@ const throttle = 250;
 
 export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?: React.ComponentType<Omit<FeatureCanvasProps, "host">> }) {
   const [tab, setTabState] = useState<FeatureTab | null>(null);
-  const { view, error, reload } = useFeature(id, { poll: tab === "build" });
+  const { view, error, reload } = useFeature(id, { poll: tab === "build" || tab === "review" });
   const { toast } = useToast();
   useDocumentTitle(view?.state.name ? `${view.state.name} · Feature` : "Feature");
 
@@ -276,6 +307,12 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     return () => { delete document.documentElement.dataset.runFocus; };
   }, [focus]);
   useEscapeLayer(() => setFocus(false), { active: focus, kind: "drawer" });
+  // HOW-116 (FCD-5): Present is Focus plus the trimmed lens; Esc leaves both at once
+  const [present, setPresent] = useState(false);
+  const [presentAt, setPresentAt] = useState(0);
+  const enterPresent = useCallback(() => { setPresentAt(0); setPresent(true); setFocus(true); }, [setFocus]);
+  const leavePresent = useCallback(() => { setPresent(false); setFocus(false); }, [setFocus]);
+  useEscapeLayer(leavePresent, { active: present, kind: "drawer" });
 
   // ---- the drawing on Plan
   const closed = view?.state.closed ?? false;
@@ -319,6 +356,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const flush = useCallback(async () => (autosave.current ? autosave.current.flush() : planLoad.kind === "ready" ? planLoad.hash : null), [planLoad]);
 
   const setTab = useCallback((t: FeatureTab) => {
+    if (t !== "review") setPresent(false);
     if (tab === "plan" && t !== "plan" && planLoad.kind === "ready") {
       const d = autosave.current?.latest();
       if (d) setPlanReturn({ load: planLoad, scene: d as unknown as CanvasScene });
@@ -356,7 +394,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const approved = view?.approvedScene ?? null;
   const [buildLoad, setBuildLoad] = useState<SceneLoad>({ kind: "loading" });
   useEffect(() => {
-    if (tab !== "build" || approved === null) return;
+    if ((tab !== "build" && tab !== "review") || approved === null) return;
     let live = true;
     void fetchScene(id, approved).then((l) => { if (live) setBuildLoad(l); });
     return () => { live = false; };
@@ -376,6 +414,39 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   useEffect(() => { if (selectedSlice && !proposal?.slices.some((s) => s.id === selectedSlice)) setSelectedSlice(null); }, [proposal, selectedSlice]);
   const buildOutlines = useMemo(() => (view && rev ? proposalOutlines(proposal, rev.boxes, selectedSlice) : NO_OUTLINES), [view, rev, proposal, selectedSlice]);
   const planOutlines = useMemo(() => (view ? proposalOutlines(proposal, view.state.boxes, selectedSlice) : NO_OUTLINES), [view, proposal, selectedSlice]);
+
+  // ---- Review (HOW-116): the Where lens over the approved picture, and Present
+  const where = view?.where ?? null;
+  const [reviewApi, setReviewApi] = useState<CanvasApi | null>(null);
+  const steps = useMemo(() => (view && rev ? presentSteps(view.state, rev) : []), [view, rev]);
+  // the same "finished" the panel counts: until one run has, there is nothing to compare, and
+  // the canvas says so rather than marking every box "not touched" (FCD-3)
+  const finishedCount = where ? Object.values(where.runs).filter((r) => isTerminal(r.status)).length : 0;
+  const lens = useMemo(() => {
+    if (!view || !rev || !where || finishedCount === 0) return null;
+    const base = whereOverlay(where, rev, present ? "present" : "review", (slug) => {
+      const b = rev.boxes.find((x) => x.slug === slug);
+      if (b) reviewApi?.scrollTo(b.element_id);
+    });
+    return present ? { overlay: base.overlay, marks: [...base.marks, ...stepMarks(steps[presentAt], rev, view.state.decisions)] } : base;
+  }, [view, rev, where, finishedCount, present, presentAt, steps, reviewApi]);
+  const proof = useProof(id, tab === "review" && !!where, finishedCount);
+  const [exporting, setExporting] = useState(false);
+  const exportAdr = useCallback(async () => {
+    if (!view || !rev) return;
+    setExporting(true);
+    try {
+      const files = adrFiles(id, rev.revision);
+      download(new Blob([featureAdr({ state: view.state, revision: rev, pictureFile: files.picture })], { type: "text/markdown" }), files.markdown);
+      if (reviewApi) download(await reviewApi.exportPng(), files.picture);
+      else toast("The drawing has not loaded, so only the markdown was saved.", "error");
+      toast(`Saved ${files.markdown}${reviewApi ? ` and ${files.picture}` : ""}.`);
+    } catch (err) {
+      toast(`The picture could not be exported: ${(err as Error).message}`, "error");
+    } finally {
+      setExporting(false);
+    }
+  }, [view, rev, id, reviewApi, toast]);
 
   // ---- Approve (FC-4, R5, R17): save first, then send the hash that was saved
   const livePicture = view && liveScene ? resolvePicture(view.state, liveScene) : view?.picture;
@@ -443,7 +514,13 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   useShortcuts([
     { id: "feature.plan", scope: "A feature", label: "Plan: draw, bind and approve", keys: "1", run: () => setTab("plan") },
     { id: "feature.build", scope: "A feature", label: "Build: the approved picture and its runs", keys: "2", run: () => setTab("build") },
-    { id: "feature.focus", scope: "A feature", label: focus ? "Leave focus" : "Focus the pane (hide the sidebar and the panel)", keys: "f", run: () => setFocus(!focus) },
+    { id: "feature.review", scope: "A feature", label: "Review: where the built work sits on the picture", keys: "3", run: () => setTab("review") },
+    // HOW-116 (FCD-5): Present, and its steps while it is on
+    { id: "feature.present", scope: "A feature", label: present ? "Leave Present" : "Present: step through the picture with its decisions", keys: "p", disabled: tab !== "review" || !where, run: () => (present ? leavePresent() : enterPresent()) },
+    { id: "feature.present.next", scope: "Present", label: "Next step", keys: "arrowright", disabled: !present, run: () => setPresentAt((i) => Math.min(Math.max(0, steps.length - 1), i + 1)) },
+    { id: "feature.present.prev", scope: "Present", label: "Previous step", keys: "arrowleft", disabled: !present, run: () => setPresentAt((i) => Math.max(0, i - 1)) },
+    { id: "feature.export-adr", scope: "A feature", label: "Export the decisions and the picture as an ADR", keywords: "adr decisions markdown png", disabled: tab !== "review" || !rev, run: () => void exportAdr() },
+    { id: "feature.focus", scope: "A feature", label: focus ? "Leave focus" : "Focus the pane (hide the sidebar and the panel)", keys: "f", run: () => { if (present) leavePresent(); else setFocus(!focus); } },
     { id: "feature.panel", scope: "A feature", label: drawer.open ? "Hide the panel" : "Show the panel", keys: "mod+i", disabled: !narrow, run: drawer.toggle },
     // HOW-122: no single key — the drawing owns single keys while it has focus (FCD-12)
     { id: "feature.start-run", scope: "A feature", label: "Start a run for this feature", keywords: "new launch", disabled: !canStart, run: () => navigate(startHref) },
@@ -500,9 +577,21 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       <StatusGlyph status="needs-input" /><span className="run-wide">{otherWaiting.length === 1 ? "A run is waiting on you" : `${otherWaiting.length} runs are waiting on you`}</span><span className="hidden @max-[860px]:inline">{otherWaiting.length === 1 ? "Waiting on you" : `${otherWaiting.length} waiting`}</span>
     </a>
   );
+  // HOW-116 (HOW-114's carried comment): at 1024px the panel is a closed drawer, so a disabled
+  // Approve says how many problems there are and, pressed, opens the drawer at the Approval section
+  const problemWords = `${liveProblems.length} ${liveProblems.length === 1 ? "problem" : "problems"} to fix`;
+  const openAtApproval = () => {
+    drawer.setOpen(true);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-slot="approval-section"]')?.scrollIntoView({ block: "start" }));
+  };
+  const toPanel = narrow && liveProblems.length > 0 && !canApprove;
   const primary = tab === "plan" && !closed ? (
-    <Tooltip content={liveProblems.length > 0 ? "Fix the problems listed in the panel first" : conflict ? "Reload first: this drawing changed in another tab" : `Freeze the bound boxes and links as revision ${nextRevision}`}>
-      <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => { if (liveGaps.length > 0) setConfirming(true); else void approve(); }}>Approve revision {nextRevision}</Button>
+    <Tooltip content={liveProblems.length > 0 ? (narrow ? `${problemWords}: open the panel` : `${problemWords}: they are listed in the panel`) : conflict ? "Reload first: this drawing changed in another tab" : `Freeze the bound boxes and links as revision ${nextRevision}`}>
+      {toPanel ? (
+        <Button data-slot="approve" aria-disabled="true" data-off="" aria-label={`Approve revision ${nextRevision}: ${problemWords}, open the panel`} onClick={openAtApproval}>Approve revision {nextRevision}</Button>
+      ) : (
+        <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => { if (liveGaps.length > 0) setConfirming(true); else void approve(); }}>Approve revision {nextRevision}</Button>
+      )}
     </Tooltip>
   ) : null;
   // HOW-122: Approve keeps the one primary on Plan, so Start a run is outline there and primary on Build
@@ -519,7 +608,14 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     <Menu
       label="More feature actions"
       trigger={<Button variant="ghost" size="icon" aria-label="More feature actions"><MoreHorizontal /></Button>}
-      items={closed ? [{ label: "Reopen this feature", onSelect: () => void setClosed(false) }] : [{ label: "Close this feature", onSelect: () => void setClosed(true) }]}
+      items={[
+        // HOW-116: Review's secondary actions (FCD-1: Export ADR is under More, never primary)
+        ...(tab === "review" && rev ? [
+          { label: exporting ? "Exporting the ADR…" : "Export ADR (markdown and picture)", onSelect: () => void exportAdr(), disabled: exporting },
+          { label: "Present", onSelect: enterPresent, disabled: !where },
+        ] : []),
+        closed ? { label: "Reopen this feature", onSelect: () => void setClosed(false) } : { label: "Close this feature", onSelect: () => void setClosed(true) },
+      ]}
     />
   );
   const panelToggle = narrow && (
@@ -554,7 +650,10 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const planStatus = <PlanStatus view={view} selectedSlice={selectedSlice} onSelectSlice={setSelectedSlice} onChanged={reload} />;
   const panel = tab === "plan"
     ? <PlanPanel view={view} scene={planLoad.kind === "ready" ? liveScene : null} selection={selection} api={api} flush={flush} onChanged={reload} bindRequest={bindRequest} readOnly={closed} notice={<>{planStatus}{planNotice}</>} />
-    : <BuildPanel view={view} notice={planStatus} />;
+    : tab === "build" ? <BuildPanel view={view} notice={planStatus} />
+    : where && rev ? <ReviewPanel view={view} where={where} rev={rev} proof={proof} onShowBox={(b) => reviewApi?.scrollTo(b.element_id)} />
+    : <Hint>Nothing to review yet: approve the drawing, and once its runs finish, Review shows where the work sits on it.</Hint>;
+  const panelName = tab === "plan" ? "Plan" : tab === "build" ? "Build" : "Review";
 
   // HOW-124: the co-pilot beside the Plan panel; the scene is null until the drawing has loaded
   const copilot = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} /> : null;
@@ -579,6 +678,12 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       : planLoad.kind === "unreadable" ? <Unreadable load={planLoad} onOpenPrevious={() => { setBase(planLoad.unreadable); void loadPlan(planLoad.previous); }} />
       : planLoad.kind === "error" ? <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="Could not load the drawing" actions={<Button variant="outline" onClick={() => void loadPlan()}>Retry</Button>}><span role="alert">{planLoad.message}</span></EmptyState></div>
       : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={canvasOutlines} />;
+  } else if (tab === "review") {
+    canvas = approved === null
+      ? <div className="flex flex-1 items-center justify-center p-6" data-slot="review-empty"><EmptyState title="Nothing approved yet">Approve the drawing on Plan; once its runs finish, Review shows where the work sits on it.</EmptyState></div>
+      : buildLoad.kind === "loading" ? <CanvasSkeleton />
+      : buildLoad.kind === "ready" ? <Canvas key={`review-${approved}`} initialScene={buildLoad.scene} readOnly fit overlay={lens?.overlay ?? NO_ITEMS} marks={lens?.marks ?? NO_MARKS} onReady={setReviewApi} />
+      : <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="The approved drawing cannot be read"><span role="alert">{buildLoad.kind === "unreadable" ? buildLoad.reason : buildLoad.message}</span></EmptyState></div>;
   } else {
     canvas = approved === null
       ? <div className="flex flex-1 items-center justify-center p-6" data-slot="build-empty"><EmptyState title="Nothing approved yet">Bind boxes and links on Plan, then Approve, and each box's runs show here.</EmptyState></div>
@@ -620,15 +725,27 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
               <Truncate className="text-sm text-muted-foreground">{view.state.name}</Truncate>
               {headStatus}
               {waitingLink}
-              <Button variant="outline" size="sm" aria-pressed aria-label="Leave focus" onClick={() => setFocus(false)}><Minimize2 />Leave focus<Kbd keys="f" decorative /></Button>
+              {present
+                ? <Button variant="outline" size="sm" aria-pressed aria-label="Leave Present" onClick={leavePresent}><Minimize2 />Leave Present<Kbd keys="escape" decorative /></Button>
+                : <Button variant="outline" size="sm" aria-pressed aria-label="Leave focus" onClick={() => setFocus(false)}><Minimize2 />Leave focus<Kbd keys="f" decorative /></Button>}
             </div>
           )}
         </div>
         <div className="run-body" {...tabPanelProps("feature-pane", tab)}>
           <div className="flex min-h-0 min-w-0 flex-1">
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="canvas-region">{canvas}</div>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="canvas-region" data-present={present ? "true" : undefined}>
+              {canvas}
+              {/* HOW-116 (S3 point 1): the untagged figure, always on, below the picture — never in the drawer */}
+              {tab === "review" && where && approved !== null && finishedCount === 0 && (
+                <p className="m-0 flex-none border-t border-border px-3 py-2 text-sm text-muted-foreground" data-slot="review-nothing-yet">
+                  Nothing to compare yet: no run has finished.{where.stillBuilding > 0 ? ` ${where.stillBuilding === 1 ? "1 run is" : `${where.stillBuilding} runs are`} still building.` : ""}
+                </p>
+              )}
+              {tab === "review" && where && <UntaggedBand where={where} present={present} />}
+              {tab === "review" && present && <PresentLine steps={steps} at={presentAt} />}
+            </div>
             {!narrow && !focus && (
-              <ScrollPane label={tab === "plan" ? "Plan panel" : "Build panel"} data-slot="feature-panel" className="w-[320px] flex-none border-l border-border">
+              <ScrollPane label={`${panelName} panel`} data-slot="feature-panel" className="w-[320px] flex-none border-l border-border">
                 <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{panel}{!copilotBeside && copilot}</div>
               </ScrollPane>
             )}
@@ -641,7 +758,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
         </div>
       </div>
       {narrow && (
-        <Drawer open={drawer.open && !focus} onClose={drawer.close} label={tab === "plan" ? "Plan panel" : "Build panel"} title={tab === "plan" ? "Plan" : "Build"} returnFocus={panelButton} resizeKey="howdah.feature.panel">
+        <Drawer open={drawer.open && !focus} onClose={drawer.close} label={`${panelName} panel`} title={panelName} returnFocus={panelButton} resizeKey="howdah.feature.panel">
           {panel}
           {copilot}
         </Drawer>

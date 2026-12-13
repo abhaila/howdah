@@ -1319,10 +1319,17 @@ Synthesized from this review's findings. Each task derives from a specific findi
   - Files: reviser/eval/cases/plan-feature/, scorer
   - Verify: `bun reviser/eval/ab.ts --cases reviser/eval/cases/plan-feature` (HOWDAH_STUB=1 dry run first)
   - Done (HOW-115): its own runner, not ab.ts, because the cases have no oracle graph to A/B. `bun reviser/eval/plan-feature.eval.ts --score-only` (scorer `plan-feature-score.ts`, S3's three exceptions per case in `scoring.json`; fairness pinned by `plan-feature.eval.test.ts`); baseline in `plan-feature.baseline.json`
-- [ ] **T13 (P1, human: ~3d / CC: ~4h)** — Where + Why lens
+- [x] **T13 (P1, human: ~3d / CC: ~4h)** — Where + Why lens
   - Surfaced by: FC-6, FC-7, D11, D12, OV-8
   - Files: web/app/feature/, core/feature.ts
   - Verify: fold tests + ADR export golden
+  - Done (HOW-116): `whereFold` (core/feature.ts) adds S3's lanes from `none_kind`, the untagged
+    share, touch ("reached as a neighbour" / "not touched") and R8's unproven neighbour links;
+    a link no run names either end of is not judged (its boxes say "not planned"). The share is
+    counted in COMPONENTS, not lines: a change map carries no line counts per part. The Review
+    tab draws it (`where.tsx`, `untagged-band.tsx`, `review-panel.tsx`), map proof per repo is
+    `GET /api/features/:id/proof` (`web/feature-proof.ts`, the map's own tier, never upgraded),
+    and the ADR is `core/feature-adr.ts` against `core/fixtures/feature-adr.golden.md`
 - [ ] **T14 (P1, human: ~4d / CC: ~6h)** — engine/executors/qa.ts — preview owner, lock, qa:replay provenance, codex permission
   - Surfaced by: R14/D18, D4, OV-9, R1/D3 (engine per S2)
   - Files: engine/executors/qa.ts, graphs/implement-ticket.ts, graphs/qa-flow.ts, prompts/
@@ -1472,8 +1479,11 @@ Synthesized from this review's findings. Effort assumes features ~30x, tests ~50
   - Verify: test that the Feature page renders no ask card and links to the plan run's `#needs-input`
 - [ ] **DT7 (P1, human: ~1d / CC: ~30min)** — web/app/feature — split/drawer at 1024, Esc order, region and keyboard path (FCD-11, FCD-12)
   - Verify: Esc-order unit test; 1024×640 captures; `?` sheet lists the canvas Esc order
-- [ ] **DT8 (P2, human: ~1d / CC: ~40min)** — web/app/feature/present — Present mode (FCD-5), phase 2
+- [x] **DT8 (P2, human: ~1d / CC: ~40min)** — web/app/feature/present — Present mode (FCD-5), phase 2
   - Verify: ←/→ step test; capture
+  - Done (HOW-116): `P` or More → Present. Steps follow the drawing's flows and, with none,
+    fall back to every bound link in the order it was bound. There is no QA line, because the
+    QA lens is out of scope
 
 ## Design Review Completion Summary
 ```

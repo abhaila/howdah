@@ -11,7 +11,7 @@ import { canonicalScene, featureInput, sceneHash, type FeatureRunStatus, type Sc
 import type { RunStatus } from "./derive";
 import {
   approve, bindBox, bindLink, boxAction, closeFeature, createFeature, editDecision, featureName, featurePaths, featureRuns, featureView, handleFeatureRoute,
-  listFeatures, loadScene, pinDecision, readFeatureEvents, reopenFeature, saveScene, sortFeatures, unbindLink, type FeatureCtx,
+  listFeatures, loadScene, pinDecision, readFeatureEvents, reopenFeature, saveScene, sortFeatures, unbindLink, workspaceOf, type FeatureCtx,
 } from "./feature";
 
 // FeatureRunStatus (core/) mirrors RunStatus (web/derive.ts): both ways assignable
@@ -345,5 +345,107 @@ describe("read model (4-1, FCD-2, FCD-10)", () => {
     expect(((await view!.json()) as { state: { name: string } }).state.name).toBe("Checkout");
     expect((await post(`/api/features/${id}/close`, {}))!.status).toBe(200);
     expect((await handleFeatureRoute(new Request("http://localhost/api/features/nope-123"), new URL("http://localhost/api/features/nope-123"), ctx))!.status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// HOW-116: the Where lens on a real log (FC-6, R7, R8, S3)
+
+/** a child run whose implementation.report published `change_map`, worked in `cwd` at `head` */
+function writeChild(runsDir: string, id: string, featureId: string, boxes: string[], changeMap: unknown | null, opts: { cwd?: string; head?: string } = {}) {
+  const lines = [
+    { type: "run-started", graph: "implement-ticket", inputs: { goal: "g", feature: featureInput(featureId, boxes) }, pinned_prompts: {}, cwd: opts.cwd, folder_kind: "repo", seq: 1, ts: "2026-01-01T00:00:00Z" },
+    { type: "reconciled", node: "implementation.report", git: { repo: true, branch: `howdah/${id}`, head: opts.head ?? "abc", uncommitted: 0, unpushed: 0 }, disagreements: [], seq: 2, ts: "2026-01-01T00:01:00Z" },
+    ...(changeMap ? [
+      { type: "node-started", node: "implementation.report", visit: 1, seq: 3, ts: "2026-01-01T00:02:00Z" },
+      { type: "node-finished", node: "implementation.report", visit: 1, outcome: "succeeded", writes: { change_map: changeMap }, seq: 4, ts: "2026-01-01T00:03:00Z" },
+    ] : []),
+  ];
+  mkdirSync(join(runsDir, id), { recursive: true });
+  writeFileSync(join(runsDir, id, "run.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+}
+const cm = (components: Array<Record<string, unknown>>, links: Array<[string, string]> = []) => ({
+  title: "t", summary: "s", components: components.map((c) => ({ label: String(c.id), status: "new", ...c })), links: links.map(([from, to]) => ({ from, to })), flow: [], risks: [],
+});
+
+describe("HOW-116: the Where lens read model", () => {
+  test("no revision, no lens; the list's drift is null before approval", async () => {
+    const { dir, id } = await drawn();
+    expect(featureView(ctxFor(dir), id).where).toBeNull();
+  });
+
+  test("the lane comes from the report's none_kind on a real log — a file named *.test.ts tagged internal stays internal", async () => {
+    const { dir, id, hash } = await drawn();
+    approve(dir, id, { scene_hash: hash });
+    const runs = tmp();
+    writeChild(runs, "c1", id, ["api"], cm([
+      { id: "handler", feature_box: "api", how: ["`src/api/handler.ts`: the route"] },
+      { id: "api.test.ts", feature_box: "none", none_kind: "internal" },
+      { id: "fake-db", feature_box: "none", none_kind: "check" },
+      { id: "glue", feature_box: "none" },
+      { id: "mystery" },
+    ]), { cwd: "/code/api/" });
+    const ctx = { ...ctxFor(dir, runs, { c1: "done" }), workspacePaths: () => ({ api: "/code/api", web: "/code/web" }) };
+    const w = featureView(ctx, id).where!;
+    expect(w.outsidePicture).toEqual([
+      { run: "c1", component: "api.test.ts", lane: "internal" },
+      { run: "c1", component: "fake-db", lane: "check" },
+      { run: "c1", component: "glue", lane: null },
+    ]);
+    expect(w.unassigned).toEqual([{ run: "c1", component: "mystery" }]);
+    expect(w.untagged).toEqual([{ run: "c1", building: 5, none: 3, unassigned: 1 }]);
+    expect(w.boxes.api!.markers).toEqual(["claimed"]);
+    expect(w.boxes.queue!.markers).toEqual(["not-planned"]);
+    expect(w.boxes.queue!.touch).toBe("untouched");
+    expect(w.runs.c1).toEqual({ name: "c1", status: "done", workspace: "api" });
+    expect(w.components.c1!.handler).toEqual({ label: "handler", status: "new", files: ["src/api/handler.ts"] });
+    expect(w.summary).toBe("1 of 2 boxes built · 1 unassigned");
+    expect(listFeatures(ctx)[0]!.drift).toBe(w.drift);
+  });
+
+  test("R8 / S3 point 4: a neighbour link over an UNBOUND arrow is unproven and names that arrow; never built-not-drawn", async () => {
+    const { dir, id, hash } = await drawn(); // a-1 joins the two boxes and is NOT bound
+    approve(dir, id, { scene_hash: hash });
+    const runs = tmp();
+    writeChild(runs, "c1", id, ["api"], cm([{ id: "h", feature_box: "api" }, { id: "q", feature_box: "queue", status: "reused" }], [["h", "q"]]));
+    const w = featureView(ctxFor(dir, runs, { c1: "done" }), id).where!;
+    expect(w.builtNotDrawn).toEqual([]);
+    expect(w.unprovenLinks).toEqual([{ from: "api", to: "queue", run: "c1" }]);
+    expect(w.unprovenArrows).toEqual([{ from: "api", to: "queue", element_id: "a-1" }]);
+    expect(w.boxes.queue!.touch).toBe("neighbour");
+  });
+
+  test("R7: a removed box that was built gets a ghost at its place in the newest revision that had it", async () => {
+    const { dir, id, hash } = await drawn();
+    approve(dir, id, { scene_hash: hash });
+    // move queue, approve again, then unbind it and approve a third time
+    const s2 = await save(dir, id, hash, [rect("e-api"), rect("e-queue", { x: 300, y: 40, width: 120, height: 60 }), arrow("a-1", "e-api", "e-queue")]);
+    approve(dir, id, { scene_hash: s2.hash });
+    expect(boxAction(dir, id, "queue", { unbind: true }).status).toBe(200);
+    const s3 = await save(dir, id, s2.hash, [rect("e-api"), arrow("a-1", "e-api", null)]);
+    approve(dir, id, { scene_hash: s3.hash });
+    const runs = tmp();
+    writeChild(runs, "c1", id, ["api"], cm([{ id: "q", feature_box: "queue" }]));
+    const w = featureView(ctxFor(dir, runs, { c1: "done" }), id).where!;
+    expect(w.removedAfterBuild).toEqual([{ slug: "queue", claims: [{ run: "c1", component: "q" }] }]);
+    expect(w.ghosts).toEqual([{ slug: "queue", name: "Queue", rect: { x: 300, y: 40, width: 120, height: 60 } }]);
+  });
+
+  test("a finished child with no change_map is unmapped; the plan run is never a child", async () => {
+    const { dir, id, hash } = await drawn();
+    approve(dir, id, { scene_hash: hash });
+    const runs = tmp();
+    writeChild(runs, "c1", id, ["api"], null);
+    writeRun(runs, "plan-1", { goal: "g", feature: id });
+    const w = featureView(ctxFor(dir, runs, { c1: "failed-terminal", "plan-1": "done" }), id).where!;
+    expect(w.unmapped).toEqual([{ run: "c1", state: "failed" }]);
+    expect(Object.keys(w.runs)).toEqual(["c1"]);
+    expect(w.boxes.api!.markers).toEqual(["not-built-run-failed"]);
+  });
+
+  test("workspaceOf matches a configured path, trailing slash or not; nothing else", () => {
+    expect(workspaceOf({ api: "/code/api/" }, "/code/api")).toBe("api");
+    expect(workspaceOf({ api: "/code/api" }, "/code/api-2")).toBeNull();
+    expect(workspaceOf({ api: "/code/api" }, null)).toBeNull();
   });
 });

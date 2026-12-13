@@ -56,13 +56,13 @@
  *          zoom/undo, then leaves.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Excalidraw } from "@excalidraw/excalidraw";
+import { Excalidraw, exportToBlob } from "@excalidraw/excalidraw";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { Button } from "@/components/ui/button";
 import type { Tooltip } from "@/components/ui/tooltip";
 import type { isBoundChord, isTextEntry } from "@/lib/shortcuts";
 import type { StatusGlyph } from "../status";
-import { glyphPoint, outlineRect, readingOrder, type Box } from "./overlay-place";
+import { edgeSegment, glyphPoint, outlineRect, pathPoints, placeCaptions, polylineMidpoint, readingOrder, sceneRect, type Box, type CaptionRequest, type PathLike, type Point, type Rect } from "./overlay-place";
 
 /** the app's own primitives, handed in so this bundle never carries a second copy (see header) */
 export interface CanvasHost {
@@ -85,10 +85,41 @@ export interface CanvasApi {
   scrollTo: (id: string) => void;
   /** the live drawing, deleted elements left out */
   getScene: () => CanvasScene;
+  /** HOW-116 (FC-7, FCD-7): Excalidraw's own PNG of the bare drawing — no overlay, no status */
+  exportPng: () => Promise<Blob>;
 }
 
 const NO_ITEMS: readonly OverlayItem[] = [];
 const NO_OUTLINES: readonly OutlineItem[] = [];
+const NO_MARKS: readonly Mark[] = [];
+
+/**
+ * HOW-116 (FCD-9): a Where-lens mark. Like a glyph it is drawn OVER the canvas and never into the
+ * scene. Shapes are pointer-transparent; a `caption` is the app's own node (a focusable Button
+ * with a Tooltip), placed with every other caption at once so none sits on a box or another.
+ *
+ *   dim             a box veiled to 60% (not planned)                       elementId
+ *   dashed-outline  a dashed 1px muted outline on a box (not built)         elementId
+ *   ghost           a dashed outline where a removed box last was (R7)      rect (scene coords)
+ *   path-dash       a dashed line along an arrow's path (drawn, not built)  elementId
+ *   path-strong     the arrow Present is on, drawn strong                   elementId
+ *   edge-line       a straight line between two boxes' edges (not drawn)    between
+ *   caption         a caption alone at an arrow's midpoint (unproven)       elementId
+ *   note            a caption beside a box (Present's decisions)            elementId
+ */
+export type MarkKind = "dim" | "dashed-outline" | "ghost" | "path-dash" | "path-strong" | "edge-line" | "caption" | "note";
+
+export interface Mark {
+  /** stable across renders */
+  id: string;
+  kind: MarkKind;
+  elementId?: string;
+  between?: readonly [string, string];
+  rect?: Rect;
+  caption?: React.ReactNode;
+  /** what the shape means, for a screen reader */
+  label: string;
+}
 
 /** one overlay node: the app's own React element, placed beside a bound element (FCD-7) */
 export interface OverlayItem {
@@ -118,12 +149,16 @@ export interface FeatureCanvasProps {
   initialScene: CanvasScene;
   /** Excalidraw's view mode: Build, and a closed feature */
   readOnly?: boolean;
+  /** HOW-116: open with the whole picture in view (Review), never zoomed past 100% */
+  fit?: boolean;
   /** every change Excalidraw reports; the app's autosave decides whether it is one worth saving */
   onSceneChange?: (scene: CanvasScene) => void;
   onSelection?: (ids: string[]) => void;
   overlay?: readonly OverlayItem[];
   /** HOW-115: rings around the boxes the plan proposes to change; keep its identity across renders */
   outlines?: readonly OutlineItem[];
+  /** HOW-116: the Where lens's marks and captions; keep its identity across renders */
+  marks?: readonly Mark[];
   onReady?: (api: CanvasApi) => void;
   /** "Bind as box" (`b`), handed to the registry from inside the canvas */
   onBindKey?: () => void;
@@ -274,7 +309,97 @@ const UI_OPTIONS = {
   tools: { image: false },
 } as const;
 
-export default function FeatureCanvas({ host, initialScene, readOnly = false, onSceneChange, onSelection, overlay = NO_ITEMS, outlines = NO_OUTLINES, onReady, onBindKey }: FeatureCanvasProps) {
+const rectOfEl = (el: PathLike | undefined, view: Pick<AppState, "scrollX" | "scrollY" | "zoom">): Rect | null => outlineRect(el, view, 0);
+
+/**
+ * FCD-9, by direct DOM writes like the glyphs (no React render in the scroll path): each shape is
+ * placed from its element, then every caption is placed AT ONCE — anchored at its arrow's path
+ * midpoint, its edge line's midpoint, its ghost's top or beside its box — clear of every box and
+ * glyph on screen and of each other (`placeCaptions`).
+ */
+function placeMarks(layer: HTMLDivElement | null, elements: readonly PathLike[] | undefined, view: Pick<AppState, "scrollX" | "scrollY" | "zoom">) {
+  if (!layer || !elements) return;
+  const byId = (id: string | undefined) => (id ? elements.find((e) => e.id === id && e.isDeleted !== true) : undefined);
+  const anchors = new Map<string, Point>();
+  for (const n of layer.querySelectorAll<HTMLElement>("div[data-mark]")) {
+    const kind = n.dataset.markKind;
+    const ghost = kind === "ghost" ? n.dataset.rect : undefined;
+    const r = ghost ? sceneRect(JSON.parse(ghost) as Rect, view) : rectOfEl(byId(n.dataset.elementId), view);
+    if (!r) { n.hidden = true; continue; }
+    n.hidden = false;
+    n.style.transform = `translate(${Math.round(r.x)}px, ${Math.round(r.y)}px)`;
+    n.style.width = `${Math.round(r.width)}px`;
+    n.style.height = `${Math.round(r.height)}px`;
+    if (ghost) anchors.set(n.dataset.mark!, { x: r.x + r.width / 2, y: r.y + r.height / 2 });
+  }
+  const lines: Point[][] = [];
+  for (const n of layer.querySelectorAll<SVGPolylineElement>("polyline[data-mark]")) {
+    const kind = n.dataset.markKind;
+    let pts: Point[] | null = null;
+    if (kind === "edge-line") {
+      const [a, b] = (n.dataset.between ?? "").split(" ");
+      const seg = edgeSegment(byId(a), byId(b), view);
+      pts = seg ? [...seg] : null;
+    } else pts = pathPoints(byId(n.dataset.elementId), view);
+    if (!pts) { n.setAttribute("visibility", "hidden"); continue; }
+    lines.push(pts);
+    n.setAttribute("visibility", "visible");
+    n.setAttribute("points", pts.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(" "));
+    const mid = polylineMidpoint(pts);
+    if (mid) anchors.set(n.dataset.mark!, mid);
+  }
+  // a caption with no shape of its own: at an arrow's midpoint, or beside a box
+  const requests: CaptionRequest[] = [];
+  const caps = [...layer.querySelectorAll<HTMLElement>("[data-caption-for]")];
+  for (const c of caps) {
+    const id = c.dataset.captionFor!;
+    let at = anchors.get(id) ?? null;
+    if (!at && c.dataset.anchorKind === "caption") {
+      const pts = pathPoints(byId(c.dataset.elementId), view);
+      at = pts ? polylineMidpoint(pts) : null;
+    }
+    if (!at && c.dataset.anchorKind === "note") {
+      const r = rectOfEl(byId(c.dataset.elementId), view);
+      at = r ? { x: r.x + r.width + 16 + c.offsetWidth / 2, y: r.y + r.height / 2 } : null;
+    }
+    if (!at) { c.hidden = true; continue; }
+    c.hidden = false;
+    requests.push({ id, anchor: at, width: c.offsetWidth || 64, height: c.offsetHeight || 24 });
+  }
+  const obstacles: Rect[] = [];
+  for (const e of elements) {
+    if (e.isDeleted === true) continue;
+    const type = (e as { type?: string }).type ?? "";
+    if (type === "arrow" || type === "line") {
+      const pts = pathPoints(e, view);
+      if (pts) lines.push(pts);
+      continue;
+    }
+    if (!OBSTACLE_TYPES.has(type)) continue;
+    const r = rectOfEl(e, view);
+    if (r) obstacles.push(r);
+  }
+  // a glyph and the words beside it, as laid out (a flipped row runs leftwards)
+  const origin = layer.getBoundingClientRect();
+  for (const g of layer.querySelectorAll<HTMLElement>("[data-overlay-for]")) {
+    if (g.hidden) continue;
+    const b = g.getBoundingClientRect();
+    if (b.width > 0) { obstacles.push({ x: b.left - origin.left, y: b.top - origin.top, width: b.width, height: b.height }); continue; }
+    const p = glyphPoint(byId(g.dataset.overlayFor), view);
+    if (p) obstacles.push({ x: p.x - 12, y: p.y - 12, width: 24, height: 24 });
+  }
+  const bounds = layer.clientWidth > 0 ? { x: 0, y: 0, width: layer.clientWidth, height: layer.clientHeight } : undefined;
+  const at = placeCaptions(requests, obstacles, lines, bounds);
+  for (const c of caps) {
+    const p = at[c.dataset.captionFor!];
+    if (p) c.style.transform = `translate(${Math.round(p.x)}px, ${Math.round(p.y)}px)`;
+  }
+}
+
+/** the shapes a caption must not sit on: every closed outline in the drawing (FCD-9) */
+const OBSTACLE_TYPES = new Set(["rectangle", "ellipse", "diamond", "image", "frame"]);
+
+export default function FeatureCanvas({ host, initialScene, readOnly = false, fit = false, onSceneChange, onSelection, overlay = NO_ITEMS, outlines = NO_OUTLINES, marks = NO_MARKS, onReady, onBindKey }: FeatureCanvasProps) {
   const theme = useViewerTheme();
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -302,7 +427,14 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
       const p = glyphPoint(elementById(n.dataset.overlayFor ?? ""), state);
       if (!p) { n.hidden = true; continue; }
       n.hidden = false;
-      n.style.transform = `translate(${Math.round(p.x - 12)}px, ${Math.round(p.y - 12)}px)`;
+      // HOW-116: a glyph carrying words (Review's "off-slice", "not touched") that would run past
+      // the canvas's right edge reads leftwards instead — the glyph keeps its corner, the words
+      // stay whole (DESIGN.md: nothing cut without a way to read it)
+      const row = n.firstElementChild as HTMLElement | null;
+      const room = layer.current?.clientWidth ?? 0;
+      const flip = row !== null && n.offsetWidth > 24 && room > 0 && p.x - 12 + n.offsetWidth > room;
+      if (row) row.style.flexDirection = flip ? "row-reverse" : "";
+      n.style.transform = `translate(${Math.round(flip ? p.x + 12 - n.offsetWidth : p.x - 12)}px, ${Math.round(p.y - 12)}px)`;
     }
     for (const n of layer.current?.querySelectorAll<HTMLElement>("[data-outline-for]") ?? []) {
       const r = outlineRect(elementById(n.dataset.outlineFor ?? ""), state);
@@ -312,7 +444,8 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
       n.style.width = `${Math.round(r.width)}px`;
       n.style.height = `${Math.round(r.height)}px`;
     }
-  }, [elementById]);
+    placeMarks(layer.current, api?.getSceneElements() as unknown as readonly PathLike[] | undefined, state);
+  }, [elementById, api]);
 
   useEffect(() => {
     if (!api) return;
@@ -323,6 +456,11 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
         if (el) api.scrollToContent(el, { fitToContent: false, animate: false });
       },
       getScene: () => ({ elements: api.getSceneElements() as unknown as Record<string, unknown>[], files: api.getFiles() as unknown as Record<string, unknown> }),
+      exportPng: () => exportToBlob({
+        elements: api.getSceneElements(), files: api.getFiles(), mimeType: "image/png", exportPadding: 24,
+        // the paper an ADR is pasted onto: a light page, whatever the viewer's theme
+        appState: { exportBackground: true, viewBackgroundColor: "white", exportWithDarkMode: false },
+      }),
     });
   }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -344,7 +482,7 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
   }, [api, place]);
 
   // re-place when the overlay itself changes (a run started on a box)
-  useEffect(() => { if (api) place(api.getAppState()); }, [api, place, ordered, outlines]);
+  useEffect(() => { if (api) place(api.getAppState()); }, [api, place, ordered, outlines, marks]);
 
   // the measurement: the first glyph's centre vs where the LIVE state says it belongs
   useEffect(() => {
@@ -371,6 +509,20 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [api, place, elementById]);
+
+  // HOW-116: Review is read, not drawn on — open it with the whole picture in view. The scene
+  // arrives a frame or more after the API, so wait for it (a bounded number of frames).
+  useEffect(() => {
+    if (!api || !fit) return;
+    let raf = 0, frames = 0;
+    const tryFit = () => {
+      const els = api.getSceneElements();
+      if (els.length > 0) { api.scrollToContent(els, { fitToViewport: true, viewportZoomFactor: 0.9, maxZoom: 1, animate: false }); return; }
+      if (++frames < 120) raf = requestAnimationFrame(tryFit);
+    };
+    raf = requestAnimationFrame(tryFit);
+    return () => cancelAnimationFrame(raf);
+  }, [api, fit]);
 
   // Excalidraw keeps its own copy after mount; a new drawing (a reload, a restore) is a remount
   const initialData = useMemo(() => ({
@@ -408,6 +560,25 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
           <div key={`ring-${o.elementId}`} hidden data-outline-for={o.elementId} data-strong={o.strong || undefined} role="img" aria-label={o.label}
             className={`absolute left-0 top-0 rounded-md will-change-transform ${o.strong ? "border-2 border-solid border-primary bg-primary/10" : "border-2 border-dashed border-primary"}`}
             data-slot={o.kind === "gap" ? "gap-outline" : "proposal-outline"} />
+        ))}
+        {/* HOW-116 (FCD-9): the Where lens — box shapes, then lines, then captions above them */}
+        {marks.filter((m) => m.kind === "dim" || m.kind === "dashed-outline" || m.kind === "ghost").map((m) => (
+          <div key={m.id} hidden data-mark={m.id} data-mark-kind={m.kind} data-element-id={m.elementId} data-rect={m.rect ? JSON.stringify(m.rect) : undefined} role="img" aria-label={m.label}
+            className={`absolute left-0 top-0 will-change-transform ${m.kind === "dim" ? "rounded-sm bg-background/40" : m.kind === "dashed-outline" ? "rounded-sm border border-dashed border-muted-foreground" : "rounded-sm border border-dashed border-muted-foreground bg-background/40"}`}
+            data-slot="where-mark" />
+        ))}
+        <svg className="absolute inset-0 size-full overflow-visible" aria-hidden data-slot="where-lines">
+          {marks.filter((m) => m.kind === "path-dash" || m.kind === "path-strong" || m.kind === "edge-line").map((m) => (
+            <polyline key={m.id} data-mark={m.id} data-mark-kind={m.kind} data-element-id={m.elementId} data-between={m.between ? m.between.join(" ") : undefined} fill="none" visibility="hidden"
+              stroke={m.kind === "path-strong" ? "var(--primary)" : "var(--muted-foreground)"}
+              strokeWidth={m.kind === "path-strong" ? 4 : m.kind === "path-dash" ? 2 : 1}
+              strokeDasharray={m.kind === "path-dash" ? "6 5" : undefined} strokeLinecap="round" />
+          ))}
+        </svg>
+        {marks.filter((m) => m.caption).map((m) => (
+          <div key={`cap-${m.id}`} hidden data-caption-for={m.id} data-anchor-kind={m.kind} data-element-id={m.elementId} className="pointer-events-auto absolute left-0 top-0 will-change-transform" data-slot="where-caption">
+            {m.caption}
+          </div>
         ))}
         {ordered.map((o) => (
           <div key={o.elementId} hidden data-overlay-for={o.elementId} className="pointer-events-auto absolute left-0 top-0 will-change-transform" data-slot="overlay-glyph">

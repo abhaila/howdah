@@ -1,6 +1,11 @@
 /**
  * HOW-114 T4: the Feature fold, table-driven over event sequences. One test per FC-6 drift row
  * and each R4 / R7 / R8 / R17 case named in docs/designs/feature-canvas.md's ledger.
+ *
+ * HOW-116: this file is the HOW-85 reproduction file (`repro.files`; the "NEIGHBOUR" test). The
+ * verify step copies it into the merge-base checkout and runs it there, so it must LOAD at base:
+ * import only names base's core/feature.ts already exports. Tests of HOW-116's new exports live
+ * in core/feature-where.test.ts for that reason — add them there, not here.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -288,7 +293,7 @@ const child = (run: string, boxes: string[], state: WhereChild["state"], compone
 describe("whereFold: FC-6 box rows", () => {
   test("Claimed: a component's feature_box is the box", () => {
     const w = whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", "api"]])]);
-    expect(w.boxes.api).toEqual({ markers: ["claimed"], claims: [{ run: "r1", component: "c1" }] });
+    expect(w.boxes.api).toEqual({ markers: ["claimed"], claims: [{ run: "r1", component: "c1" }], touch: "claimed", provisional: false });
   });
   test("In progress: named by a slice whose child is not terminal", () => {
     expect(whereFold([rev(["api"])], [child("r1", ["api"], "running")]).boxes.api!.markers).toEqual(["in-progress"]);
@@ -306,7 +311,7 @@ describe("whereFold: FC-6 box rows", () => {
     expect(whereFold([rev(["api", "queue"])], [child("r1", ["api"], "succeeded", [["c1", "api"], ["c2", "queue"]])]).boxes.queue!.markers).toEqual(["claimed", "off-slice"]);
   });
   test("Outside the picture: feature_box is 'none'", () => {
-    expect(whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", "none"]])]).outsidePicture).toEqual([{ run: "r1", component: "c1" }]);
+    expect(whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", "none"]])]).outsidePicture).toEqual([{ run: "r1", component: "c1", lane: null }]);
   });
   test("Unassigned: a missing tag, or a slug no revision ever had", () => {
     const w = whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", undefined], ["c2", "made-up"]])]);
@@ -352,8 +357,32 @@ describe("whereFold: FC-6 link rows and R8", () => {
     const w = whereFold([rev(["api", "queue", "email"], [["a-1", "api", "queue"]])], [child("r1", ["api", "email"], "succeeded", [["c1", "api"], ["c3", "email"]], [["c1", "c3"]])]);
     expect(w.builtNotDrawn).toEqual([{ from: "api", to: "email", run: "r1" }]);
   });
+  test("HOW-116 / S3 point 4: a link to a NEIGHBOUR (reused) component with no bound link is unproven, never 'built, not drawn'", () => {
+    // r1 builds api and only names email as a reused neighbour; no bound link joins api and email
+    const w = whereFold([rev(["api", "queue", "email"], [["a-1", "api", "queue"]])], [
+      child("r1", ["api"], "succeeded", [["c1", "api"], ["e-ref", "email", "reused"]], [["c1", "e-ref"]]),
+    ]);
+    expect(w.builtNotDrawn).toEqual([]);
+    expect(w.unprovenLinks).toEqual([{ from: "api", to: "email", run: "r1" }]);
+  });
+  test("a neighbour link across a BOUND link still proves it built (R8 A), and is not also unproven", () => {
+    const w = whereFold([r], [child("r1", ["api"], "succeeded", [["c1", "api"], ["q-ref", "queue", "reused"]], [["c1", "q-ref"]])]);
+    expect(w.links[0]!.marker).toBe("built");
+    expect(w.unprovenLinks).toEqual([]);
+  });
+  test("a link between two BUILDING claims with no bound link stays 'built, not drawn', never unproven", () => {
+    const w = whereFold([rev(["api", "email"])], [child("r1", ["api", "email"], "succeeded", [["c1", "api"], ["c3", "email"]], [["c1", "c3"]])]);
+    expect(w.builtNotDrawn).toHaveLength(1);
+    expect(w.unprovenLinks).toEqual([]);
+  });
+  test("a link no run names either end of is not judged: its boxes say 'not planned', never 'drawn, not built'", () => {
+    const w = whereFold([rev(["api", "queue", "email"], [["a-1", "api", "queue"], ["a-2", "queue", "email"]])], [child("r1", ["api"], "succeeded", [["c1", "api"]])]);
+    expect(w.links.map((l) => l.element_id)).toEqual(["a-1"]);
+    expect(w.boxes["email"]!.markers).toContain("not-planned");
+    expect(whereFold([r], []).links).toEqual([]);
+  });
   test("no revision judges nothing", () => {
-    expect(whereFold([], [child("r1", [], "succeeded", [["c", "x"]])])).toEqual({ boxes: {}, links: [], builtNotDrawn: [], removedAfterBuild: [], outsidePicture: [], unassigned: [] });
+    expect(whereFold([], [child("r1", [], "succeeded", [["c", "x"]])])).toEqual({ boxes: {}, links: [], builtNotDrawn: [], unprovenLinks: [], removedAfterBuild: [], outsidePicture: [], unassigned: [], untagged: [], unmapped: [], stillBuilding: 0 });
   });
 });
 

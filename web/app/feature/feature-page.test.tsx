@@ -13,13 +13,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { allShortcuts, resetShortcutsForTest } from "@/lib/shortcuts";
+import { allShortcuts, installShortcuts, resetShortcutsForTest } from "@/lib/shortcuts";
 import { approve, bindBox, bindLink, claimAndLaunchPlan, createFeature, handleFeatureRoute, saveScene, STARTING_MS, type FeatureCtx, type RunInfo } from "../../feature";
 import { planRunId } from "../../../core/feature";
 import { EventLog } from "../../../log/write";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "./excalidraw-host";
 import { keptKey, type KeptCopy } from "./autosave";
 import { ConflictNotice, FeaturePage, mergeOutlines, openingTab, tabKey } from "../screens/feature";
+import { featureInput } from "../../../core/feature";
 import { FeaturesList } from "../screens/features";
 import type { FeatureRunStatus } from "../../../core/feature";
 
@@ -107,6 +108,7 @@ function fakeCanvas() {
       select: (id) => calls.push(`select ${id}`),
       scrollTo: (id) => calls.push(`scrollTo ${id}`),
       getScene: () => props.initialScene,
+      exportPng: async () => { calls.push("exportPng"); return new Blob(["png"], { type: "image/png" }); },
     };
     // once, the way the real host hands its api over
     if (seen.length === 1) queueMicrotask(() => props.onReady?.(api));
@@ -152,7 +154,10 @@ describe("the Feature page (FCD-1)", () => {
     expect(openingTab("f", "drawing", none)).toBe("plan");
     expect(openingTab("f", "approved", none)).toBe("plan");
     expect(openingTab("f", "building", none)).toBe("build");
-    expect(openingTab("f", "ready", none)).toBe("build");
+    // HOW-116 (FCD-1): every child terminal → Review; the URL and the session still win
+    expect(openingTab("f", "ready", none)).toBe("review");
+    expect(openingTab("f", "building", none, "review")).toBe("review");
+    expect(openingTab("f", "ready", { getItem: () => "build" })).toBe("build");
     expect(openingTab("f", "building", { getItem: (k: string) => (k === tabKey("f") ? "plan" : null) })).toBe("plan");
   });
 
@@ -277,7 +282,7 @@ describe("Plan → Build → Plan keeps the drawing (HOW-119)", () => {
       seen.push(props);
       const { useEffect } = require("react") as typeof import("react");
       useEffect(() => {
-        props.onReady?.({ select: () => {}, scrollTo: () => {}, getScene: () => props.initialScene });
+        props.onReady?.({ select: () => {}, scrollTo: () => {}, getScene: () => props.initialScene, exportPng: async () => new Blob([]) });
         props.onSceneChange?.(props.initialScene);
       }, []);
       return <div data-slot="fake-canvas" data-elements={props.initialScene.elements.map((e) => e.id).join(",")} />;
@@ -604,5 +609,145 @@ describe("the co-pilot's Picture checks (HOW-124)", () => {
     expect(p.disabled).toBeFalsy();
     await act(async () => { p.run!(); await Bun.sleep(30); });
     expect(document.activeElement?.getAttribute("data-kind")).toBe("arrow-no-label");
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// HOW-116: Review — the Where lens, the untagged band, Present, Export ADR, and Approve at 1024
+
+/** a finished child whose report published `change_map` */
+function addChild(runId: string, featureId: string, boxes: string[], status: FeatureRunStatus, components: Array<Record<string, unknown>>, links: Array<[string, string]> = []) {
+  mkdirSync(join(ctx.runsDir, runId), { recursive: true });
+  const lines = [
+    { seq: 1, ts: "2026-12-01T00:00:00Z", type: "run-started", graph: "implement-ticket", inputs: { feature: featureInput(featureId, boxes) }, pinned_prompts: {} },
+    { seq: 2, ts: "2026-12-01T00:01:00Z", type: "node-started", node: "implementation.report", visit: 1 },
+    { seq: 3, ts: "2026-12-01T00:02:00Z", type: "node-finished", node: "implementation.report", visit: 1, outcome: "succeeded", writes: { change_map: {
+      title: "t", summary: "s", flow: [], risks: [], links: links.map(([from, to]) => ({ from, to })),
+      components: components.map((c) => ({ label: String(c.id), status: "new", ...c })),
+    } } },
+  ];
+  writeFileSync(join(ctx.runsDir, runId, "run.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  runInfo.set(runId, { status, graph: "implement-ticket", name: runId, goal: runId });
+}
+
+describe("Review (HOW-116)", () => {
+  test("ready opens Review: the summary, every marker in words, both lanes even when empty, unassigned as a gap", async () => {
+    const id = await approvedFeature("Reviewed");
+    addChild("c1", id, ["api", "db"], "done", [{ id: "handler", feature_box: "api" }, { id: "mystery" }]);
+    const { Canvas, seen } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-tab")).toBe("review");
+    expect(el.querySelector('[data-slot="where-summary"]')!.textContent).toBe("1 of 2 boxes built · 1 drawn link missing · 1 unassigned");
+    // the band: the figure, and BOTH lanes drawn though empty ("Nothing here")
+    const band = el.querySelector('[data-slot="untagged-band"]')!;
+    expect(band.querySelector('[data-slot="untagged-figure"]')!.textContent).toContain("1 of 2 parts of this change has no box (50%)");
+    expect(band.querySelector('[data-slot="lane-check"]')!.textContent).toContain("Nothing here");
+    expect(band.querySelector('[data-slot="lane-internal"]')!.textContent).toContain("Nothing here");
+    expect(band.querySelector('[data-slot="lane-unassigned"]')!.className).toContain("border-dashed");
+    // outside the picture and unassigned listed apart in the panel
+    expect(el.querySelector('[data-slot="where-unassigned"]')!.textContent).toContain("mystery");
+    expect(el.querySelector('[data-slot="where-outside"]')!.textContent).not.toContain("mystery");
+    // the canvas gets the lens: DB not built (dashed outline), the API → DB link not built (dashed path)
+    const last = seen.at(-1)!;
+    expect(last.marks!.map((m) => `${m.kind}:${m.elementId ?? ""}`).sort()).toEqual(["dashed-outline:e-db", "path-dash:e-ar"]);
+    // DESIGN.md: no amber anywhere on Review
+    expect(el.innerHTML).not.toContain("--attention");
+  });
+
+  test("the figure stays visible at 1024 with the panel a closed drawer (S3 point 1)", async () => {
+    const id = await approvedFeature("Narrow review");
+    addChild("c1", id, ["api"], "done", [{ id: "h", feature_box: "api" }, { id: "t", feature_box: "none", none_kind: "check" }]);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    expect(el.querySelector('[data-screen="feature"]')!.getAttribute("data-panel")).toBe("drawer");
+    expect(el.querySelector('[data-slot="feature-panel"]')).toBeNull();
+    expect(el.querySelector('[data-slot="canvas-region"] [data-slot="untagged-figure"]')!.textContent).toContain("1 of 2 parts");
+    expect(el.querySelector('[data-slot="lane-check"]')!.getAttribute("data-count")).toBe("1");
+  });
+
+  test("nothing finished yet: FCD-3's empty state", async () => {
+    const id = await approvedFeature("Waiting review");
+    addRun("c1", id, ["api"], "running");
+    const fake = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={fake.Canvas} />);
+    await act(async () => { el.querySelector<HTMLElement>('[role="tab"][id$="review"], [role="tab"]:nth-child(3)')!.click(); });
+    for (let i = 0; i < 4; i++) await act(async () => { await Bun.sleep(10); });
+    expect(el.querySelector('[data-slot="review-panel"]')!.textContent).toContain("Nothing to compare yet: no run has finished.");
+    // said on the canvas region too (a shut drawer at 1024px), and no box is marked "not touched"
+    expect(el.querySelector('[data-slot="canvas-region"] [data-slot="review-nothing-yet"]')!.textContent).toContain("1 run is still building.");
+    const last = fake.seen[fake.seen.length - 1]!;
+    expect(last.readOnly).toBe(true);
+    expect(last.marks ?? []).toHaveLength(0);
+    expect(last.overlay ?? []).toHaveLength(0);
+  });
+
+  test("Present: P enters Focus with only built / not built / not drawn; arrows step and caption the reached box; Esc leaves", async () => {
+    const id = await approvedFeature("Presented");
+    // a decision pinned on DB, the box the one link reaches
+    await act(async () => { await handleFeatureRoute(new Request(`http://x/api/features/${id}/decisions`, { method: "POST", body: JSON.stringify({ text: "Keep it in Postgres", tradeoff: "No new store to run", boxes: ["db"] }) }), new URL(`http://x/api/features/${id}/decisions`), ctx); });
+    addChild("c1", id, ["api"], "done", [{ id: "h", feature_box: "api" }, { id: "x" }]);
+    const { Canvas, seen } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    const present = allShortcuts().find((s) => s.id === "feature.present")!;
+    await act(async () => { present.run!(); });
+    expect(el.querySelector('[data-slot="present-line"]')!.textContent).toContain("Step 1 of 1");
+    expect(el.querySelector('[data-slot="present-line"]')!.textContent).toContain("Every link, in the order it was bound");
+    expect(document.documentElement.dataset.runFocus).toBe("1");
+    const marks = seen.at(-1)!.marks!;
+    // no unassigned lanes, no not-planned dims, no dashed outlines — the step's arrow and its note
+    expect(marks.map((m) => m.kind).sort()).toEqual(["note", "path-dash", "path-strong"]);
+    expect(el.querySelector('[data-slot="lane-unassigned"]')).toBeNull();
+    expect(el.querySelector('[data-slot="untagged-figure"]')).not.toBeNull();
+    const note = marks.find((m) => m.kind === "note")!;
+    expect(note.elementId).toBe("e-db");
+    const noteHost = document.createElement("div");
+    document.body.appendChild(noteHost);
+    const r2 = createRoot(noteHost);
+    await act(async () => { r2.render(<>{note.caption}</>); });
+    expect(noteHost.textContent).toContain("Keep it in Postgres");
+    expect(noteHost.textContent).toContain("No new store to run");
+    act(() => r2.unmount()); noteHost.remove();
+    // Esc leaves Present and Focus together
+    const uninstall = installShortcuts();
+    try { await act(async () => { document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); }); } finally { uninstall(); }
+    expect(el.querySelector('[data-slot="present-line"]')).toBeNull();
+    expect(document.documentElement.dataset.runFocus).toBeUndefined();
+  });
+
+  test("Export ADR asks the canvas for its PNG and saves the markdown and the picture", async () => {
+    const id = await approvedFeature("Exported");
+    addChild("c1", id, ["api"], "done", [{ id: "h", feature_box: "api" }]);
+    const saved: string[] = [];
+    const realCreate = URL.createObjectURL, realClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = () => "blob:x";
+    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { saved.push(this.download); };
+    try {
+      const { Canvas, calls } = fakeCanvas();
+      await mount(<FeaturePage id={id} Canvas={Canvas} />);
+      const exp = allShortcuts().find((s) => s.id === "feature.export-adr")!;
+      await act(async () => { exp.run!(); await Bun.sleep(10); });
+      expect(calls).toContain("exportPng");
+      expect(saved).toEqual([`${id}-adr.md`, `${id}-revision-1.png`]);
+    } finally {
+      URL.createObjectURL = realCreate;
+      HTMLAnchorElement.prototype.click = realClick;
+    }
+  });
+
+  test("ticket comment: at 1024 a disabled Approve names the problem count and opens the drawer at Approval", async () => {
+    const id = feature("Broken narrow");
+    const h = await drawn(id, [rect("e-api"), rect("e-db", 300), arrow("e-ar", "e-api", "e-db")]);
+    bindBox(ctx.featuresDir, id, { element_id: "e-api", name: "API" });
+    bindBox(ctx.featuresDir, id, { element_id: "e-db", name: "DB" });
+    expect(bindLink(ctx.featuresDir, id, { element_id: "e-ar" }).status).toBe(200);
+    // the far end comes loose: one problem
+    await drawn(id, [rect("e-api"), rect("e-db", 300), arrow("e-ar", "e-api", null)], h);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const btn = el.querySelector<HTMLButtonElement>('[data-slot="approve"]')!;
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    expect(btn.getAttribute("aria-label")).toContain("1 problem to fix, open the panel");
+    await act(async () => { btn.click(); await Bun.sleep(30); });
+    expect(document.querySelector('[data-slot="approval-section"]')).not.toBeNull();
   });
 });

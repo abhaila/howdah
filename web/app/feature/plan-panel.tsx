@@ -146,6 +146,8 @@ export function PlanPanel({ view, scene, selection, api, flush, onChanged, bindR
       {notice}
       {error && <FieldError>{error}</FieldError>}
 
+      {/* HOW-116 (ticket comment): a disabled Approve at 1024px opens the drawer HERE */}
+      <div data-slot="approval-section" className="scroll-mt-4">
       <Section title={rev ? `Revision ${rev.revision + 1}` : "Approval"}>
         {readOnly ? (
           <Hint>This feature is closed. Reopen it from More to change the drawing.</Hint>
@@ -174,6 +176,7 @@ export function PlanPanel({ view, scene, selection, api, flush, onChanged, bindR
           </div>
         )}
       </Section>
+      </div>
 
       {!readOnly && action && (
         <Section title="Selection">

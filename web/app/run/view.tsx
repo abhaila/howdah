@@ -510,7 +510,9 @@ export function RunView({ id, graceMs = OPEN_GRACE_MS }: { id: string; graceMs?:
   const [detail, setDetail] = useState<DetailDto | null>(null);
   // HOW-25: Chat leads. The thing that needs interacting with — the agent's question — lives
   // in the conversation, and the ticket was filed because it had nowhere to be seen.
-  const [tab, setTab] = useState<RunTab>("chat");
+  // HOW-116: a feature's Review links a finished run with no change map straight to its Report
+  // (`?tab=report`), where "Map this change" is
+  const [tab, setTab] = useState<RunTab>(() => (typeof location !== "undefined" && new URLSearchParams(location.search).get("tab") === "report" ? "report" : "chat"));
   const [picked, setPicked] = useState<string | null>(null);
   const [liveGit, setLiveGit] = useState<LiveGit | null>(null);
   const [missing, setMissing] = useState(false);

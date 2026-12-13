@@ -865,6 +865,14 @@ Break one of these and the design stops working, so check them before changing t
   its workspace (required with a feature) and the boxes it changes (`[]` allowed, never
   forced) and its neighbours. runs:launch tags each child through `featureInput`, the one way
   a run is tagged.
+  HOW-116: REVIEW IS READ FROM THE TAGS AS GIVEN. The Review tab folds the finished children's
+  `change_map` through `whereFold`. That is the same `featureRuns` lineage, never a second way
+  to find runs. The lane of a part with no box is the report's `none_kind`, never a guess from
+  a file name. An untagged part is a gap, kept apart from the lanes. A neighbour named with no
+  bound link between is "link unproven", never "built, not drawn". Map proof
+  (`GET /api/features/:id/proof`, `web/feature-proof.ts`) maps each workspace at its run's own
+  commit and shows the map's tier unchanged. Present (`P`) and Export ADR (`core/feature-adr.ts`)
+  live under More on Review.
 
 ### Module map
 

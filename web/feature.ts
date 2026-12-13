@@ -35,21 +35,23 @@
  * (finding 2-3). A feature's runs are found by reading ONLY the first line of each run log —
  * `run-started`, which never changes — cached by run id (finding 4-1), through `featureRunTag`.
  */
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import {
-  approvalProblems, BOXABLE, boxSlugFor, byUrgency, canonicalScene, dataUrlBytes, FEATURE_ID, featureRunTag, foldFeature,
+  approvalProblems, BOXABLE, boxSlugFor, byUrgency, canonicalScene, dataUrlBytes, driftCount, FEATURE_ID, featureRunTag, filesOf, foldFeature,
   latestRevision, newFeatureId, phaseOf, PLAN_GRAPH, planFeatureInput, planRunId, planWork, resolvePicture, rollupStatus, sceneHash, sha256Hex, snapshotOf, unapprovedChanges,
-  type ApprovalProblem, type FeatureRunStatus, type FeatureRunTag, type FeatureState, type FileRef, type Phase, type Picture,
-  type SceneElement, type UnapprovedChange,
+  whereFold, whereSummary,
+  type ApprovalProblem, type ChildState, type FeatureRunStatus, type FeatureRunTag, type FeatureState, type FileRef, type Phase, type Picture,
+  type SceneElement, type UnapprovedChange, type WhereChild, type WhereResult,
 } from "../core/feature";
+import { asChangeMap, CHANGE_MAP_KEY } from "../core/run-report";
 import type { FeatureEvent, LoggedFeatureEvent } from "../log/feature-events";
 import { EventLog, readLog } from "../log/write";
 import { launchArgs, type LaunchRequest } from "../core/launch-args";
 import { normalizeRunName } from "../core/run-name";
 import { currentProposal, findDecision } from "../engine/slice-decision";
 import { parkSummary } from "../core/park-summary";
-import { deriveStatus } from "./derive";
+import { deriveContextTable, deriveStatus } from "./derive";
 
 // ---------------------------------------------------------------------------------------
 // paths
@@ -569,6 +571,8 @@ export interface FeatureCtx {
   repoNames?: () => string[];
   /** HOW-115: the spawn seam for the plan's launch (ServerOpts.spawnRun) */
   spawnRun?: (argv: string[]) => void;
+  /** HOW-116 (R16): workspace name → its path, so each child's map proof is grouped per repo */
+  workspacePaths?: () => Record<string, string>;
 }
 
 /** HOW-115: a proposed slice as the Feature page draws it — which boxes it names */
@@ -598,8 +602,8 @@ export interface FeatureSummary {
   waiting: number;
   updated: string | null;
   closed: boolean;
-  /** FC-6's drift count arrives with the Where lens (HOW-116) */
-  drift: null;
+  /** HOW-116 (FCD-2): the Where lens's neutral drift count (core/feature.ts `driftCount`); null before any revision */
+  drift: number | null;
 }
 
 export interface FeatureView {
@@ -631,6 +635,29 @@ export interface FeatureView {
    * row and the header link to it. The words only; the card itself stays in the run.
    */
   planAsk: PlanAsk | null;
+  /** HOW-116: the Where lens (Review), or null before the first approved revision */
+  where: WhereView | null;
+}
+
+/** a rectangle in SCENE coordinates; the canvas host converts it with its own scroll and zoom */
+export interface SceneRect { x: number; y: number; width: number; height: number }
+
+/**
+ * HOW-116: FC-6's fold plus what the page needs to draw it — run names, each component's label
+ * and files, a ghost rectangle per removed box (R7), and the UNBOUND arrows of the approved
+ * drawing an unproven link can be captioned on (R8). Derived on every read; nothing is stored.
+ */
+export interface WhereView extends WhereResult {
+  /** FCD-1's summary sentence */
+  summary: string;
+  drift: number;
+  runs: Record<string, { name: string; status: FeatureRunStatus; workspace: string | null }>;
+  /** run id → component id → what the panel says about it */
+  components: Record<string, Record<string, { label: string; status: string | null; files: string[] }>>;
+  /** R7: a box removed after build, at its last known place (the newest revision's scene that had it) */
+  ghosts: Array<{ slug: string; name: string; rect: SceneRect | null }>;
+  /** R8: an unbound arrow in the approved drawing joining an unproven link's two boxes */
+  unprovenArrows: Array<{ from: string; to: string; element_id: string }>;
 }
 
 export interface PlanAsk {
@@ -706,7 +733,9 @@ export function featureName(featuresDir: string, id: string): string | null {
 export function featureRuns(ctx: FeatureCtx, id: string): FeatureRunView[] {
   if (!existsSync(ctx.runsDir)) return [];
   const out: FeatureRunView[] = [];
-  for (const runId of readdirSync(ctx.runsDir)) {
+  // sorted: readdir order is the filesystem's (name order on APFS, hash order on ext4), and the
+  // Review tab and map proof list runs in this order, so it must not depend on the machine
+  for (const runId of readdirSync(ctx.runsDir).sort()) {
     const tag = runTag(ctx.runsDir, runId);
     if (!tag || tag.feature !== id) continue;
     const info = ctx.runInfo(runId);
@@ -732,7 +761,7 @@ export function listFeatures(ctx: FeatureCtx): FeatureSummary[] {
     out.push({
       id, name: state.name || id, phase: phaseOf(state, runs), workspaces: state.workspaces,
       rollup: rollupStatus(runs.map((r) => r.status)), waiting: runs.filter((r) => r.status === "needs-input").length,
-      updated: state.updated, closed: state.closed, drift: null,
+      updated: state.updated, closed: state.closed, drift: state.revisions.length > 0 ? driftCount(whereFold(state.revisions, whereChildren(ctx, runs))) : null,
     });
   }
   return sortFeatures(out);
@@ -774,7 +803,121 @@ export function featureView(ctx: FeatureCtx, id: string): FeatureView {
     launch,
     proposal: launch?.state === "launched" ? openProposal(ctx.runsDir, launch.run_id) : null,
     planAsk: launch?.state === "launched" ? planAsk(ctx.runsDir, launch.run_id) : null,
+    where: rev ? whereView(ctx, id, state, runs) : null,
   };
+}
+
+// ---------------------------------------------------------------------------------------
+// HOW-116: the Where lens (FC-6, R7, R8; S3 "What this means for the build" → PR 2)
+
+interface ChildRead {
+  map: WhereChild["map"];
+  labels: Record<string, { label: string; status: string | null; files: string[] }>;
+  cwd: string | null;
+  repo: boolean;
+  head: string | null;
+}
+
+/** run id → what its log said, keyed by the log's size and mtime: a finished run never changes */
+const childCache = new Map<string, { stamp: string; read: ChildRead }>();
+
+/**
+ * One child's change_map — the WRITTEN, unveiled `change_map` value (web/derive.ts
+ * deriveContextTable, the context table the Context tab shows) through asChangeMap — and where it
+ * worked: `run-started.cwd` and the last `reconciled` git head, for the 2c map proof.
+ */
+export function readChild(runsDir: string, runId: string): ChildRead {
+  const path = runLogOf(runsDir, runId);
+  let stamp = "";
+  try { const st = statSync(path); stamp = `${st.size}:${st.mtimeMs}`; } catch { return { map: null, labels: {}, cwd: null, repo: false, head: null }; }
+  const key = `${runsDir}\0${runId}`;
+  const hit = childCache.get(key);
+  if (hit && hit.stamp === stamp) return hit.read;
+  const events = readLog(path);
+  const entry = deriveContextTable(events).find((c) => c.key === CHANGE_MAP_KEY);
+  const cm = entry && entry.written && !entry.veiled ? asChangeMap(entry.value) : null;
+  const started = events.find((e) => e.type === "run-started");
+  let head: string | null = null;
+  for (const e of events) if (e.type === "reconciled" && e.git.head) head = e.git.head;
+  const read: ChildRead = {
+    map: cm ? {
+      components: cm.components.map((c) => ({ id: c.id, status: c.status, label: c.label, how: c.how ?? [], ...(c.feature_box ? { feature_box: c.feature_box } : {}), ...(c.none_kind ? { none_kind: c.none_kind } : {}) })),
+      links: cm.links.map((l) => ({ from: l.from, to: l.to })),
+    } : null,
+    labels: Object.fromEntries((cm?.components ?? []).map((c) => [c.id, { label: c.label, status: c.status ?? null, files: filesOf(c) }])),
+    cwd: started?.type === "run-started" ? started.cwd ?? null : null,
+    repo: started?.type === "run-started" ? started.folder_kind === "repo" : false,
+    head,
+  };
+  childCache.set(key, { stamp, read });
+  return read;
+}
+
+/** FC-6's child state from the run's status: done → succeeded, terminally failed → failed, else running */
+export const childState = (s: FeatureRunStatus): ChildState => (s === "done" ? "succeeded" : s === "failed-terminal" ? "failed" : "running");
+
+/**
+ * The children FC-6 judges: every run featureRuns found except the plan run (it plans every box
+ * and builds none). featureRuns stays the ONE way a feature's runs are found.
+ */
+export function whereChildren(ctx: Pick<FeatureCtx, "runsDir">, runs: readonly FeatureRunView[]): WhereChild[] {
+  return runs.filter((r) => r.graph !== PLAN_GRAPH).map((r) => ({ run: r.id, boxes: r.boxes, state: childState(r.status), map: readChild(ctx.runsDir, r.id).map }));
+}
+
+/** the workspace a run worked in: the configured workspace whose path is its cwd */
+export function workspaceOf(paths: Record<string, string>, cwd: string | null): string | null {
+  if (!cwd) return null;
+  const strip = (p: string) => p.replace(/\/+$/, "");
+  for (const [name, path] of Object.entries(paths)) if (strip(path) === strip(cwd)) return name;
+  return null;
+}
+
+const rectOf = (el: SceneElement | undefined): SceneRect | null =>
+  el && typeof el.x === "number" && typeof el.y === "number" ? { x: el.x, y: el.y, width: Math.max(0, el.width ?? 0), height: Math.max(0, el.height ?? 0) } : null;
+
+export function whereView(ctx: FeatureCtx, id: string, state: FeatureState, runs: readonly FeatureRunView[]): WhereView {
+  const children = whereChildren(ctx, runs);
+  const w = whereFold(state.revisions, children);
+  const paths = ctx.workspacePaths?.() ?? {};
+  const rev = latestRevision(state)!;
+  const approved = sceneOf(ctx.featuresDir, id, rev.scene_hash).scene;
+
+  // R7: the newest revision that still had the slug places its ghost, from that revision's scene
+  const ghosts = w.removedAfterBuild.map(({ slug }) => {
+    for (let i = state.revisions.length - 1; i >= 0; i--) {
+      const r = state.revisions[i]!;
+      const b = r.boxes.find((x) => x.slug === slug);
+      if (!b) continue;
+      const scene = sceneOf(ctx.featuresDir, id, r.scene_hash).scene;
+      return { slug, name: b.name, rect: rectOf(scene?.elements.find((e) => e.id === b.element_id && e.isDeleted !== true)) };
+    }
+    return { slug, name: slug, rect: null };
+  });
+
+  // R8: an UNBOUND arrow whose ends the drawing attaches to the two boxes of an unproven link
+  const elementOf = new Map(rev.boxes.map((b) => [b.slug, b.element_id]));
+  const bound = new Set(rev.links.map((l) => l.element_id));
+  const arrows = (approved?.elements ?? []).filter((e) => e.type === "arrow" && e.isDeleted !== true && !bound.has(e.id));
+  const unprovenArrows: WhereView["unprovenArrows"] = [];
+  for (const u of w.unprovenLinks) {
+    const a = elementOf.get(u.from), b = elementOf.get(u.to);
+    const hit = arrows.find((e) => {
+      const s = e.startBinding?.elementId, t = e.endBinding?.elementId;
+      return (s === a && t === b) || (s === b && t === a);
+    });
+    if (hit) unprovenArrows.push({ from: u.from, to: u.to, element_id: hit.id });
+  }
+
+  const byId = new Map(runs.map((r) => [r.id, r]));
+  const runsOut: WhereView["runs"] = {};
+  const components: WhereView["components"] = {};
+  for (const c of children) {
+    const r = byId.get(c.run)!;
+    const read = readChild(ctx.runsDir, c.run);
+    runsOut[c.run] = { name: r.name, status: r.status, workspace: workspaceOf(paths, read.cwd) };
+    components[c.run] = read.labels;
+  }
+  return { ...w, summary: whereSummary(w), drift: driftCount(w), runs: runsOut, components, ghosts, unprovenArrows };
 }
 
 /** the plan run's standing ask, summarised the way the Runs list and the inbox say it; null when none */
@@ -855,6 +998,8 @@ export async function handleFeatureRoute(req: Request, url: URL, ctx: FeatureCtx
   const dir = ctx.featuresDir;
 
   if (sub === "" && req.method === "GET") return json(featureView(ctx, id));
+  // HOW-116 (FC-6 2c): the map proof — its own route, so an extraction never holds up the page's poll
+  if (sub === "proof" && req.method === "GET") return json(await (await import("./feature-proof")).featureProof(ctx, id));
   if (sub === "scene" && req.method === "GET") return respond(loadScene(dir, id, url.searchParams.get("hash")));
   if (sub === "scene" && req.method === "PUT") return respond(await saveScene(dir, id, (await readBody(req)) as unknown as SaveSceneBody));
   if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
