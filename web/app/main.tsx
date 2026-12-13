@@ -17,7 +17,7 @@ import "./globals.css";
 import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Rows3, Plus, Workflow, Settings as SettingsIcon, Library, FileDiff, BellRing, Sun, Moon, Monitor, Search, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Rows3, Plus, Workflow, Shapes, Settings as SettingsIcon, Library, FileDiff, BellRing, Sun, Moon, Monitor, Search, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import type { ProposalView } from "../../prompts/proposals";
 import type { InboxItem } from "../../engine/attention-inbox";
 import type { ReadyItem } from "../draft";
@@ -49,7 +49,8 @@ import { AttentionInbox } from "./screens/attention";
 import { DraftReview } from "./screens/draft-review";
 import { NotFound } from "./screens/not-found";
 import { Gallery } from "./screens/gallery";
-import { CanvasSpike } from "./screens/canvas-spike";
+import { FeaturesList } from "./screens/features";
+import { FeaturePage, featureRoute } from "./screens/feature";
 
 const THEMES = ["dark", "light", "system"] as const;
 type Theme = (typeof THEMES)[number];
@@ -186,9 +187,11 @@ export function App() {
   // HOW-68: every primitive in every state. Not in the nav — it is reached from the palette —
   // and it is what tools/visual shoots to check the component layer in both themes.
   const isGallery = route === "/dev/components";
-  // HOW-110: the Excalidraw spike (docs/designs/feature-canvas-s1.md). Reached the same way;
-  // the canvas inside it is a lazily loaded chunk, so this branch costs the shell a stub.
-  const isCanvasSpike = route === "/dev/canvas";
+  // HOW-114: Features (docs/designs/feature-canvas.md). The Feature page's drawing is the
+  // Excalidraw host bundle, loaded by URL from feature/canvas-loader.tsx, so this costs the shell
+  // only the loader. HOW-110's /dev/canvas spike is retired into it.
+  const isFeatures = route === "/features";
+  const featureId = featureRoute(route);
 
   // how many drafts are waiting for you to look — R2's whole point is that you look, so a
   // count that goes stale after an accept is worse than no count: it is a live-looking lie
@@ -254,6 +257,7 @@ export function App() {
     { id: "shortcuts", scope: "Anywhere", label: "Keyboard shortcuts", keys: "?", keywords: "help keys", run: () => setSheetOpen(true) },
     { id: "go.runs", scope: "Anywhere", label: "Go to Runs", keys: "g r", run: () => navigate("/") },
     { id: "go.attention", scope: "Anywhere", label: "Go to Needs you", keys: "g n", keywords: "attention inbox waiting", run: () => navigate("/attention") },
+    { id: "go.features", scope: "Anywhere", label: "Go to Features", keys: "g f", keywords: "canvas drawing plan", run: () => navigate("/features") },
     { id: "go.graphs", scope: "Anywhere", label: "Go to Graphs", keys: "g g", run: () => navigate("/graphs") },
     { id: "go.prompts", scope: "Anywhere", label: "Go to Prompts", keys: "g p", run: () => navigate("/prompts") },
     { id: "go.proposals", scope: "Anywhere", label: "Go to Proposals", keys: "g o", keywords: "revisions", run: () => navigate("/proposals") },
@@ -264,7 +268,6 @@ export function App() {
     { id: "theme", scope: "Anywhere", label: `Switch theme to ${nextTheme}`, keywords: "dark light system appearance toggle", run: () => setTheme(nextTheme) },
     { id: "layers.escape", scope: "Layers", label: "Close the topmost: menu, dialog, detail panel, drawer", keys: "escape", passive: true },
     { id: "dev.gallery", scope: "Developer", label: "Component gallery", keywords: "primitives design system dev", run: () => navigate("/dev/components") },
-    { id: "dev.canvas", scope: "Developer", label: "Excalidraw spike", keywords: "feature canvas drawing dev", run: () => navigate("/dev/canvas") },
   ]);
 
   return (
@@ -279,6 +282,7 @@ export function App() {
             counts={[{ n: waiting, what: "waiting on you" }, { n: ready, what: "ready to review", quiet: true }]}
           />
           <NavItem href="/new" icon={<Plus size={15} />} label="New run" keys="c" active={isNew} collapsed={collapsed} />
+          <NavItem href="/features" icon={<Shapes size={15} />} label="Features" keys="g f" active={isFeatures || featureId !== null} collapsed={collapsed} />
           <NavItem href="/graphs" icon={<Workflow size={15} />} label="Graphs" keys="g g" active={isGraphs || !!buildMatch} collapsed={collapsed} />
           <NavItem href="/prompts" icon={<Library size={15} />} label="Prompts" keys="g p" active={!!promptMatch} collapsed={collapsed} />
           <NavItem
@@ -319,7 +323,8 @@ export function App() {
             : promptMatch ? <PromptsScreen selected={promptMatch[1] ? decodeURIComponent(promptMatch[1]) : null} />
             : proposalMatch ? <ProposalsScreen selected={proposalMatch[1] ? decodeURIComponent(proposalMatch[1]) : null} />
             : isGallery ? <Gallery />
-            : isCanvasSpike ? <CanvasSpike />
+            : isFeatures ? <FeaturesList />
+            : featureId !== null ? <FeaturePage key={featureId} id={featureId} />
             : isRuns ? <RunsList />
             : <NotFound path={path} onOpenPalette={() => setPaletteOpen(true)} />}
         </main>

@@ -76,7 +76,7 @@ const R = {
 const EMPTY = process.env.HOWDAH_EMPTY_BASE ?? `http://localhost:${Number(process.env.HOWDAH_VISUAL_PORT ?? 4799) + 1}`;
 
 const audits = {};
-/** HOW-110: what the /dev/canvas step measured — overlay drift, the Esc order, the palette, the theme */
+/** HOW-110/HOW-114: what the Feature page's canvas step measured — overlay drift, the Esc order, the palette, the theme */
 const canvas = {};
 /** HOW-110: every request that left the loopback host, from any page of the session */
 const offHost = [];
@@ -93,10 +93,12 @@ const AUDIT = () => {
   const inView = (e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
   // Two things that clip or sit off-view BY DESIGN, and were reported as defects:
   //   a visually-hidden label (`sr-only`: a 1px box clipping its own text, for screen readers);
-  //   React Flow's canvas — a pannable viewport whose content is meant to extend past the pane
+  //   React Flow's canvas, and the Feature page's drawing — a pannable viewport whose content is meant to extend past the pane
   //   and is reached by panning, zooming and "Show the whole graph", not by a scrollbar.
   const srOnly = (e) => { for (let n = e; n && n !== document.body; n = n.parentElement) { const s = getComputedStyle(n); if (n.classList.contains("sr-only") || (s.position === "absolute" && s.clip !== "auto" && n.clientWidth <= 1 && n.clientHeight <= 1) || s.clipPath === "inset(50%)") return true; } return false; };
-  const inCanvas = (e) => !!e.closest(".react-flow");
+  // HOW-114: the Feature page's drawing is the same kind of viewport — Excalidraw's canvas and the
+  // glyph overlay positioned on it, where a box (and its glyph) past the edge is reached by panning
+  const inCanvas = (e) => !!e.closest(".react-flow, [data-slot=feature-canvas]");
   const exempt = (e) => srOnly(e) || inCanvas(e);
   // a control that is switched off: exempt from WCAG contrast, and counted separately so a
   // contrast FAILURE means live text
@@ -283,32 +285,47 @@ function mk(page, theme, suffix = "") {
   return { go, snap, step, tab, dialog };
 }
 
+/** HOW-114: the seed's features (seed.ts section R), by the state each one is in (FCD-3) */
+const FEAT = {
+  empty: "team-billing-fc0001", bound: "sso-account-linking-fc0002", blocked: "usage-alerts-fc0003",
+  unapproved: "invoice-exports-fc0004", corrupt: "audit-trail-fc0005", building: "checkout-redesign-fc0006",
+  closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
+};
+/** open a feature on a tab, and wait for its drawing (or the state that stands in for it) */
+async function openFeature(page, go, id, tabName) {
+  await page.addInitScript(([k, t]) => { try { sessionStorage.setItem(k, t); } catch {} }, [`howdah.feature.${id}.tab`, tabName]);
+  await go(`/features/${id}`);
+  await page.waitForSelector("[data-screen=feature] [data-slot=feature-canvas] .excalidraw, [data-slot=scene-unreadable], [data-slot=build-empty], [data-slot=canvas-failed]", { timeout: 15000 });
+  // Excalidraw re-measures hand-written seed text when it loads, which is an edit, and autosave
+  // saves it after 2 s idle: shoot the state the page settles in, not the save on the way
+  await page.waitForFunction(() => document.querySelector("[data-slot=save-status]")?.getAttribute("data-state") !== "saving", null, { timeout: 6000 }).catch(() => {});
+}
+
 /**
- * HOW-110: the Excalidraw spike at /dev/canvas (docs/designs/feature-canvas-s1.md). Shoots the
- * trimmed canvas, then measures what the note reports: the overlay glyph's drift through a pan
- * and a zoom (FCD-7), the colour picker with no amber in it (FCD-8), the theme following the
- * viewer's (FCD-8), single keys staying with the canvas and ⌘K still opening the palette (FC-2),
- * and Esc unwinding one step per press (FCD-12). A broken promise is a failed step.
+ * HOW-110's canvas measurements, moved from the retired /dev/canvas onto the Feature page
+ * (HOW-114): single keys staying with the canvas and ⌘K still opening the palette (FC-2), Esc
+ * unwinding one step per press (FCD-12), the colour picker with no amber in it and the theme
+ * following the viewer's (FCD-8) — on Plan, where the drawing is editable — and the status
+ * glyph's drift through a pan and a zoom (FCD-7) on Build, where the glyphs are. A broken
+ * promise is a failed step.
  */
 async function canvasStep(page, { go, snap, step }, theme, suffix, aud) {
-  const key = `${theme}-dev-canvas${suffix}`;
-  await step("dev-canvas", async () => {
+  const key = `${theme}-feature-canvas${suffix}`;
+  await step("feature-canvas", async () => {
     const m = (canvas[key] = {});
-    await go("/dev/canvas");
-    await page.waitForSelector("[data-slot=feature-canvas] .excalidraw", { timeout: 15000 });
-    await page.waitForFunction(() => document.querySelector("[data-slot=feature-canvas]")?.dataset.driftMax !== undefined, null, { timeout: 8000 });
-    await snap("dev-canvas", { ...aud, wait: 600 });
+    const path = `/features/${FEAT.scratch}`;
+    await openFeature(page, go, FEAT.scratch, "plan");
     const frame = page.locator("[data-slot=feature-canvas]");
     const fb = await frame.boundingBox();
-    const empty = { x: fb.x + fb.width * 0.75, y: fb.y + fb.height * 0.7 };
+    const empty = { x: fb.x + fb.width * 0.8, y: fb.y + fb.height * 0.85 };
     const esc = async () => { await page.keyboard.press("Escape"); await page.waitForTimeout(120); return page.evaluate(() => ({ step: document.querySelector("[data-slot=esc-step]")?.textContent, level: document.querySelector("[data-slot=feature-canvas]")?.dataset.escLevel, onFrame: document.activeElement?.getAttribute("data-slot") === "feature-canvas" })); };
 
     // FC-2: a single key belongs to the canvas; Howdah's "c" (New run) must not fire
     await page.mouse.click(empty.x, empty.y);
     await page.keyboard.press("c");
     await page.waitForTimeout(200);
-    m.singleKeyStayed = new URL(page.url()).pathname === "/dev/canvas";
-    if (!m.singleKeyStayed) { failures.push(`${key}: "c" over the canvas navigated to ${page.url()}`); await go("/dev/canvas"); await page.waitForSelector("[data-slot=feature-canvas] .excalidraw"); }
+    m.singleKeyStayed = new URL(page.url()).pathname === path;
+    if (!m.singleKeyStayed) { failures.push(`${key}: "c" over the canvas navigated to ${page.url()}`); await openFeature(page, go, FEAT.scratch, "plan"); }
     // …and ⌘K still opens the palette over it
     await page.mouse.click(empty.x, empty.y);
     await page.keyboard.press("ControlOrMeta+k");
@@ -317,42 +334,25 @@ async function canvasStep(page, { go, snap, step }, theme, suffix, aud) {
     if (!m.paletteOverCanvas) failures.push(`${key}: ⌘K over the canvas did not open the palette`);
     await page.keyboard.press("Escape");
 
-    // FCD-12: tool → select → frame, then selection → frame, one step per press
+    // FCD-12: tool → select → frame, then (popup →) selection → frame, one step per press
     await page.mouse.click(empty.x, empty.y);
     await page.keyboard.press("r");
     m.escTool = [await esc(), await esc()];
-    const glyph = await page.locator("[data-slot=overlay-glyph]").boundingBox();
-    const corner = { x: glyph.x + glyph.width / 2 - 16, y: glyph.y + glyph.height / 2 + 16 };
     await page.mouse.click(empty.x, empty.y);
-    await page.mouse.click(corner.x - 80, corner.y);
+    await page.keyboard.press("ControlOrMeta+a"); // select everything: a selection without guessing where a box is drawn
     await page.waitForTimeout(150);
     m.selectedLevel = await page.evaluate(() => document.querySelector("[data-slot=feature-canvas]")?.dataset.escLevel);
-    // FCD-8: the stroke picker, with the box selected — no yellow, orange or bronze swatch
+    // FCD-8: the stroke picker, with the boxes selected — no yellow, orange or bronze swatch
     await page.getByTitle("Show stroke color picker").click();
     await page.waitForTimeout(300);
-    await snap("dev-canvas-colour-picker", { audit: true, wait: 200 });
+    await snap("feature-canvas-colour-picker", { audit: true, wait: 200 });
     m.amberSwatches = await page.evaluate(() => [...document.querySelectorAll(".excalidraw .color-picker__button")].filter((e) => e.getBoundingClientRect().width > 0 && /yellow|orange|bronze|#f08c00|#ffec99/i.test(`${e.getAttribute("title")} ${e.getAttribute("aria-label")}`)).map((e) => e.getAttribute("title")));
     if (m.amberSwatches.length) failures.push(`${key}: amber swatches visible: ${m.amberSwatches.join(", ")}`);
     m.escSelection = [await esc(), await esc(), await esc()];
     const want = ["tool back to select", "focus out to the frame", "popup closed", "selection cleared", "focus out to the frame"];
     const got = [...m.escTool, ...m.escSelection].map((r) => r.step);
     if (JSON.stringify(got) !== JSON.stringify(want)) failures.push(`${key}: Esc order ${JSON.stringify(got)}`);
-    await snap("dev-canvas-esc-on-frame");
-
-    // FCD-7: the glyph follows the box through a pan and a zoom
-    await frame.evaluate((f) => { f.dataset.driftMax = "0"; });
-    await page.mouse.move(empty.x, empty.y);
-    for (let i = 0; i < 30; i++) { await page.mouse.wheel(-12, -8); await page.waitForTimeout(16); } // right and down: the box stays in view at 1024
-    m.driftPanMax = Number(await frame.getAttribute("data-drift-max"));
-    await frame.evaluate((f) => { f.dataset.driftMax = "0"; });
-    await page.keyboard.down("Control");
-    for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, i < 10 ? -40 : 60); await page.waitForTimeout(16); }
-    await page.keyboard.up("Control");
-    await page.waitForTimeout(200);
-    m.driftZoomMax = Number(await frame.getAttribute("data-drift-max"));
-    m.zoomAfter = (await page.locator(".excalidraw .reset-zoom-button").textContent())?.trim();
-    await snap("dev-canvas-panned-zoomed");
-    if (!(m.driftPanMax <= 2 && m.driftZoomMax <= 2)) failures.push(`${key}: overlay drift pan ${m.driftPanMax}px zoom ${m.driftZoomMax}px (over 2px)`);
+    await snap("feature-canvas-esc-on-frame");
 
     // FCD-8: the canvas follows the viewer's theme, both ways
     const other = theme === "dark" ? "light" : "dark";
@@ -364,6 +364,122 @@ async function canvasStep(page, { go, snap, step }, theme, suffix, aud) {
     await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
     await page.waitForTimeout(300);
     if (m.themeAtLoad !== theme || m.themeAfterToggle !== other || (await themeOf()) !== theme) failures.push(`${key}: canvas theme ${m.themeAtLoad} → ${m.themeAfterToggle}, viewer ${theme} → ${other}`);
+
+    // FCD-7: on Build, the glyph follows its box through a pan and a zoom
+    await openFeature(page, go, FEAT.building, "build");
+    const bframe = page.locator("[data-slot=feature-canvas]");
+    await page.waitForFunction(() => document.querySelector("[data-slot=feature-canvas]")?.dataset.driftMax !== undefined, null, { timeout: 8000 });
+    const bb = await bframe.boundingBox();
+    await bframe.evaluate((f) => { f.dataset.driftMax = "0"; });
+    await page.mouse.move(bb.x + bb.width * 0.5, bb.y + bb.height * 0.75);
+    for (let i = 0; i < 30; i++) { await page.mouse.wheel(-6, -4); await page.waitForTimeout(16); }
+    m.driftPanMax = Number(await bframe.getAttribute("data-drift-max"));
+    await bframe.evaluate((f) => { f.dataset.driftMax = "0"; });
+    await page.keyboard.down("Control");
+    for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, i < 10 ? -40 : 60); await page.waitForTimeout(16); }
+    await page.keyboard.up("Control");
+    await page.waitForTimeout(200);
+    m.driftZoomMax = Number(await bframe.getAttribute("data-drift-max"));
+    m.zoomAfter = (await page.locator(".excalidraw .reset-zoom-button").textContent().catch(() => ""))?.trim();
+    await snap("feature-build-panned-zoomed");
+    if (!(m.driftPanMax <= 2 && m.driftZoomMax <= 2)) failures.push(`${key}: overlay drift pan ${m.driftPanMax}px zoom ${m.driftZoomMax}px (over 2px)`);
+  });
+}
+
+/**
+ * HOW-114: the Features list and the Feature page in every in-scope FCD-3 state. `floor` is the
+ * 1024×640 pass, where the panel is a drawer (FCD-11): each state is shot with it shut and open.
+ */
+async function featureSteps(page, { go, snap, step }, aud, floor = false) {
+  await step("features-list", async () => { await go("/features"); await snap("features-list", aud); });
+  await step("features-list-closed", async () => { await go("/features"); await page.getByRole("button", { name: /Closed/ }).click(); await snap("features-list-closed-open"); });
+  await step("features-list-loading", async () => {
+    await page.route("**/api/features", async (r) => { await new Promise((ok) => setTimeout(ok, 4000)); await r.continue().catch(() => {}); });
+    await page.goto(BASE + "/features", { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("[data-slot=features-loading]", { timeout: 3000 });
+    await snap("features-list-loading", { wait: 100 });
+    await page.unroute("**/api/features");
+  });
+  await step("features-new-dialog", async () => { await go("/features"); await page.getByRole("button", { name: /^New feature/ }).click(); await page.waitForSelector("dialog[open]"); await snap("features-new-dialog", aud); await page.keyboard.press("Escape"); });
+  await step("features-empty", async () => { await page.goto(EMPTY + "/features", { waitUntil: "domcontentloaded" }); await page.waitForTimeout(900); await snap("features-empty-home", aud); });
+
+  const states = [
+    ["first-visit", FEAT.empty, ["plan"]],
+    ["bound", FEAT.bound, ["plan"]],
+    ["approve-blocked", FEAT.blocked, ["plan"]],
+    ["unapproved", FEAT.unapproved, ["plan", "build"]],
+    ["scene-unreadable", FEAT.corrupt, ["plan"]],
+    ["building", FEAT.building, ["build", "plan"]],
+    ["closed", FEAT.closed, ["plan"]],
+  ];
+  for (const [name, id, tabs] of states) for (const t of tabs) {
+    await step(`feature-${name}-${t}`, async () => {
+      await openFeature(page, go, id, t);
+      await snap(`feature-${name}-${t}`, { ...aud, wait: 900 });
+      if (floor) {
+        await page.getByRole("button", { name: "Show the panel" }).click();
+        await snap(`feature-${name}-${t}-drawer`, { ...aud, wait: 400 });
+      }
+    });
+  }
+  // a glyph's tooltip lists every run on the box (FCD-10)
+  await step("feature-building-glyph-tooltip", async () => {
+    await openFeature(page, go, FEAT.building, "build");
+    await page.waitForSelector("[data-slot=box-glyph]", { state: "visible", timeout: 8000 });
+    await page.locator("[data-slot=box-glyph][data-status=running]").first().focus();
+    await snap("feature-building-glyph-tooltip", { wait: 500 });
+  });
+  // the canvas chunk is still on its way, and the one that never arrives (FCD-3)
+  await step("feature-canvas-loading", async () => {
+    await page.route("**/canvas/excalidraw-host.js*", async (r) => { await new Promise((ok) => setTimeout(ok, 5000)); await r.continue().catch(() => {}); });
+    await page.goto(BASE + `/features/${FEAT.bound}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("[data-slot=canvas-loading]", { timeout: 4000 });
+    await snap("feature-canvas-loading", { wait: 100 });
+    await page.unroute("**/canvas/excalidraw-host.js*");
+  });
+  await step("feature-canvas-failed", async () => {
+    await page.route("**/canvas/excalidraw-host.js*", (r) => r.abort());
+    await page.goto(BASE + `/features/${FEAT.bound}`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("[data-slot=canvas-failed]", { timeout: 6000 });
+    await snap("feature-canvas-failed", aud);
+    await page.unroute("**/canvas/excalidraw-host.js*");
+  });
+  // a save the server refused: "Not saved" + Retry, never red (FCD-3)
+  const scribble = async () => {
+    const f = await page.locator("[data-slot=feature-canvas]").boundingBox();
+    // right of Excalidraw's properties panel (which opens on the left once a tool is picked) and
+    // above its zoom controls: open canvas at every size shot
+    await page.mouse.click(f.x + f.width * 0.6, f.y + f.height * 0.8);
+    await page.keyboard.press("r");
+    await page.mouse.move(f.x + f.width * 0.6, f.y + f.height * 0.72);
+    await page.mouse.down(); await page.mouse.move(f.x + f.width * 0.75, f.y + f.height * 0.82, { steps: 6 }); await page.mouse.up();
+  };
+  await step("feature-not-saved", async () => {
+    await openFeature(page, go, FEAT.scratch, "plan");
+    await page.route("**/api/features/*/scene", (r) => (r.request().method() === "PUT" ? r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "the disk is full" }) }) : r.continue()));
+    await scribble();
+    await page.waitForSelector("[data-slot=save-status][data-state=error]", { timeout: 6000 });
+    await snap("feature-not-saved", aud);
+    await page.unroute("**/api/features/*/scene");
+    await page.keyboard.press("ControlOrMeta+z"); await page.keyboard.press("Escape");
+  });
+  // a save refused because another tab saved first: the line, Reload and a download (R9)
+  await step("feature-stale-save", async () => {
+    await openFeature(page, go, FEAT.scratch, "plan");
+    // the other tab: save on top of the latest scene through the route, as a second browser tab would
+    await page.evaluate(async (id) => {
+      const s = await (await fetch(`/api/features/${id}/scene`)).json();
+      const els = s.elements.map((e) => (e.type === "text" && e.containerId === "b-db" ? { ...e, version: (e.version ?? 1) + 1, versionNonce: Math.floor(Math.random() * 1e9) } : e));
+      await fetch(`/api/features/${id}/scene`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ base_hash: s.scene_hash, elements: els, files: {} }) });
+    }, FEAT.scratch);
+    await scribble();
+    await page.waitForSelector("[data-slot=save-conflict]", { timeout: 6000 });
+    // below 1100px the panel is a drawer, and a refused save opens it (FCD-11, R9)
+    await snap("feature-stale-save", aud);
+    const href = await page.locator("[data-slot=download-copy]").getAttribute("href");
+    if (!href?.startsWith("blob:")) failures.push(`feature-stale-save: download href ${href}`);
+    await page.getByRole("button", { name: "Reload" }).click();
+    await page.waitForSelector("[data-slot=save-status][data-state=saved]", { timeout: 6000 });
   });
 }
 
@@ -407,6 +523,7 @@ async function fullPass(theme) {
       await page.keyboard.press("Escape");
     });
     await canvasStep(page, { go, snap, step }, theme, "", aud);
+    await featureSteps(page, { go, snap, step }, aud);
     await step("not-found", async () => { await go("/no/such/screen"); await snap("not-found", aud); });
     await step("new-run", async () => { await go("/new"); await snap("new-run-empty", aud); });
     await step("new-run-ticket", async () => { await go("/new"); await page.locator("main select").first().selectOption("implement-ticket"); await snap("new-run-implement-ticket", { audit: true }); });
@@ -643,6 +760,14 @@ async function floorPass() {
   });
 }
 
+/** HOW-114: the Feature screens at the 1024×640 floor, in BOTH themes — the panel is a drawer here (FCD-11) */
+async function featureFloorPass(theme) {
+  await withPage(theme, { width: 1024, height: 640 }, async (page) => {
+    const { go, snap, step } = mk(page, theme, "-1024x640");
+    await featureSteps(page, { go, snap, step }, { audit: true }, true);
+  });
+}
+
 async function narrowPass() {
   await withPage("dark", { width: 1024, height: 700 }, async (page) => {
     const { go, snap, step, tab } = mk(page, "dark", "-1024x700");
@@ -720,6 +845,7 @@ if (!only || only.startsWith("light")) await fullPass("light");
 clearInterval(prog);
 if (!only || only.includes("1024") || only === "narrow") await narrowPass();
 if (!only || only.includes("1024x640") || only === "narrow") await floorPass();
+if (!only || only.includes("1024x640") || only === "narrow" || only.includes("feature")) { await featureFloorPass("dark"); await featureFloorPass("light"); }
 await browser.close();
 
 const prior = (f, d) => { try { return JSON.parse(readFileSync(join(OUT, f), "utf8")); } catch { return d; } };

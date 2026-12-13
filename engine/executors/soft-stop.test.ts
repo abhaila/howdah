@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { Engine } from "../run";
 import { claudeExecutor } from "./claude";
 import { defineGraph } from "../../core/graph";
-import { EventLog, readLog } from "../../log/write";
+import { EventLog, readLog, type RunLogEvents } from "../../log/write";
 import { softStop } from "../steer";
 import { STOP_MESSAGE, stopTurnText } from "../../core/steer";
 import { reconstructRender } from "../../prompts/library";
@@ -47,10 +47,10 @@ function setup(dir = mkdtempSync(join(tmpdir(), "howdah-softstop-"))) {
   return { dir, engine, path: join(dir, "run.jsonl") };
 }
 
-async function until(path: string, pred: (events: ReturnType<typeof readLog>) => boolean, ms = 8000) {
+async function until(path: string, pred: (events: RunLogEvents) => boolean, ms = 8000) {
   const end = Date.now() + ms;
   for (;;) {
-    let events: ReturnType<typeof readLog> = [];
+    let events: RunLogEvents = [];
     try { events = readLog(path); } catch {}
     if (pred(events)) return events;
     if (Date.now() > end) throw new Error("timed out waiting on the log");
@@ -58,7 +58,7 @@ async function until(path: string, pred: (events: ReturnType<typeof readLog>) =>
   }
 }
 
-const firstToolCall = (ev: ReturnType<typeof readLog>) => ev.some((e) => e.type === "chunk" && e.kind === "tool_call" && e.node === "draft");
+const firstToolCall = (ev: RunLogEvents) => ev.some((e) => e.type === "chunk" && e.kind === "tool_call" && e.node === "draft");
 
 describe("stop at the next tool call", () => {
   test("delivered at the tool boundary → the turn ends → parks paused-by-operator, quoting the agent; no repair turn", async () => {

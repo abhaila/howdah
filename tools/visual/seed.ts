@@ -768,6 +768,109 @@ await run("quick-task-mhv8tool", {
   }),
 }, [3 * 60, 3 * 60 - 4], "finished quick-task: is_error true / false / absent on its tool results", "finished success");
 
+// R. HOW-114: features (docs/designs/feature-canvas.md FCD-3). Every in-scope state of the Features list
+// and the Feature page, written through web/feature.ts — the same functions the routes call — so the logs,
+// the gzipped scenes and the hashes are genuine. Ids are fixed (a deterministic suffix) so shoot.mjs and
+// live.ts can name them. The runs on "Checkout redesign" are real engine runs carrying the `feature`
+// input a plan-feature child carries (HOW-115 makes plan-feature pass it; here the seed does).
+// SEAM: the scene elements are hand-written Excalidraw JSON; Excalidraw restores the fields it fills in.
+const FEATURES = join(HOME, "features");
+const F = await import("../../web/feature");
+const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+const fixedSuffix = (s: string) => { let i = 0; return () => (ALPHABET.indexOf(s[i++ % s.length]!) + 0.5) / 36; };
+const FEAT = {
+  empty: "team-billing-fc0001", bound: "sso-account-linking-fc0002", blocked: "usage-alerts-fc0003",
+  unapproved: "invoice-exports-fc0004", corrupt: "audit-trail-fc0005", building: "checkout-redesign-fc0006",
+  closed: "legacy-importer-fc0007", scratch: "scratch-pad-fc0008",
+};
+const featureNamed = (name: string, id: string, goal: string, workspaces = ["acme-api"]) => {
+  const r = F.createFeature(FEATURES, { name, goal, workspaces }, ["acme-api", "acme-web", "a-workspace-with-a-deliberately-long-name-to-expose-truncation", "notes"], fixedSuffix(id.slice(-6)));
+  if (!r.ok || r.id !== id) throw new Error(`feature ${name}: ${JSON.stringify(r)}`);
+  return id;
+};
+let seedN = 1;
+const elBase = () => ({ angle: 0, strokeColor: "#1e1e1e", backgroundColor: "transparent", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, groupIds: [], frameId: null, seed: seedN++, version: 2, versionNonce: seedN * 7919, isDeleted: false, updated: 1765000000000, link: null, locked: false });
+/** a labelled box: a rectangle and the text bound inside it */
+const boxEl = (id: string, label: string, x: number, y: number, w = 180, h = 80) => [
+  { ...elBase(), id, type: "rectangle", x, y, width: w, height: h, roundness: { type: 3 }, boundElements: [{ type: "text", id: `${id}-t` }] },
+  { ...elBase(), id: `${id}-t`, type: "text", x: x + 10, y: y + h / 2 - 12, width: w - 20, height: 25, roundness: null, boundElements: null, text: label, originalText: label, fontSize: 20, fontFamily: 5, textAlign: "center", verticalAlign: "middle", containerId: id, autoResize: true, lineHeight: 1.25 },
+];
+/** an arrow from the right edge of one box to the left edge of another (null = a loose end) */
+const arrowEl = (id: string, x: number, y: number, dx: number, dy: number, from: string | null, to: string | null) =>
+  ({ ...elBase(), id, type: "arrow", x, y, width: Math.abs(dx), height: Math.abs(dy), roundness: { type: 2 }, boundElements: null, points: [[0, 0], [dx, dy]], lastCommittedPoint: null, startBinding: from ? { elementId: from, focus: 0, gap: 6 } : null, endBinding: to ? { elementId: to, focus: 0, gap: 6 } : null, startArrowhead: null, endArrowhead: "arrow", elbowed: false });
+const noteEl = (id: string, text: string, x: number, y: number) => ({ ...elBase(), id, type: "text", x, y, width: 9.5 * text.length, height: 20, roundness: null, boundElements: null, text, originalText: text, fontSize: 16, fontFamily: 5, textAlign: "left", verticalAlign: "top", containerId: null, autoResize: true, lineHeight: 1.25 });
+/** the three-box picture most features start from: Web → API → Database */
+const threeBoxes = (extra: Record<string, unknown>[] = []) => [
+  ...boxEl("b-web", "Web app", 0, 0), ...boxEl("b-api", "API", 300, 0), ...boxEl("b-db", "Database", 600, 0),
+  arrowEl("a-web-api", 186, 40, 108, 0, "b-web", "b-api"), arrowEl("a-api-db", 486, 40, 108, 0, "b-api", "b-db"),
+  ...extra,
+];
+const save = async (id: string, elements: Record<string, unknown>[], baseHash: string | null) => {
+  const r = await F.saveScene(FEATURES, id, { base_hash: baseHash, elements, files: {} });
+  if (r.status !== 200) throw new Error(`save ${id}: ${JSON.stringify(r.body)}`);
+  return (r.body as { scene_hash: string }).scene_hash;
+};
+const must = (what: string, r: { status: number; body: unknown }) => { if (r.status !== 200) throw new Error(`${what}: ${JSON.stringify(r.body)}`); return r.body; };
+const bindThree = (id: string) => {
+  must("bind web", F.bindBox(FEATURES, id, { element_id: "b-web", name: "Web app" }));
+  must("bind api", F.bindBox(FEATURES, id, { element_id: "b-api", name: "API" }));
+  must("bind db", F.bindBox(FEATURES, id, { element_id: "b-db", name: "Database" }));
+  must("link 1", F.bindLink(FEATURES, id, { element_id: "a-web-api" }));
+  must("link 2", F.bindLink(FEATURES, id, { element_id: "a-api-db" }));
+};
+{
+  // the first visit: a feature with no drawing yet
+  featureNamed("Team billing", FEAT.empty, "Bill a team as one account: one invoice, seats added and removed mid-cycle.", ["acme-api", "acme-web"]);
+  // drawn and bound, with decisions pinned — ready to approve
+  featureNamed("SSO account linking", FEAT.bound, "Let a user who signed up with a password link their SSO identity without a second account.", ["acme-api", "acme-web"]);
+  await save(FEAT.bound, threeBoxes([noteEl("n-1", "Linking needs a fresh password check", 300, 120)]), null);
+  bindThree(FEAT.bound);
+  must("decision", F.pinDecision(FEATURES, FEAT.bound, { text: "Link by verified email only", tradeoff: "An unverified address could take over an account; users with a stale email must verify first.", boxes: ["api"] }, () => "d-email"));
+  must("decision", F.pinDecision(FEATURES, FEAT.bound, { text: "Keep the password after linking", tradeoff: "Two ways in, but a user locked out of their IdP is not locked out of us.", boxes: [] }, () => "d-password"));
+  // approve refused: a bound box deleted from the drawing, and a bound arrow left with a loose end
+  featureNamed("Usage alerts", FEAT.blocked, "Email a tenant admin when usage crosses 80% and 100% of their plan.");
+  const h3 = await save(FEAT.blocked, threeBoxes(), null);
+  bindThree(FEAT.blocked);
+  await save(FEAT.blocked, [...boxEl("b-web", "Web app", 0, 0), ...boxEl("b-api", "API", 300, 0), arrowEl("a-web-api", 186, 40, 108, 0, "b-web", "b-api"), arrowEl("a-api-db", 486, 40, 140, 30, "b-api", null)], h3);
+  // approved at revision 1, then changed: a renamed box and a new bound box are unapproved changes
+  featureNamed("Invoice exports", FEAT.unapproved, "Export a tenant's invoices as CSV without timing out on 200k rows.");
+  const h4 = await save(FEAT.unapproved, threeBoxes(), null);
+  bindThree(FEAT.unapproved);
+  must("approve 4", F.approve(FEATURES, FEAT.unapproved, { scene_hash: h4 }));
+  await save(FEAT.unapproved, threeBoxes([...boxEl("b-q", "Export queue", 300, 180), arrowEl("a-api-q", 390, 86, 0, 88, "b-api", "b-q")]), h4);
+  must("bind q", F.bindBox(FEATURES, FEAT.unapproved, { element_id: "b-q", name: "Export queue" }));
+  must("rename", F.boxAction(FEATURES, FEAT.unapproved, "database", { rename: "Invoices DB" }));
+  // the latest drawing's file is unreadable; the previous one is offered
+  featureNamed("Audit trail", FEAT.corrupt, "Record who changed what in tenant settings, and show it to admins.");
+  const h5a = await save(FEAT.corrupt, threeBoxes(), null);
+  const h5b = await save(FEAT.corrupt, threeBoxes([noteEl("n-2", "Retention: 400 days", 0, 120)]), h5a);
+  writeFileSync(join(F.featurePaths(FEATURES, FEAT.corrupt).scenes, `${h5b}.json.gz`), "this is not gzip");
+  // building: approved, with runs on its boxes — done and live on API (two on one box), waiting on Web app, failed on Database
+  featureNamed("Checkout redesign", FEAT.building, "One-page checkout: address, shipping and payment on a single screen, with the API doing the validation.", ["acme-api", "acme-web"]);
+  const h6 = await save(FEAT.building, threeBoxes(), null);
+  bindThree(FEAT.building);
+  must("approve 6", F.approve(FEATURES, FEAT.building, { scene_hash: h6 }));
+  const tag = (boxes: string[]) => ({ id: FEAT.building, boxes });
+  await run("quick-task-mhw1fc01", { graph: quickTask, cwd: API, name: "Checkout: validate the address server-side", inputs: { goal: "Validate the checkout address in the API", feature: tag(["api"]) } }, [5 * 60, 4 * 60], "feature run on a box (done)", "finished success");
+  await run("quick-task-mhw1fc02", {
+    graph: quickTask, cwd: WEB, name: "Checkout: one-page form", inputs: { goal: "Build the one-page checkout form", feature: tag(["web-app"]) },
+    script: () => ({ steps: [text("The form is in; the payment step needs a decision.")], fail: { reason: "Should a declined card keep the address and shipping fields filled, or clear the whole form? The design doc does not say." } }),
+  }, [40, 35], "feature run waiting on you", "parked");
+  await run("implement-ticket-mhw1fc03", {
+    name: "Checkout: orders table migration", inputs: { goal: "Add the checkout columns to the orders table", work: "Add shipping_method and address_validated_at to orders.", feature: JSON.stringify(tag(["database"])) },
+    prUrl: "https://github.com/acme/acme-api/pull/4170", pr: () => "MERGED", clean: false,
+  }, [3 * 60, 2 * 60], "feature run failed", "finished failed");
+  // closed
+  featureNamed("Legacy importer", FEAT.closed, "Import accounts from the 2019 CSV format.");
+  await save(FEAT.closed, threeBoxes(), null);
+  must("close", F.closeFeature(FEATURES, FEAT.closed));
+  // the one shoot.mjs draws on and saves into (Not saved, stale save): kept apart so no other state moves
+  featureNamed("Scratch pad", FEAT.scratch, "Somewhere for the capture harness to draw.", ["notes"]);
+  await save(FEAT.scratch, threeBoxes(), null);
+  bindThree(FEAT.scratch);
+  note("features", Object.values(FEAT).join(", "));
+}
+
 // ---- 3. things that go through the viewer's own routes ------------------------------------------
 const server = createHowdahServer({ runsDir: RUNS, attentionDir: ATTENTION, port: 0, repoRoot: ROOT, resumeRun: () => {}, spawnReviser: () => {}, openTerminal: () => {} } as any);
 const base = `http://localhost:${server.port}`;

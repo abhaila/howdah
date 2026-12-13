@@ -86,11 +86,11 @@ P('\n## FOCUS STOP COUNTS');
 for k,v in sorted(A.items()):
     if v.get('focus'): P(f"- {k}: {v['focus']['stops']} stops in 40 tabs, {len(v['focus']['unringed'])} unringed")
 
-# ---- HOW-110: the Excalidraw spike (/dev/canvas) and the network ----------------------------
+# ---- HOW-110/HOW-114: the Feature page's canvas and the network ------------------------------
 try: C=json.load(open('shots/canvas.json'))
 except Exception: C={}
 off=C.pop('offHost',[]) if C else []
-P('\n## FEATURE CANVAS (/dev/canvas, HOW-110)')
+P('\n## FEATURE CANVAS (the Feature page, HOW-110/HOW-114)')
 for k,v in sorted(C.items()):
     P(f"- {k}: overlay drift max {v.get('driftPanMax')}px panning, {v.get('driftZoomMax')}px zooming (to {v.get('zoomAfter')}); "
       f"amber swatches {v.get('amberSwatches')}; theme {v.get('themeAtLoad')} -> {v.get('themeAfterToggle')}; "

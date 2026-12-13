@@ -1,0 +1,319 @@
+/**
+ * HOW-114 T4: the Feature fold, table-driven over event sequences. One test per FC-6 drift row
+ * and each R4 / R7 / R8 / R17 case named in docs/designs/feature-canvas.md's ledger.
+ */
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { FeatureEvent } from "../log/feature-events";
+import {
+  approvalProblems, boxSlugFor, canonicalScene, featureRunTag, FEATURE_ID, foldFeature, newFeatureId, phaseOf,
+  resolvePicture, rollupStatus, sceneHash, snapshotOf, unapprovedChanges, whereFold,
+  type FeatureRun, type Revision, type SceneElement, type WhereChild,
+} from "./feature";
+
+const created: FeatureEvent = { type: "feature-created", name: "Billing", workspaces: ["api", "web"], goal: "Bill monthly" };
+const box = (id: string, extra: Partial<SceneElement> = {}): SceneElement => ({ id, type: "rectangle", x: 0, y: 0, width: 100, height: 60, ...extra });
+const arrow = (id: string, from: string | null, to: string | null, extra: Partial<SceneElement> = {}): SceneElement => ({
+  id, type: "arrow", startBinding: from ? { elementId: from } : null, endBinding: to ? { elementId: to } : null, ...extra,
+});
+
+/** a feature with two bound boxes (api, queue) and one bound link between them */
+const bound: FeatureEvent[] = [
+  created,
+  { type: "box-bound", slug: "api", name: "API", element_id: "e-api" },
+  { type: "box-bound", slug: "queue", name: "Queue", element_id: "e-queue" },
+  { type: "link-bound", element_id: "a-1" },
+];
+const goodScene = { elements: [box("e-api"), box("e-queue"), arrow("a-1", "e-api", "e-queue")] };
+
+describe("foldFeature", () => {
+  test("created, workspaces kept in order, scenes and previous scenes", () => {
+    const s = foldFeature([
+      created,
+      { type: "scene-saved", scene_hash: "h1", base_hash: null, files: [] },
+      { type: "scene-saved", scene_hash: "h2", base_hash: "h1", files: [] },
+      { type: "scene-saved", scene_hash: "h3", base_hash: "h2", files: [] },
+    ]);
+    expect(s.workspaces).toEqual(["api", "web"]);
+    expect(s.latestScene).toBe("h3");
+    expect(s.previousScenes).toEqual(["h2", "h1"]);
+  });
+
+  test("re-attach: a second box-bound for a slug keeps the slug and name, changes the element (R4)", () => {
+    const s = foldFeature([...bound, { type: "box-bound", slug: "api", name: "ignored", element_id: "e-api-2" }]);
+    expect(s.boxes).toEqual([{ slug: "api", name: "API", element_id: "e-api-2" }, { slug: "queue", name: "Queue", element_id: "e-queue" }]);
+  });
+
+  test("rename keeps the slug; unbind removes it", () => {
+    const s = foldFeature([...bound, { type: "box-renamed", slug: "api", name: "Public API" }, { type: "box-unbound", slug: "queue" }]);
+    expect(s.boxes).toEqual([{ slug: "api", name: "Public API", element_id: "e-api" }]);
+  });
+
+  test("decisions pin, edit and remove; flows save and remove; close and reopen", () => {
+    const s = foldFeature([
+      ...bound,
+      { type: "decision-pinned", id: "d1", text: "Use SQS", tradeoff: "vendor lock", boxes: ["queue"] },
+      { type: "decision-pinned", id: "d2", text: "x", tradeoff: "y", boxes: [] },
+      { type: "decision-edited", id: "d1", tradeoff: "lock-in, but managed" },
+      { type: "decision-removed", id: "d2" },
+      { type: "flow-saved", id: "f1", name: "Bill", links: ["a-1"], steps: ["send"] },
+      { type: "flow-saved", id: "f2", name: "Gone", links: [], steps: [] },
+      { type: "flow-removed", id: "f2" },
+      { type: "feature-closed" },
+    ]);
+    expect(s.decisions).toEqual([{ id: "d1", text: "Use SQS", tradeoff: "lock-in, but managed", boxes: ["queue"] }]);
+    expect(s.flows.map((f) => f.id)).toEqual(["f1"]);
+    expect(s.closed).toBe(true);
+    expect(foldFeature([created, { type: "feature-closed" }, { type: "feature-reopened" }]).closed).toBe(false);
+  });
+});
+
+describe("resolvePicture (R4, R17)", () => {
+  test("a valid picture: both boxes in the drawing, the link ok with endpoints from the arrow", () => {
+    const p = resolvePicture(foldFeature(bound), goodScene);
+    expect(p.boxes.map((b) => b.state)).toEqual(["in-drawing", "in-drawing"]);
+    expect(p.links).toEqual([{ element_id: "a-1", state: "ok", from: "api", to: "queue" }]);
+  });
+
+  test("R4: a bound element deleted from the drawing is missing (removed or isDeleted)", () => {
+    const s = foldFeature(bound);
+    expect(resolvePicture(s, { elements: [box("e-queue")] }).boxes[0]!.state).toBe("missing");
+    expect(resolvePicture(s, { elements: [box("e-api", { isDeleted: true }), box("e-queue")] }).boxes[0]!.state).toBe("missing");
+  });
+
+  test("R4: a duplicate (a fresh id, the same customData) is decoration, never bound", () => {
+    const s = foldFeature(bound);
+    const dup = box("e-api-copy", { customData: { howdah: { box: "api" } } });
+    const p = resolvePicture(s, { elements: [...goodScene.elements, dup] });
+    expect(p.slugOf["e-api-copy"]).toBeUndefined();
+    expect(p.boxes.find((b) => b.slug === "api")!.element_id).toBe("e-api");
+  });
+
+  test("R4: customData is never read — a bound element WITHOUT it is still bound", () => {
+    const p = resolvePicture(foldFeature(bound), { elements: [box("e-api", { customData: { howdah: { box: "other" } } }), box("e-queue")] });
+    expect(p.slugOf["e-api"]).toBe("api");
+  });
+
+  test("R17: missing arrow, loose end, unbound end", () => {
+    const s = foldFeature(bound);
+    expect(resolvePicture(s, { elements: [box("e-api"), box("e-queue")] }).links[0]!.state).toBe("missing-arrow");
+    expect(resolvePicture(s, { elements: [box("e-api"), box("e-queue"), arrow("a-1", "e-api", null)] }).links[0]!.state).toBe("loose-end");
+    expect(resolvePicture(s, { elements: [box("e-api"), box("e-queue"), box("e-deco"), arrow("a-1", "e-api", "e-deco")] }).links[0]).toEqual({ element_id: "a-1", state: "unbound-end", from: "api", to: null });
+  });
+
+  test("the endpoints follow the drawing: re-pointing the arrow changes them, no event needed", () => {
+    const s = foldFeature([...bound, { type: "box-bound", slug: "db", name: "DB", element_id: "e-db" }]);
+    const p = resolvePicture(s, { elements: [box("e-api"), box("e-queue"), box("e-db"), arrow("a-1", "e-api", "e-db")] });
+    expect(p.links[0]).toMatchObject({ from: "api", to: "db", state: "ok" });
+  });
+});
+
+describe("approvalProblems (R17)", () => {
+  test("a valid picture has no problems", () => {
+    expect(approvalProblems(foldFeature(bound), goodScene)).toEqual([]);
+  });
+
+  test("one problem per missing box and per bad link, each naming it", () => {
+    const s = foldFeature([...bound, { type: "link-bound", element_id: "a-2" }, { type: "link-bound", element_id: "a-3" }]);
+    const scene = { elements: [box("e-queue"), arrow("a-1", "e-api", "e-queue"), arrow("a-2", "e-queue", null), box("e-x"), arrow("a-3", "e-queue", "e-x")] };
+    const problems = approvalProblems(s, scene);
+    expect(problems.map((p) => p.kind)).toEqual(["box-missing", "unbound-end", "loose-end", "unbound-end"]);
+    expect(problems[0]!.message).toContain('"API"');
+    expect(problems[0]!.slug).toBe("api");
+    expect(problems[2]!.message).toContain("Queue → ?");
+    expect(problems[2]!.element_id).toBe("a-2");
+  });
+
+  test("a missing arrow is named", () => {
+    const p = approvalProblems(foldFeature(bound), { elements: [box("e-api"), box("e-queue")] });
+    expect(p).toEqual([expect.objectContaining({ kind: "missing-arrow", element_id: "a-1" })]);
+    expect(p[0]!.message).toBe("A bound link's arrow is not in the drawing. Unbind it.");
+    // once approved, the revision remembers what the arrow joined
+    const s = foldFeature([...bound, { type: "feature-approved", revision: 1, scene_hash: "h", boxes: [], links: [{ element_id: "a-1", from: "api", to: "queue" }] }]);
+    expect(approvalProblems(s, { elements: [box("e-api"), box("e-queue")] })[0]!.message).toContain("API → Queue");
+  });
+
+  test("nothing bound is refused, with a reason", () => {
+    expect(approvalProblems(foldFeature([created]), { elements: [box("e")] }).map((p) => p.kind)).toEqual(["nothing-bound"]);
+  });
+});
+
+describe("unapprovedChanges (FC-4)", () => {
+  const approved = (s = foldFeature(bound)): FeatureEvent => ({ type: "feature-approved", revision: 1, scene_hash: "h", ...snapshotOf(resolvePicture(s, goodScene)) });
+
+  test("nothing before the first approval; nothing right after it", () => {
+    expect(unapprovedChanges(foldFeature(bound), resolvePicture(foldFeature(bound), goodScene))).toEqual([]);
+    const s = foldFeature([...bound, approved()]);
+    expect(unapprovedChanges(s, resolvePicture(s, goodScene))).toEqual([]);
+  });
+
+  test("decoration, decisions and flows never count", () => {
+    const s = foldFeature([...bound, approved(), { type: "decision-pinned", id: "d", text: "t", tradeoff: "x", boxes: ["api"] }, { type: "flow-saved", id: "f", name: "n", links: ["a-1"], steps: [] }]);
+    const scene = { elements: [...goodScene.elements, box("decoration"), { id: "t", type: "text" }] };
+    expect(unapprovedChanges(s, resolvePicture(s, scene))).toEqual([]);
+  });
+
+  test("a bound box added, renamed, re-attached or unbound counts; so does a link", () => {
+    const s = foldFeature([
+      ...bound, approved(),
+      { type: "box-bound", slug: "db", name: "DB", element_id: "e-db" },
+      { type: "box-renamed", slug: "api", name: "Public API" },
+      { type: "box-bound", slug: "queue", name: "Queue", element_id: "e-queue-2" },
+      { type: "link-unbound", element_id: "a-1" },
+    ]);
+    const scene = { elements: [box("e-api"), box("e-queue-2"), box("e-db")] };
+    expect(unapprovedChanges(s, resolvePicture(s, scene)).map((c) => c.kind).sort()).toEqual(["box-added", "box-reattached", "box-renamed", "link-removed"]);
+  });
+});
+
+describe("featureRunTag: which runs belong to a feature", () => {
+  test("run-started.feature, else inputs.feature; JSON string, object or bare id", () => {
+    expect(featureRunTag({ feature: "billing-abc123" })).toEqual({ feature: "billing-abc123", boxes: [] });
+    expect(featureRunTag({ inputs: { feature: JSON.stringify({ id: "billing-abc123", boxes: [{ slug: "api", mine: true }, { slug: "queue" }] }) } })).toEqual({ feature: "billing-abc123", boxes: ["api"] });
+    expect(featureRunTag({ feature: { id: "billing-abc123", boxes: ["api", "queue"] }, inputs: { feature: "other-1" } })).toEqual({ feature: "billing-abc123", boxes: ["api", "queue"] });
+  });
+
+  test("malformed input is null, never a throw", () => {
+    for (const bad of [null, undefined, {}, { feature: "" }, { feature: "{not json" }, { feature: "../etc" }, { feature: 7 }, { feature: [1] }, { inputs: { feature: '{"id":"UPPER"}' } }, { feature: { id: 3 } }]) {
+      expect(featureRunTag(bad as never)).toBeNull();
+    }
+    expect(featureRunTag({ feature: { id: "ok-1", boxes: [null, 3, { slug: 4 }, "q"] } })).toEqual({ feature: "ok-1", boxes: ["q"] });
+  });
+});
+
+describe("rollupStatus (FCD-10)", () => {
+  test("waiting on you > failed > running > queued > done, with the count", () => {
+    expect(rollupStatus(["done", "running", "needs-input", "failed-terminal"])).toEqual({ status: "needs-input", count: 4 });
+    expect(rollupStatus(["done", "running", "failed-terminal"])).toEqual({ status: "failed-terminal", count: 3 });
+    expect(rollupStatus(["done", "queued", "running"])!.status).toBe("running");
+    expect(rollupStatus(["done", "queued"])!.status).toBe("queued");
+    expect(rollupStatus(["done"])).toEqual({ status: "done", count: 1 });
+    expect(rollupStatus([])).toBeNull();
+  });
+});
+
+describe("phaseOf", () => {
+  const approvedState = foldFeature([...bound, { type: "feature-approved", revision: 1, scene_hash: "h", boxes: [], links: [] }]);
+  const run = (id: string, status: FeatureRun["status"], graph = "implement-ticket"): FeatureRun => ({ id, graph, status });
+  test("each phase", () => {
+    expect(phaseOf(foldFeature(bound), []).word).toBe("Drawing");
+    expect(phaseOf(approvedState, []).word).toBe("Approved");
+    expect(phaseOf(approvedState, [run("p", "running", "plan-feature")]).word).toBe("Planning");
+    expect(phaseOf(approvedState, [run("p", "done", "plan-feature"), run("a", "done"), run("b", "running")]).word).toBe("Building 1/2");
+    expect(phaseOf(approvedState, [run("p", "done", "plan-feature"), run("a", "done"), run("b", "failed-terminal")]).word).toBe("Ready to review");
+    expect(phaseOf({ ...approvedState, closed: true }, [run("a", "running")]).word).toBe("Closed");
+  });
+});
+
+describe("ids, slugs and the scene hash", () => {
+  test("generated ids are path-safe; box slugs are unique", () => {
+    for (const n of ["Billing", "../../etc/passwd", "Ünïcødé ✨", "", "x".repeat(200)]) expect(newFeatureId(n)).toMatch(FEATURE_ID);
+    expect(boxSlugFor("Billing API", [])).toBe("billing-api");
+    expect(boxSlugFor("Billing API", ["billing-api", "billing-api-2"])).toBe("billing-api-3");
+    expect(boxSlugFor("!!!", [])).toBe("box");
+  });
+
+  test("canonicalScene: key order, deleted elements and unused files do not matter; customData.howdah is stripped", async () => {
+    const a = canonicalScene([{ id: "1", type: "rectangle", x: 1, y: 2 }, { id: "2", type: "image", fileId: "f1" }], { f1: { sha: "s", mimeType: "image/png" }, f2: { sha: "t", mimeType: "image/png" } });
+    const b = canonicalScene([{ y: 2, x: 1, type: "rectangle", id: "1" }, { id: "gone", type: "rectangle", isDeleted: true }, { fileId: "f1", type: "image", id: "2", customData: { howdah: { box: "x" } } }], { f1: { mimeType: "image/png", sha: "s" } });
+    expect(a).toBe(b);
+    expect(a).not.toContain("howdah");
+    expect(JSON.parse(a).files).toEqual({ f1: { sha: "s", mimeType: "image/png" } });
+    expect(await sceneHash(a)).toBe(await sceneHash(b));
+    expect(await sceneHash(a)).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------
+// FC-6, one test per row; R7 and R8
+
+const rev = (boxes: string[], links: Array<[string, string, string]> = []): Pick<Revision, "boxes" | "links"> => ({
+  boxes: boxes.map((slug) => ({ slug, name: slug, element_id: `e-${slug}` })),
+  links: links.map(([element_id, from, to]) => ({ element_id, from, to })),
+});
+const child = (run: string, boxes: string[], state: WhereChild["state"], components: Array<[string, string | undefined, string?]> = [], links: Array<[string, string]> = []): WhereChild => ({
+  run, boxes, state,
+  map: { components: components.map(([id, feature_box, status]) => ({ id, ...(feature_box !== undefined ? { feature_box } : {}), ...(status ? { status } : {}) })), links: links.map(([from, to]) => ({ from, to })) },
+});
+
+describe("whereFold: FC-6 box rows", () => {
+  test("Claimed: a component's feature_box is the box", () => {
+    const w = whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", "api"]])]);
+    expect(w.boxes.api).toEqual({ markers: ["claimed"], claims: [{ run: "r1", component: "c1" }] });
+  });
+  test("In progress: named by a slice whose child is not terminal", () => {
+    expect(whereFold([rev(["api"])], [child("r1", ["api"], "running")]).boxes.api!.markers).toEqual(["in-progress"]);
+  });
+  test("Not built: named, every child succeeded, nothing claims it", () => {
+    expect(whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", "none"]])]).boxes.api!.markers).toEqual(["not-built"]);
+  });
+  test("Not built — run failed: named only by children that failed", () => {
+    expect(whereFold([rev(["api"])], [child("r1", ["api"], "failed"), child("r2", ["api"], "failed")]).boxes.api!.markers).toEqual(["not-built-run-failed"]);
+  });
+  test("Not planned: in the revision, named by no slice", () => {
+    expect(whereFold([rev(["api", "legacy"])], [child("r1", ["api"], "succeeded", [["c1", "api"]])]).boxes.legacy!.markers).toEqual(["not-planned"]);
+  });
+  test("Off-slice: claimed by a component whose own slice does not name the box", () => {
+    expect(whereFold([rev(["api", "queue"])], [child("r1", ["api"], "succeeded", [["c1", "api"], ["c2", "queue"]])]).boxes.queue!.markers).toEqual(["claimed", "off-slice"]);
+  });
+  test("Outside the picture: feature_box is 'none'", () => {
+    expect(whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", "none"]])]).outsidePicture).toEqual([{ run: "r1", component: "c1" }]);
+  });
+  test("Unassigned: a missing tag, or a slug no revision ever had", () => {
+    const w = whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", undefined], ["c2", "made-up"]])]);
+    expect(w.unassigned).toEqual([{ run: "r1", component: "c1" }, { run: "r1", component: "c2" }]);
+    expect(w.removedAfterBuild).toEqual([]);
+  });
+  test("R7: a slug an earlier revision had and the latest lacks is 'box removed after build', not unassigned", () => {
+    const w = whereFold([rev(["api", "queue"]), rev(["api"])], [child("r1", ["api", "queue"], "succeeded", [["c1", "queue"]])]);
+    expect(w.removedAfterBuild).toEqual([{ slug: "queue", claims: [{ run: "r1", component: "c1" }] }]);
+    expect(w.unassigned).toEqual([]);
+  });
+  test("a reused component proves links but claims no box", () => {
+    expect(whereFold([rev(["api"])], [child("r1", ["api"], "succeeded", [["c1", "api", "reused"]])]).boxes.api!.markers).toEqual(["not-built"]);
+  });
+});
+
+describe("whereFold: FC-6 link rows and R8", () => {
+  const r = rev(["api", "queue"], [["a-1", "api", "queue"]]);
+  test("built: one map shows a link between components claiming each end", () => {
+    const w = whereFold([r], [child("r1", ["api", "queue"], "succeeded", [["c1", "api"], ["c2", "queue"]], [["c1", "c2"]])]);
+    expect(w.links[0]!.marker).toBe("built");
+    expect(w.builtNotDrawn).toEqual([]);
+  });
+  test("Drawn, not built — same run built both ends and its map lacks the link", () => {
+    const w = whereFold([r], [child("r1", ["api", "queue"], "succeeded", [["c1", "api"], ["c2", "queue"]])]);
+    expect(w.links[0]!.marker).toBe("drawn-not-built");
+  });
+  test("pending while a child naming either end is still building", () => {
+    expect(whereFold([r], [child("r1", ["api"], "running")]).links[0]!.marker).toBe("pending");
+  });
+  test("R8 cross-run unproven: ends built by different runs, no map shows the link", () => {
+    const w = whereFold([r], [child("r1", ["api"], "succeeded", [["c1", "api"]]), child("r2", ["queue"], "succeeded", [["c2", "queue"]])]);
+    expect(w.links[0]!.marker).toBe("link-unproven");
+  });
+  test("R8 cross-run proven: one run names the neighbour as a reused component on its box", () => {
+    const w = whereFold([r], [
+      child("r1", ["api"], "succeeded", [["c1", "api"], ["q-ref", "queue", "reused"]], [["c1", "q-ref"]]),
+      child("r2", ["queue"], "succeeded", [["c2", "queue"]]),
+    ]);
+    expect(w.links[0]!.marker).toBe("built");
+  });
+  test("Built, not drawn: a map joins two boxes no bound link joins", () => {
+    const w = whereFold([rev(["api", "queue", "email"], [["a-1", "api", "queue"]])], [child("r1", ["api", "email"], "succeeded", [["c1", "api"], ["c3", "email"]], [["c1", "c3"]])]);
+    expect(w.builtNotDrawn).toEqual([{ from: "api", to: "email", run: "r1" }]);
+  });
+  test("no revision judges nothing", () => {
+    expect(whereFold([], [child("r1", [], "succeeded", [["c", "x"]])])).toEqual({ boxes: {}, links: [], builtNotDrawn: [], removedAfterBuild: [], outsidePicture: [], unassigned: [] });
+  });
+});
+
+test("core/feature.ts is node-free (the browser imports it)", () => {
+  const src = readFileSync(join(import.meta.dir, "feature.ts"), "utf8");
+  const imports = [...src.matchAll(/^import[^;]*from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+  expect(imports.filter((i) => i.startsWith("node:") || i === "bun" || i.startsWith("bun:"))).toEqual([]);
+  expect(src).not.toMatch(/\bBun\.\w/);
+  // its only import is the event TYPES
+  expect(imports).toEqual(["../log/feature-events"]);
+});

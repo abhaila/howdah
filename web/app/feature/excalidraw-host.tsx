@@ -1,60 +1,68 @@
 /**
- * The feature canvas host — the real Excalidraw component inside the viewer (HOW-110, spike S1
- * of HOW-109; docs/designs/feature-canvas.md FC-2, FCD-6/7/8/12; findings in
- * docs/designs/feature-canvas-s1.md).
+ * The feature canvas host — the real Excalidraw component inside the viewer (HOW-110 spike S1,
+ * made the Feature page's canvas by HOW-114; docs/designs/feature-canvas.md FC-2, FC-3,
+ * FCD-6/7/8/12; S1's findings in docs/designs/feature-canvas-s1.md).
  *
  * This file is the ONLY importer of `@excalidraw/excalidraw` (FC-2), and it is NOT part of the
  * app bundle. `buildApp` (web/server.ts) builds it as a SECOND, separate bundle under
- * public/canvas/, and `screens/canvas-spike.tsx` loads it by URL. A code-split chunk was tried
+ * public/canvas/, and `feature/canvas-loader.tsx` loads it by URL. A code-split chunk was tried
  * first and measured: with splitting on, the modules the entry shares with the chunk
  * (@floating-ui, React interop, cross-chunk glue) were hoisted into a shared chunk the entry
  * imports statically, and the entry grew by 33 KB raw / 9.6 KB gzip for a screen nobody else
  * opens. Built separately, nothing can be shared INTO the entry; `web/bundle-split.test.ts`
- * holds that the entry gains only the route stub.
+ * holds that the entry gains only the feature screens.
  *
  * Two consequences shape this file:
  *
  *   - React is the APP's. The host build resolves `react`, `react-dom` and the JSX runtimes to
- *     a shim that reads `globalThis.__howdahHost`, which the route stub fills before loading
- *     this file. Two Reacts would break every hook.
- *   - Nothing from web/app is imported at RUN time. The primitives used here arrive in one
- *     `host` prop (typed with `import type`, which is erased). A bundled copy of Base UI,
+ *     a shim that reads `globalThis.__howdahHost`, which the loader fills before loading this
+ *     file. Two Reacts would break every hook.
+ *   - Nothing from web/app that carries state is imported at RUN time. The primitives used here
+ *     arrive in one `host` prop (typed with `import type`, which is erased); the overlay's
+ *     nodes are the app's own React elements, handed in. A bundled copy of Base UI,
  *     lib/layer.ts or the shortcut registry would be a second layer stack and an EMPTY registry
- *     — `isBoundChord` would see no chords and Esc would close the wrong layer.
+ *     — `isBoundChord` would see no chords and Esc would close the wrong layer. The one runtime
+ *     import is `overlay-place.ts`, which has no imports and no state.
  *
- * Its stylesheet and fonts are not imported here either: the screen links
+ * Its stylesheet and fonts are not imported here either: the loader links
  * `/excalidraw/index.css` and `/feature-canvas.css` itself (server.ts `buildApp`).
  *
- * What the spike proves here, each against one rule:
+ * What it holds, each against one rule:
  *
+ *   R4     a binding is NOT in the drawing. This file never writes `customData`; it reports the
+ *          scene (`onSceneChange`) and the selection (`onSelection`) and the app decides.
  *   FCD-6  Excalidraw's own interface is trimmed: no main menu, library, collaboration, share,
  *          help or welcome screen. The props do most of it (no `WelcomeScreen`/`MainMenu`
  *          children, no `renderTopRightUI`, every `canvasActions` off, `aiEnabled={false}`);
  *          feature-canvas.css hides the triggers that have no prop.
- *   FCD-7  Status is an HTML overlay, never a scene element. One `StatusGlyph` sits at the
- *          rectangle's top-right, positioned from Excalidraw's scroll/zoom on every
+ *   FCD-7  Status is an HTML overlay, never a scene element. Each overlay node sits at its bound
+ *          element's top-right, positioned from Excalidraw's scroll/zoom on every
  *          `onScrollChange`/`onChange` by a DIRECT style write (no React render in the path).
- *          A rAF loop measures how far the glyph is from where the LIVE app state says it
- *          should be and publishes it as `data-drift` / `data-drift-max` (px).
+ *          A rAF loop measures how far the first glyph is from where the LIVE app state says it
+ *          should be and publishes it as `data-drift` / `data-drift-max` (px) for tools/visual.
  *   FCD-8  The theme follows the viewer's toggle (the `data-theme` attribute, else the OS).
  *          The current-item defaults are already neutral (near-black stroke, transparent
  *          fill) and 0.18.1 has no palette prop, so amber swatches are hidden by CSS.
  *   FCD-12 Esc, innermost first, ONE step per press: text editing → open popup → selection →
  *          tool back to select → focus out to the region frame → Howdah's layers. See
- *          `useEscapeOrder`.
+ *          `useEscapeOrder`. Overlay glyphs are buttons in reading order.
  *   FC-2   The frame carries `data-keys="canvas"`, so the shortcut registry suspends its
  *          single keys inside it (lib/shortcuts.ts `SUSPENDS_SINGLE_KEYS`). Howdah's ⌘-chords
  *          still work: Excalidraw stops ⌘K for its link editor even with nothing selected, so
  *          a chord a live row would run is kept from Excalidraw and handed to the registry
- *          (`isBoundChord`). Tab walks Excalidraw's own toolbar and zoom/undo, then leaves.
+ *          (`isBoundChord`). ONE single key is handed over too: `b`, "Bind as box", which
+ *          0.18.1 binds to nothing (its KEYS table has no B) — and only while no text is being
+ *          edited and no colour picker is open. Tab walks Excalidraw's own toolbar and
+ *          zoom/undo, then leaves.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Excalidraw, convertToExcalidrawElements, sceneCoordsToViewportCoords } from "@excalidraw/excalidraw";
-import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Excalidraw } from "@excalidraw/excalidraw";
+import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { Button } from "@/components/ui/button";
 import type { Tooltip } from "@/components/ui/tooltip";
 import type { isBoundChord, isTextEntry } from "@/lib/shortcuts";
 import type { StatusGlyph } from "../status";
+import { glyphPoint, readingOrder, type Box } from "./overlay-place";
 
 /** the app's own primitives, handed in so this bundle never carries a second copy (see header) */
 export interface CanvasHost {
@@ -65,18 +73,39 @@ export interface CanvasHost {
   isTextEntry: typeof isTextEntry;
 }
 
-/** the scene element the overlay follows */
-const TRACKED = "spike-box";
-/**
- * Where the glyph's CENTRE sits relative to the box's top-right corner, in screen px: just
- * outside it, so the 24px target never covers Excalidraw's corner resize handle.
- */
-const OFFSET = { x: 16, y: -16 };
+/** a drawing as the app holds it: Excalidraw's elements and its `files` map, untyped on purpose */
+export interface CanvasScene {
+  elements: readonly Record<string, unknown>[];
+  files: Record<string, unknown>;
+}
 
-const INITIAL_ELEMENTS = convertToExcalidrawElements([
-  // the label is BOUND to the box, so Excalidraw wraps and re-measures it once its font loads
-  { type: "rectangle", id: TRACKED, x: 120, y: 120, width: 240, height: 140, label: { text: "Checkout service" } },
-], { regenerateIds: false }); // keep TRACKED: the overlay finds its box by id
+/** what the app may ask of the canvas (FC-2: the panel lists select and scroll to an element) */
+export interface CanvasApi {
+  select: (id: string) => void;
+  scrollTo: (id: string) => void;
+  /** the live drawing, deleted elements left out */
+  getScene: () => CanvasScene;
+}
+
+/** one overlay node: the app's own React element, placed beside a bound element (FCD-7) */
+export interface OverlayItem {
+  elementId: string;
+  node: React.ReactNode;
+}
+
+export interface FeatureCanvasProps {
+  host: CanvasHost;
+  initialScene: CanvasScene;
+  /** Excalidraw's view mode: Build, and a closed feature */
+  readOnly?: boolean;
+  /** every change Excalidraw reports; the app's autosave decides whether it is one worth saving */
+  onSceneChange?: (scene: CanvasScene) => void;
+  onSelection?: (ids: string[]) => void;
+  overlay?: readonly OverlayItem[];
+  onReady?: (api: CanvasApi) => void;
+  /** "Bind as box" (`b`), handed to the registry from inside the canvas */
+  onBindKey?: () => void;
+}
 
 /** the viewer's resolved theme: its explicit toggle, else the OS (FCD-8) */
 function resolvedTheme(): "light" | "dark" {
@@ -138,7 +167,7 @@ function innermost(s: AppState): Level {
  * `?` is stopped in the capture as well (unless it is being typed): it opens Excalidraw's own
  * help dialog, which FCD-6 removes and no prop disables.
  */
-function useEscapeOrder(host: CanvasHost, frame: React.RefObject<HTMLDivElement | null>, api: ExcalidrawImperativeAPI | null, onStep: (what: string) => void) {
+function useEscapeOrder(host: CanvasHost, frame: React.RefObject<HTMLDivElement | null>, api: ExcalidrawImperativeAPI | null, onStep: (what: string) => void, onBindKey?: () => void) {
   const { isBoundChord, isTextEntry } = host;
   useEffect(() => {
     const el = frame.current;
@@ -161,6 +190,13 @@ function useEscapeOrder(host: CanvasHost, frame: React.RefObject<HTMLDivElement 
       // amber swatches — c (yellow), v (orange) and t (bronze) would still pick them
       if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && ["c", "v", "t"].includes(e.key.toLowerCase()) && (e.target as Element | null)?.closest?.(".color-picker-content, .color-picker__popover")) {
         e.stopPropagation(); e.preventDefault(); return;
+      }
+      // FC-2's one single key handed back: `b` binds the selection (0.18.1 binds no B). Not
+      // while text is being edited or the colour picker is open, where a letter is a letter.
+      if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "b" && !api.getAppState().editingTextElement && !(e.target as Element | null)?.closest?.(".color-picker-content, .color-picker__popover, " + POPUP)) {
+        e.stopPropagation(); e.preventDefault();
+        onBindKey?.();
+        return;
       }
       if (e.key !== "Escape" || e.target === el) return; // on the frame: Howdah's layers own it
       const was = api.getAppState();
@@ -202,59 +238,94 @@ function useEscapeOrder(host: CanvasHost, frame: React.RefObject<HTMLDivElement 
     el.addEventListener("keydown", capture, true);
     document.addEventListener("keydown", bubble);
     return () => { el.removeEventListener("keydown", capture, true); document.removeEventListener("keydown", bubble); };
-  }, [host, frame, api, onStep]);
+  }, [host, frame, api, onStep, onBindKey]);
 }
 
-export default function FeatureCanvas({ host }: { host: CanvasHost }) {
-  const { Button, Tooltip, StatusGlyph } = host;
+/**
+ * Excalidraw's chrome, trimmed. A CONSTANT, not a literal at the call site: Excalidraw re-renders
+ * when its props change identity, and every re-render raises `onChange` from componentDidUpdate.
+ * A literal here made each page render (a save state, a selection) re-render Excalidraw, whose
+ * onChange set the save state again — "Maximum update depth exceeded" on the first stroke.
+ */
+const UI_OPTIONS = {
+  canvasActions: { changeViewBackgroundColor: false, clearCanvas: false, export: false, loadScene: false, saveToActiveFile: false, toggleTheme: null, saveAsImage: false },
+  tools: { image: false },
+} as const;
+
+export default function FeatureCanvas({ host, initialScene, readOnly = false, onSceneChange, onSelection, overlay = [], onReady, onBindKey }: FeatureCanvasProps) {
   const theme = useViewerTheme();
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const frame = useRef<HTMLDivElement>(null);
-  const glyph = useRef<HTMLDivElement>(null);
-  const readout = useRef<HTMLSpanElement>(null);
-  const [lastStep, setLastStep] = useState("—");
-  const onStep = useCallback((what: string) => setLastStep(what), []);
-  useEscapeOrder(host, frame, api, onStep);
+  const layer = useRef<HTMLDivElement>(null);
+  const [lastStep, setLastStep] = useState("none yet");
+  const onStep = useCallback((what: string) => {
+    setLastStep(what);
+    if (frame.current) frame.current.dataset.escStep = what;
+  }, []);
+  // the latest callbacks, read at call time: Excalidraw's subscriptions are made once
+  const cb = useRef({ onSceneChange, onSelection, onBindKey });
+  cb.current = { onSceneChange, onSelection, onBindKey };
+  const bindKey = useCallback(() => cb.current.onBindKey?.(), []);
+  useEscapeOrder(host, frame, api, onStep, bindKey);
 
-  /** where the glyph belongs, in px from the canvas's top-left, by the state given */
-  const target = useCallback((state: Pick<AppState, "scrollX" | "scrollY" | "zoom">): { x: number; y: number } | null => {
-    const box = api?.getSceneElements().find((e) => e.id === TRACKED);
-    if (!box) return null;
-    const p = sceneCoordsToViewportCoords({ sceneX: box.x + box.width, sceneY: box.y }, { ...state, offsetLeft: 0, offsetTop: 0 });
-    return { x: p.x + OFFSET.x, y: p.y + OFFSET.y };
-  }, [api]);
+  // FCD-12: the glyphs are buttons in reading order, top-left to bottom-right
+  const ordered = useMemo(() => readingOrder(overlay, initialScene.elements as unknown as Box[]), [overlay, initialScene]);
+
+  const elementById = useCallback((id: string): Box | undefined => api?.getSceneElements().find((e) => e.id === id) as Box | undefined, [api]);
 
   // FCD-7: a direct style write on every scroll/zoom/scene change — no React render in the path
   const place = useCallback((state: Pick<AppState, "scrollX" | "scrollY" | "zoom">) => {
-    const g = glyph.current;
-    const t = target(state);
-    if (!g) return;
-    if (!t) { g.hidden = true; return; }
-    g.hidden = false;
-    g.style.transform = `translate(${Math.round(t.x - 12)}px, ${Math.round(t.y - 12)}px)`;
-  }, [target]);
+    const nodes = layer.current?.querySelectorAll<HTMLElement>("[data-overlay-for]") ?? [];
+    for (const n of nodes) {
+      const p = glyphPoint(elementById(n.dataset.overlayFor ?? ""), state);
+      if (!p) { n.hidden = true; continue; }
+      n.hidden = false;
+      n.style.transform = `translate(${Math.round(p.x - 12)}px, ${Math.round(p.y - 12)}px)`;
+    }
+  }, [elementById]);
+
+  useEffect(() => {
+    if (!api) return;
+    onReady?.({
+      select: (id) => api.updateScene({ appState: { selectedElementIds: { [id]: true } } as Partial<AppState> as AppState }),
+      scrollTo: (id) => {
+        const el = api.getSceneElements().find((e) => e.id === id);
+        if (el) api.scrollToContent(el, { fitToContent: false, animate: false });
+      },
+      getScene: () => ({ elements: api.getSceneElements() as unknown as Record<string, unknown>[], files: api.getFiles() as unknown as Record<string, unknown> }),
+    });
+  }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!api) return;
     place(api.getAppState());
+    let selection = "";
     const offScroll = api.onScrollChange((scrollX, scrollY, zoom) => place({ scrollX, scrollY, zoom }));
-    const offChange = api.onChange((_els, state) => {
+    const offChange = api.onChange((elements, state, files) => {
       place(state);
       // what the next Esc will unwind, for tools/visual and the note (FCD-12)
       if (frame.current) frame.current.dataset.escLevel = innermost(state) ?? "none";
+      const ids = Object.keys(state.selectedElementIds).filter((k) => state.selectedElementIds[k]).sort();
+      const key = ids.join(",");
+      if (key !== selection) { selection = key; cb.current.onSelection?.(ids); }
+      cb.current.onSceneChange?.({ elements: elements.filter((e) => !e.isDeleted) as unknown as Record<string, unknown>[], files: files as unknown as Record<string, unknown> });
     });
     return () => { offScroll(); offChange(); };
   }, [api, place]);
 
-  // the measurement: glyph centre vs where the LIVE state says it belongs, every frame
+  // re-place when the overlay itself changes (a run started on a box)
+  useEffect(() => { if (api) place(api.getAppState()); }, [api, place, ordered]);
+
+  // the measurement: the first glyph's centre vs where the LIVE state says it belongs
   useEffect(() => {
     if (!api) return;
     let raf = 0;
     let max = 0;
     const tick = () => {
-      const g = glyph.current, f = frame.current;
+      const f = frame.current;
+      const g = layer.current?.querySelector<HTMLElement>("[data-overlay-for]");
       const state = api.getAppState();
-      const t = target(state);
+      const t = g ? glyphPoint(elementById(g.dataset.overlayFor ?? ""), state) : null;
       // the scene arrives after the API does, and Excalidraw raises no change for it: the first
       // frame that finds the box places the glyph; every later move goes through `place`
       if (g?.hidden && t) place(state);
@@ -264,52 +335,52 @@ export default function FeatureCanvas({ host }: { host: CanvasHost }) {
         max = Math.max(max, drift);
         f.dataset.drift = drift.toFixed(1);
         f.dataset.driftMax = max.toFixed(1);
-        if (readout.current) readout.current.textContent = `${drift.toFixed(1)} px now, ${max.toFixed(1)} px at most`;
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [api, target, place]);
+  }, [api, place, elementById]);
+
+  // Excalidraw keeps its own copy after mount; a new drawing (a reload, a restore) is a remount
+  const initialData = useMemo(() => ({
+    elements: initialScene.elements as never,
+    files: initialScene.files as unknown as BinaryFiles,
+    appState: { viewBackgroundColor: "transparent" },
+    scrollToContent: initialScene.elements.length > 0,
+  }), [initialScene]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div
-        ref={frame}
-        role="region"
-        aria-label="Feature drawing"
-        tabIndex={0}
-        data-keys="canvas"
-        data-slot="feature-canvas"
-        className="relative min-h-0 flex-1 focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2"
-      >
-        <Excalidraw
-          theme={theme}
-          initialData={{ elements: INITIAL_ELEMENTS, appState: { viewBackgroundColor: "transparent" }, scrollToContent: false }}
-          excalidrawAPI={setApi}
-          aiEnabled={false}
-          handleKeyboardGlobally={false}
-          detectScroll
-          UIOptions={{
-            canvasActions: { changeViewBackgroundColor: false, clearCanvas: false, export: false, loadScene: false, saveToActiveFile: false, toggleTheme: null, saveAsImage: false },
-            tools: { image: false },
-          }}
-        />
-        {/* FCD-7: the overlay. Above the canvas, transparent to the pointer except on the glyph */}
-        <div className="pointer-events-none absolute inset-0 overflow-hidden" data-slot="feature-overlay">
-          <div ref={glyph} hidden className="pointer-events-auto absolute left-0 top-0 will-change-transform" data-slot="overlay-glyph">
-            <Tooltip content="Checkout service: a run is in progress. This glyph is an overlay, not part of the drawing.">
-              <Button variant="outline" size="icon-sm" aria-label="Checkout service: in progress">
-                <StatusGlyph status="running" />
-              </Button>
-            </Tooltip>
+    <div
+      ref={frame}
+      role="region"
+      aria-label="Feature drawing"
+      tabIndex={0}
+      data-keys="canvas"
+      data-slot="feature-canvas"
+      data-readonly={readOnly ? "true" : "false"}
+      className="relative min-h-0 min-w-0 flex-1 focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2"
+    >
+      <Excalidraw
+        theme={theme}
+        initialData={initialData}
+        excalidrawAPI={setApi}
+        viewModeEnabled={readOnly}
+        aiEnabled={false}
+        handleKeyboardGlobally={false}
+        detectScroll
+        UIOptions={UI_OPTIONS}
+      />
+      {/* FCD-7: the overlay. Above the canvas, transparent to the pointer except on a glyph */}
+      <div ref={layer} className="pointer-events-none absolute inset-0 overflow-hidden" data-slot="feature-overlay">
+        {ordered.map((o) => (
+          <div key={o.elementId} hidden data-overlay-for={o.elementId} className="pointer-events-auto absolute left-0 top-0 will-change-transform" data-slot="overlay-glyph">
+            {o.node}
           </div>
-        </div>
+        ))}
       </div>
-      <p className="m-0 flex shrink-0 flex-wrap gap-x-6 gap-y-1 border-t border-border px-6 py-2 text-xs text-muted-foreground" data-slot="canvas-readout">
-        <span>Overlay drift: <span ref={readout} data-slot="drift">not measured yet</span></span>
-        <span>Last Esc: <span data-slot="esc-step">{lastStep}</span></span>
-      </p>
+      {/* what the last Esc did, for a screen reader and tools/visual (FCD-12) */}
+      <span className="sr-only" aria-live="polite" data-slot="esc-step">{lastStep}</span>
     </div>
   );
 }

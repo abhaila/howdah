@@ -1,0 +1,460 @@
+/**
+ * The Feature page: Plan and Build (HOW-114, T7, DT2, DT3, DT5, DT7; docs/designs/
+ * feature-canvas.md FC-2, FC-3, FC-4, FCD-1, FCD-3, FCD-6–FCD-8, FCD-10–FCD-12, R5, R9).
+ *
+ * FCD-1's frame, built from the run view's own parts so it reads as the same app:
+ *
+ *   header  ‹ Features · name · phase glyph + word · save status · [one primary action] · More
+ *   tabs    1 Plan · 2 Build                       (Tabs "Feature"; the pane is its tabpanel)
+ *   body    canvas (all remaining room)  |  side panel 320px (its own ScrollPane)
+ *
+ * Under 1100px of PANE the side panel becomes the existing Drawer (⌘I, remembered, resizable)
+ * and the canvas takes the pane; anything waiting on you stays in the header, so a closed
+ * drawer never hides an ask (FCD-11). Focus (F) gives the pane the window, as on a run.
+ *
+ * The opening tab follows the phase — Drawing or Approved opens Plan, anything later opens
+ * Build — and within a session the last tab visited wins (sessionStorage).
+ *
+ * PLAN draws on the latest saved scene and saves it as FCD-3 and R5 say: after 2 s idle when
+ * its hash changed, on leaving, and right before Approve (feature/autosave.ts). A save refused
+ * because another tab saved first is the panel line "This drawing changed in another tab" with
+ * Reload and this tab's copy as a download, and autosave stops (R9). Approve saves, then sends
+ * the hash it saved, and stops at `feature-approved` — launching the plan is HOW-115.
+ *
+ * BUILD shows the latest APPROVED scene read-only with one status glyph per box that has runs
+ * (feature/overlay.tsx, an HTML overlay that never touches the scene — FCD-7, FCD-10).
+ *
+ * No amber anywhere except a run that is waiting on you; red only for a run that failed.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Check, Download, Maximize2, Minimize2, MoreHorizontal, PanelRight, RotateCw } from "lucide-react";
+import { useDocumentTitle } from "@/lib/page";
+import { useEscapeLayer, useShortcuts } from "@/lib/shortcuts";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Drawer, useDrawer } from "@/components/ui/drawer";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Kbd } from "@/components/ui/kbd";
+import { Menu } from "@/components/ui/menu";
+import { ScrollPane } from "@/components/ui/scroll-pane";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, tabPanelProps } from "@/components/ui/tabs";
+import { Toolbar } from "@/components/ui/toolbar";
+import { Tooltip } from "@/components/ui/tooltip";
+import { Truncate } from "@/components/ui/truncate";
+import { useToast } from "@/components/ui/toast";
+import { approvalProblems, latestRevision, resolvePicture, type PhaseKind, type Scene } from "../../../core/feature";
+import type { FeatureView } from "../../feature";
+import { STATUS_LABEL, StatusGlyph } from "../status";
+import { createAutosave, excalidrawFile, forgetKeptCopy, keptCopyToOffer, type Autosave, type Drawing, type KeptCopy, type SaveState } from "../feature/autosave";
+import { BuildPanel } from "../feature/build-panel";
+import { CanvasLoader, CanvasSkeleton } from "../feature/canvas-loader";
+import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "../feature/excalidraw-host";
+import { buildOverlay, runHref } from "../feature/overlay";
+import { PlanPanel } from "../feature/plan-panel";
+import { postFeature, useFeature } from "../feature/use-feature";
+
+/** links that wear Button's appearance: an `<a>` because each goes somewhere */
+const OUTLINE = buttonVariants({ variant: "outline" });
+const OUTLINE_SM = buttonVariants({ variant: "outline", size: "sm" });
+const GHOST_SM = buttonVariants({ variant: "ghost", size: "sm" });
+const GHOST_ICON = buttonVariants({ variant: "ghost", size: "icon" });
+
+export type FeatureTab = "plan" | "build";
+const TABS: Array<{ value: FeatureTab; label: string; hint: string }> = [
+  { value: "plan", label: "Plan", hint: "1" },
+  { value: "build", label: "Build", hint: "2" },
+];
+
+/** FCD-11: the side panel stands beside the canvas from this much PANE, and is a drawer below it */
+export const PANEL_SIDE_FROM = 1100;
+const FOCUS_KEY = "howdah.feature.focus";
+export const tabKey = (id: string) => `howdah.feature.${id}.tab`;
+
+/** FCD-1: the opening tab follows the phase; the last tab visited in this session wins */
+export function openingTab(id: string, phase: PhaseKind, store: Pick<Storage, "getItem"> | null = typeof sessionStorage === "undefined" ? null : sessionStorage): FeatureTab {
+  let kept: string | null = null;
+  try { kept = store?.getItem(tabKey(id)) ?? null; } catch { kept = null; }
+  if (kept === "plan" || kept === "build") return kept;
+  return phase === "drawing" || phase === "approved" ? "plan" : "build";
+}
+
+/** the width of the element `ref` holds, kept live (window width where there is no ResizeObserver) */
+function usePaneWidth(ref: React.RefObject<HTMLElement | null>): number {
+  const [w, setW] = useState(() => (typeof window === "undefined" ? 1440 : window.innerWidth));
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setW(el.clientWidth || window.innerWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") { window.addEventListener("resize", measure); return () => window.removeEventListener("resize", measure); }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return w;
+}
+
+type SceneLoad =
+  | { kind: "loading" }
+  | { kind: "ready"; hash: string | null; scene: CanvasScene }
+  | { kind: "unreadable"; unreadable: string; previous: string | null; reason: string }
+  | { kind: "error"; message: string };
+
+async function fetchScene(id: string, hash?: string | null): Promise<SceneLoad> {
+  const res = await fetch(`/api/features/${encodeURIComponent(id)}/scene${hash ? `?hash=${encodeURIComponent(hash)}` : ""}`).catch(() => null);
+  if (!res) return { kind: "error", message: "The viewer's server did not answer." };
+  const body = (await res.json().catch(() => ({}))) as { scene_hash?: string | null; elements?: CanvasScene["elements"]; files?: CanvasScene["files"]; unreadable?: string; previous?: string | null; error?: string };
+  if (res.status === 422 && body.unreadable) return { kind: "unreadable", unreadable: body.unreadable, previous: body.previous ?? null, reason: body.error ?? "The drawing cannot be read." };
+  if (!res.ok) return { kind: "error", message: body.error ?? `The server answered ${res.status}.` };
+  return { kind: "ready", hash: body.scene_hash ?? null, scene: { elements: body.elements ?? [], files: body.files ?? {} } };
+}
+
+/** the header's save status (FCD-3): muted words, never red; Retry where a save failed */
+export function SaveStatus({ state, onRetry }: { state: SaveState | null; onRetry: () => void }) {
+  // a feature with no drawing yet has nothing saved to report
+  if (!state || (state.kind === "saved" && state.hash === null)) return null;
+  const quiet = "inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground";
+  if (state.kind === "saved") return <span className={quiet} data-slot="save-status" data-state="saved"><Check aria-hidden className="size-3.5" />Saved</span>;
+  if (state.kind === "pending" || state.kind === "saving") return <span className={quiet} data-slot="save-status" data-state="saving" aria-live="polite">Saving…</span>;
+  if (state.kind === "conflict") return <span className={quiet} data-slot="save-status" data-state="conflict">Not saved<span className="@max-[860px]:hidden">: changed in another tab</span></span>;
+  return (
+    <span className={quiet} data-slot="save-status" data-state="error">
+      <Tooltip content={state.message}><span>Not saved</span></Tooltip>
+      <Button variant="ghost" size="sm" onClick={onRetry}><RotateCw aria-hidden />Retry</Button>
+    </span>
+  );
+}
+
+/** R9: the line a refused tab shows — Reload, and this tab's copy as a `.excalidraw` download */
+export function ConflictNotice({ drawing, featureName, onReload }: { drawing: Drawing | null; featureName: string; onReload: () => void }) {
+  const href = useMemo(() => (drawing && typeof URL.createObjectURL === "function" ? URL.createObjectURL(new Blob([excalidrawFile(drawing)], { type: "application/json" })) : null), [drawing]);
+  useEffect(() => () => { if (href) URL.revokeObjectURL(href); }, [href]);
+  return (
+    <div role="alert" data-slot="save-conflict" className="flex flex-col gap-2 rounded-[var(--radius)] border border-input p-3 text-sm">
+      <p className="m-0 font-medium text-foreground">This drawing changed in another tab</p>
+      <p className="m-0 text-muted-foreground">This tab's changes were not saved, so nothing was overwritten. Reload to see the other tab's drawing; download this tab's copy first to keep it.</p>
+      <span className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={onReload}><RotateCw aria-hidden />Reload</Button>
+        {href && <a className={OUTLINE_SM} href={href} download={`${featureName || "feature"}.excalidraw`} data-slot="download-copy"><Download aria-hidden />Download your copy</a>}
+      </span>
+    </div>
+  );
+}
+
+function KeptNotice({ onRestore, onDiscard }: { onRestore: () => void; onDiscard: () => void }) {
+  return (
+    <div data-slot="kept-copy" className="flex flex-col gap-2 rounded-[var(--radius)] border border-input p-3 text-sm">
+      <p className="m-0 font-medium text-foreground">Restore the drawing you left</p>
+      <p className="m-0 text-muted-foreground">The last time this page closed, its latest changes may not have reached the server. A copy was kept in this browser.</p>
+      <span className="flex gap-2">
+        <Button size="sm" onClick={onRestore}>Restore it</Button>
+        <Button variant="ghost" size="sm" onClick={onDiscard}>Discard</Button>
+      </span>
+    </div>
+  );
+}
+
+/** FCD-3's scene-unreadable row: say so, and offer the previous drawing */
+function Unreadable({ load, onOpenPrevious }: { load: Extract<SceneLoad, { kind: "unreadable" }>; onOpenPrevious: () => void }) {
+  return (
+    <div data-slot="scene-unreadable" className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-6">
+      <EmptyState title="This drawing cannot be read" actions={load.previous ? <Button variant="outline" onClick={onOpenPrevious}>Open the previous drawing</Button> : undefined}>
+        <span role="alert">{load.reason}</span>
+      </EmptyState>
+    </div>
+  );
+}
+
+const throttle = 250;
+
+export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?: React.ComponentType<Omit<FeatureCanvasProps, "host">> }) {
+  const [tab, setTabState] = useState<FeatureTab | null>(null);
+  const { view, error, reload } = useFeature(id, { poll: tab === "build" });
+  const { toast } = useToast();
+  useDocumentTitle(view?.state.name ? `${view.state.name} · Feature` : "Feature");
+
+  // the opening tab, once the phase is known
+  useEffect(() => { if (view && tab === null) setTabState(openingTab(id, view.phase.kind)); }, [view, tab, id]);
+  const setTab = useCallback((t: FeatureTab) => {
+    setTabState(t);
+    try { sessionStorage.setItem(tabKey(id), t); } catch { /* unremembered is fine */ }
+  }, [id]);
+
+  // ---- layout: the panel beside the canvas, or a drawer (FCD-11)
+  const page = useRef<HTMLDivElement | null>(null);
+  const narrow = usePaneWidth(page) < PANEL_SIDE_FROM;
+  const drawer = useDrawer("howdah.feature.panel");
+  const panelButton = useRef<HTMLButtonElement | null>(null);
+  const [focus, setFocusState] = useState(() => { try { return sessionStorage.getItem(FOCUS_KEY) === "1"; } catch { return false; } });
+  const setFocus = useCallback((on: boolean) => { setFocusState(on); try { sessionStorage.setItem(FOCUS_KEY, on ? "1" : "0"); } catch { /* ignore */ } }, []);
+  useEffect(() => {
+    if (!focus) return;
+    document.documentElement.dataset.runFocus = "1";
+    return () => { delete document.documentElement.dataset.runFocus; };
+  }, [focus]);
+  useEscapeLayer(() => setFocus(false), { active: focus, kind: "drawer" });
+
+  // ---- the drawing on Plan
+  const closed = view?.state.closed ?? false;
+  const [planLoad, setPlanLoad] = useState<SceneLoad>({ kind: "loading" });
+  const [planKey, setPlanKey] = useState(0); // a remount of the canvas: Reload, Restore, previous
+  const loadPlan = useCallback(async (hash?: string | null) => {
+    setPlanLoad({ kind: "loading" });
+    const l = await fetchScene(id, hash);
+    setPlanLoad(l);
+    setPlanKey((k) => k + 1);
+    return l;
+  }, [id]);
+  useEffect(() => { if (tab === "plan" && planLoad.kind === "loading" && planKey === 0) void loadPlan(); }, [tab, planLoad.kind, planKey, loadPlan]);
+
+  const [save, setSave] = useState<SaveState | null>(null);
+  const autosave = useRef<Autosave | null>(null);
+  const [base, setBase] = useState<string | null>(null);
+  useEffect(() => {
+    if (planLoad.kind !== "ready" || closed) { autosave.current = null; return; }
+    // an unreadable latest that the operator chose to replace with the previous drawing saves on top of the LATEST
+    // a save state that says the same thing is not news: Excalidraw raises onChange on every
+    // re-render, and a fresh {kind:"pending"} each time would re-render the page for nothing
+    const onState = (next: SaveState) => setSave((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    const a = createAutosave({ featureId: id, base: base ?? planLoad.hash, onState, initial: planLoad.scene as unknown as Drawing });
+    autosave.current = a;
+    setSave({ kind: "saved", hash: planLoad.hash });
+    const onHide = () => a.pagehide();
+    window.addEventListener("pagehide", onHide);
+    return () => { window.removeEventListener("pagehide", onHide); void a.flush(); a.dispose(); };
+  }, [planLoad, closed, id, base]);
+  const flush = useCallback(async () => (autosave.current ? autosave.current.flush() : planLoad.kind === "ready" ? planLoad.hash : null), [planLoad]);
+
+  // OV-12: a copy kept on the last pagehide, offered when it differs from the latest scene
+  const [kept, setKept] = useState<KeptCopy | null>(null);
+  useEffect(() => {
+    if (planLoad.kind !== "ready" || closed) return;
+    let live = true;
+    void keptCopyToOffer(id, planLoad.hash).then((k) => { if (live) setKept(k); });
+    return () => { live = false; };
+  }, [planLoad, closed, id]);
+
+  // the live drawing, for the panel's verdict (throttled: Excalidraw reports every pointer move)
+  const [liveScene, setLiveScene] = useState<Scene | null>(null);
+  const pendingScene = useRef<CanvasScene | null>(null);
+  const sceneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSceneChange = useCallback((s: CanvasScene) => {
+    autosave.current?.change(s);
+    pendingScene.current = s;
+    if (sceneTimer.current === null) sceneTimer.current = setTimeout(() => { sceneTimer.current = null; if (pendingScene.current) setLiveScene({ elements: pendingScene.current.elements as unknown as Scene["elements"] }); }, throttle);
+  }, []);
+  useEffect(() => () => { if (sceneTimer.current) clearTimeout(sceneTimer.current); }, []);
+  useEffect(() => { if (planLoad.kind === "ready") setLiveScene({ elements: planLoad.scene.elements as unknown as Scene["elements"] }); }, [planLoad]);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [api, setApi] = useState<CanvasApi | null>(null);
+  const [bindRequest, setBindRequest] = useState(0);
+  const requestBind = useCallback(() => setBindRequest((n) => n + 1), []);
+
+  // ---- the drawing on Build: the latest APPROVED scene
+  const approved = view?.approvedScene ?? null;
+  const [buildLoad, setBuildLoad] = useState<SceneLoad>({ kind: "loading" });
+  useEffect(() => {
+    if (tab !== "build" || approved === null) return;
+    let live = true;
+    void fetchScene(id, approved).then((l) => { if (live) setBuildLoad(l); });
+    return () => { live = false; };
+  }, [tab, approved, id]);
+  const rev = view ? latestRevision(view.state) : null;
+  const overlay = useMemo(() => (view && rev ? buildOverlay(rev.boxes, view.runs) : []), [view, rev]);
+
+  // ---- Approve (FC-4, R5, R17): save first, then send the hash that was saved
+  const livePicture = view && liveScene ? resolvePicture(view.state, liveScene) : view?.picture;
+  const liveProblems = view ? (liveScene ? approvalProblems(view.state, liveScene, livePicture) : view.problems) : [];
+  const [approving, setApproving] = useState(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
+  const nextRevision = (rev?.revision ?? 0) + 1;
+  const approve = useCallback(async () => {
+    setApproving(true); setApproveError(null);
+    try {
+      const hash = await flush();
+      if (hash === null) { setApproveError("The drawing could not be saved, so it was not approved."); return; }
+      const r = await postFeature(id, "/approve", { scene_hash: hash });
+      if (!r.ok) { setApproveError(r.error); return; }
+      await reload();
+      toast(`Approved revision ${nextRevision}.`);
+    } finally {
+      setApproving(false);
+    }
+  }, [flush, id, reload, toast, nextRevision]);
+
+  const setClosed = useCallback(async (close: boolean) => {
+    if (close) await flush();
+    const r = await postFeature(id, close ? "/close" : "/reopen");
+    if (!r.ok) { toast(r.error, "error"); return; }
+    await reload();
+    setPlanKey(0); setPlanLoad({ kind: "loading" });
+  }, [flush, id, reload, toast]);
+
+  const conflict = save?.kind === "conflict";
+  // R9: a refused save is said in the panel; below 1100px that is a drawer, so it opens itself —
+  // the operator's next keystroke would otherwise go into a drawing that will never be saved
+  const openDrawer = drawer.setOpen;
+  useEffect(() => { if (conflict && narrow) openDrawer(true); }, [conflict, narrow, openDrawer]);
+  const canApprove = !!view && !closed && !conflict && liveProblems.length === 0 && planLoad.kind === "ready";
+
+  useShortcuts([
+    { id: "feature.plan", scope: "A feature", label: "Plan: draw, bind and approve", keys: "1", run: () => setTab("plan") },
+    { id: "feature.build", scope: "A feature", label: "Build: the approved picture and its runs", keys: "2", run: () => setTab("build") },
+    { id: "feature.focus", scope: "A feature", label: focus ? "Leave focus" : "Focus the pane (hide the sidebar and the panel)", keys: "f", run: () => setFocus(!focus) },
+    { id: "feature.panel", scope: "A feature", label: drawer.open ? "Hide the panel" : "Show the panel", keys: "mod+i", disabled: !narrow, run: drawer.toggle },
+    { id: "feature.bind", scope: "A feature", label: "Bind the selection as a box or link", keys: "b", disabled: tab !== "plan" || closed, run: requestBind },
+    // FC-2 / FCD-12: listed, handled by the canvas — the ? sheet has to say what Esc and single keys do there
+    { id: "canvas.keys", scope: "Feature drawing", label: "Commands, even while the drawing has focus (its single keys are its own)", keys: "mod+k", passive: true },
+    { id: "canvas.escape", scope: "Feature drawing", label: "Step out: text editing, then selection, then tool, then the drawing", keys: "escape", passive: true },
+    { id: "canvas.tab", scope: "Feature drawing", label: "Leave the drawing", keys: "tab", passive: true },
+    { id: "canvas.bind", scope: "Feature drawing", label: "Bind the selected shape as a box (from inside the drawing too)", keys: "b", passive: true },
+  ]);
+
+  if (error && !view) {
+    return (
+      <div data-screen="feature" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center p-6">
+        <EmptyState title="Could not open this feature" actions={<a className={OUTLINE} href="/features">Back to Features</a>}>
+          <span role="alert">{error}</span>
+        </EmptyState>
+      </div>
+    );
+  }
+  if (!view || tab === null) {
+    return (
+      <div data-screen="feature" className="flex min-h-0 min-w-0 flex-1 flex-col" role="status" aria-busy="true">
+        <span className="sr-only">Loading the feature</span>
+        <div className="run-head"><Skeleton className="h-5 w-64" /></div>
+        <div className="flex min-h-0 flex-1"><CanvasSkeleton /></div>
+      </div>
+    );
+  }
+
+  const phase = view.phase;
+  const waiting = view.runs.filter((r) => r.status === "needs-input");
+  const headStatus = (
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground" data-slot="feature-phase">
+      <StatusGlyph status={phase.status} label={STATUS_LABEL[phase.status]} />
+      {closed ? "Closed" : rev && phase.kind === "approved" ? `Approved, revision ${rev.revision}` : phase.word}
+    </span>
+  );
+  // FCD-11: what waits on you stays in the header, so a closed drawer never hides the ask
+  const waitingLink = waiting.length > 0 && (
+    <a className={GHOST_SM} href={runHref(waiting[0]!)} data-slot="feature-waiting" style={{ color: "var(--attention)" }}>
+      <StatusGlyph status="needs-input" /><span className="run-wide">{waiting.length === 1 ? "A run is waiting on you" : `${waiting.length} runs are waiting on you`}</span><span className="hidden @max-[860px]:inline">{waiting.length === 1 ? "Waiting on you" : `${waiting.length} waiting`}</span>
+    </a>
+  );
+  const primary = tab === "plan" && !closed ? (
+    <Tooltip content={liveProblems.length > 0 ? "Fix the problems listed in the panel first" : conflict ? "Reload first: this drawing changed in another tab" : `Freeze the bound boxes and links as revision ${nextRevision}`}>
+      <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => void approve()}>Approve revision {nextRevision}</Button>
+    </Tooltip>
+  ) : null;
+  const more = (
+    <Menu
+      label="More feature actions"
+      trigger={<Button variant="ghost" size="icon" aria-label="More feature actions"><MoreHorizontal /></Button>}
+      items={closed ? [{ label: "Reopen this feature", onSelect: () => void setClosed(false) }] : [{ label: "Close this feature", onSelect: () => void setClosed(true) }]}
+    />
+  );
+  const panelToggle = narrow && (
+    <Button ref={panelButton} variant="outline" size="sm" aria-pressed={drawer.open} aria-label={drawer.open ? "Hide the panel" : "Show the panel"} onClick={drawer.toggle}>
+      <PanelRight />Panel<Kbd keys="mod+i" decorative className="run-wide" />
+    </Button>
+  );
+
+  const planNotice = (
+    <>
+      {conflict && <ConflictNotice drawing={autosave.current?.latest() ?? null} featureName={view.state.name} onReload={() => { setBase(null); void loadPlan(); }} />}
+      {kept && !conflict && (
+        <KeptNotice
+          onRestore={() => {
+            const k = kept;
+            setKept(null);
+            forgetKeptCopy(id);
+            setPlanLoad({ kind: "ready", hash: planLoad.kind === "ready" ? planLoad.hash : null, scene: { elements: k.elements, files: k.files as CanvasScene["files"] } });
+            setPlanKey((n) => n + 1);
+          }}
+          onDiscard={() => { setKept(null); forgetKeptCopy(id); }}
+        />
+      )}
+      {approveError && <p role="alert" className="m-0 text-sm text-foreground" data-slot="approve-error">{approveError}</p>}
+    </>
+  );
+  const panel = tab === "plan"
+    ? <PlanPanel view={view} scene={planLoad.kind === "ready" ? liveScene : null} selection={selection} api={api} flush={flush} onChanged={reload} bindRequest={bindRequest} readOnly={closed} notice={planNotice} />
+    : <BuildPanel view={view} />;
+
+  let canvas: React.ReactNode;
+  if (tab === "plan") {
+    canvas = planLoad.kind === "loading" ? <CanvasSkeleton />
+      : planLoad.kind === "unreadable" ? <Unreadable load={planLoad} onOpenPrevious={() => { setBase(planLoad.unreadable); void loadPlan(planLoad.previous); }} />
+      : planLoad.kind === "error" ? <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="Could not load the drawing" actions={<Button variant="outline" onClick={() => void loadPlan()}>Retry</Button>}><span role="alert">{planLoad.message}</span></EmptyState></div>
+      : <Canvas key={`plan-${planKey}`} initialScene={planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} />;
+  } else {
+    canvas = approved === null
+      ? <div className="flex flex-1 items-center justify-center p-6" data-slot="build-empty"><EmptyState title="Nothing approved yet">The Build tab shows the approved picture with each box's runs. Approve a revision on Plan first.</EmptyState></div>
+      : buildLoad.kind === "loading" ? <CanvasSkeleton />
+      : buildLoad.kind === "ready" ? <Canvas key={`build-${approved}`} initialScene={buildLoad.scene} readOnly overlay={overlay} />
+      : <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="The approved drawing cannot be read"><span role="alert">{buildLoad.kind === "unreadable" ? buildLoad.reason : buildLoad.message}</span></EmptyState></div>;
+  }
+
+  return (
+    <div ref={page} data-screen="feature" data-tab={tab} data-panel={narrow ? "drawer" : "side"} className="runview">
+      <div className="thread-col @container">
+        {!focus && (
+          <header className="run-head">
+            <span className="flex shrink-0">
+              <Tooltip content="Back to Features" side="bottom">
+                <a className={GHOST_ICON} href="/features" aria-label="Back to Features"><ArrowLeft /></a>
+              </Tooltip>
+            </span>
+            {/* the name never collapses to nothing; inline, because howdah.css's unlayered `.run-head h1` sets min-width: 0 and no utility beats it */}
+            <h1 className="text-md font-medium" style={{ minWidth: "10ch" }}><Truncate>{view.state.name}</Truncate></h1>
+            {headStatus}
+            {tab === "plan" && !closed && <SaveStatus state={save} onRetry={() => void autosave.current?.retry()} />}
+            {waitingLink}
+            <Toolbar label="Feature actions" className="ml-auto">
+              {primary}
+              {panelToggle}
+              <Tooltip content={<span className="inline-flex items-center gap-2">Focus the pane <Kbd keys="f" /></span>} side="bottom" align="end">
+                <Button variant="ghost" size="sm" aria-pressed={false} aria-label="Focus the pane" onClick={() => setFocus(true)}><Maximize2 /><span className="run-wide">Focus</span></Button>
+              </Tooltip>
+              {more}
+            </Toolbar>
+          </header>
+        )}
+        <div className="run-tabs flex items-center gap-3">
+          <Tabs label="Feature" panel="feature-pane" value={tab} onValueChange={(v) => setTab(v as FeatureTab)} items={TABS} />
+          {focus && (
+            <div className="ml-auto flex min-w-0 items-center gap-2" data-slot="feature-focus-bar">
+              <Truncate className="text-sm text-muted-foreground">{view.state.name}</Truncate>
+              {headStatus}
+              {waitingLink}
+              <Button variant="outline" size="sm" aria-pressed aria-label="Leave focus" onClick={() => setFocus(false)}><Minimize2 />Leave focus<Kbd keys="f" decorative /></Button>
+            </div>
+          )}
+        </div>
+        <div className="run-body" {...tabPanelProps("feature-pane", tab)}>
+          <div className="flex min-h-0 min-w-0 flex-1">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="canvas-region">{canvas}</div>
+            {!narrow && !focus && (
+              <ScrollPane label={tab === "plan" ? "Plan panel" : "Build panel"} data-slot="feature-panel" className="w-[320px] flex-none border-l border-border">
+                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{panel}</div>
+              </ScrollPane>
+            )}
+          </div>
+        </div>
+      </div>
+      {narrow && (
+        <Drawer open={drawer.open && !focus} onClose={drawer.close} label={tab === "plan" ? "Plan panel" : "Build panel"} title={tab === "plan" ? "Plan" : "Build"} returnFocus={panelButton} resizeKey="howdah.feature.panel">
+          {panel}
+        </Drawer>
+      )}
+    </div>
+  );
+}
+
+/** a feature id the route can hand over: anything else is a 404 from the server, said in words */
+export const featureRoute = (path: string): string | null => {
+  const m = path.match(/^\/features\/([^/]+)$/);
+  return m ? decodeURIComponent(m[1]!) : null;
+};

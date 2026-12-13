@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Engine } from "../run";
 import { claudeExecutor } from "./claude";
 import { defineGraph } from "../../core/graph";
-import { readLog } from "../../log/write";
+import { readLog, type RunLogEvents } from "../../log/write";
 import { steer } from "../steer";
 import { steerStates } from "../steer-state";
 import { steerTurnText } from "../../core/steer";
@@ -45,10 +45,10 @@ function setup() {
 }
 
 /** wait until the log satisfies `pred`, then return its events */
-async function until(path: string, pred: (events: ReturnType<typeof readLog>) => boolean, ms = 8000) {
+async function until(path: string, pred: (events: RunLogEvents) => boolean, ms = 8000) {
   const end = Date.now() + ms;
   for (;;) {
-    let events: ReturnType<typeof readLog> = [];
+    let events: RunLogEvents = [];
     try { events = readLog(path); } catch {}
     if (pred(events)) return events;
     if (Date.now() > end) throw new Error("timed out waiting on the log");

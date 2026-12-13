@@ -36,7 +36,7 @@
  */
 import { appendFileSync, closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import type { LoggedEvent, RunEvent } from "./events";
+import type { RunEvent, Stamped } from "./events";
 import { acquireLock, held, releaseLock } from "./lockfile";
 
 export interface EventLogOptions {
@@ -53,7 +53,14 @@ const TAIL_WINDOW = 16 * 1024;
 const NL = 0x0a;
 
 
-export class EventLog {
+/**
+ * HOW-114 (FC-1): the log is generic over its event union, defaulting to RunEvent, so the
+ * Feature log (log/feature-events.ts) shares the lock, fsync and torn-tail rules without a
+ * second implementation — and every existing run call site still types to RunEvent. The two
+ * unions are disjoint and live in different directories (runs/ vs features/), so no run
+ * reader can ever be handed a feature event.
+ */
+export class EventLog<E extends { type: string } = RunEvent> {
   private readonly lockPath: string;
   private readonly lockTimeoutMs: number;
   private readonly staleLockMs: number;
@@ -72,7 +79,7 @@ export class EventLog {
   }
 
   /** Append one event durably. Returns the stamped event as written. */
-  append(event: RunEvent): LoggedEvent {
+  append(event: E): (E & Stamped) {
     return this.withLock(() => this.appendLocked(event));
   }
 
@@ -80,7 +87,7 @@ export class EventLog {
    * HOW-89: several events as ONE transition — stamped consecutively, one lock, one write, one
    * fsync, so no crash can leave the first without the rest. Returns the stamped events.
    */
-  appendAll(events: RunEvent[]): LoggedEvent[] {
+  appendAll(events: E[]): (E & Stamped)[] {
     return events.length === 0 ? [] : this.withLock(() => this.appendLockedAll(events));
   }
 
@@ -89,9 +96,9 @@ export class EventLog {
    * lock every other writer takes. Returns the stamped event, or null if `build` declined.
    * `build` must not write to this log itself (that throws — it would deadlock otherwise).
    */
-  appendIf(build: (events: LoggedEvent[]) => RunEvent | null): LoggedEvent | null {
+  appendIf(build: (events: (E & Stamped)[]) => E | null): (E & Stamped) | null {
     return this.withLock(() => {
-      const next = build(readLog(this.path));
+      const next = build(readLog<E>(this.path));
       return next === null ? null : this.appendLocked(next);
     });
   }
@@ -101,19 +108,19 @@ export class EventLog {
    * single write + fsync so no other writer can interleave and no crash can split them
    * between two appends. Returns the stamped events ([] if `build` declined).
    */
-  appendAllIf(build: (events: LoggedEvent[]) => RunEvent[]): LoggedEvent[] {
+  appendAllIf(build: (events: (E & Stamped)[]) => E[]): (E & Stamped)[] {
     return this.withLock(() => {
-      const next = build(readLog(this.path));
+      const next = build(readLog<E>(this.path));
       return next.length === 0 ? [] : this.appendLockedAll(next);
     });
   }
 
-  read(): LoggedEvent[] {
-    return readLog(this.path);
+  read(): (E & Stamped)[] {
+    return readLog<E>(this.path);
   }
 
   /** Events after a given seq — the SSE/tail primitive for the viewer. */
-  since(seq: number): LoggedEvent[] {
+  since(seq: number): (E & Stamped)[] {
     return this.read().filter((e) => e.seq > seq);
   }
 
@@ -134,17 +141,17 @@ export class EventLog {
   }
 
   /** The one write path. Caller holds the lock. */
-  private appendLocked(event: RunEvent): LoggedEvent {
+  private appendLocked(event: E): (E & Stamped) {
     return this.appendLockedAll([event])[0]!;
   }
 
-  private appendLockedAll(events: RunEvent[]): LoggedEvent[] {
+  private appendLockedAll(events: E[]): (E & Stamped)[] {
     const fd = openSync(this.path, "a+");
     try {
       const tail = scanTail(fd, this.path);
       if (tail.truncateTo !== undefined) ftruncateSync(fd, tail.truncateTo);
       const ts = this.clock().toISOString();
-      const stamped = events.map((e, i): LoggedEvent => ({ ...e, seq: tail.seq + 1 + i, ts }));
+      const stamped = events.map((e, i): (E & Stamped) => ({ ...e, seq: tail.seq + 1 + i, ts }));
       appendFileSync(fd, (tail.unterminated ? "\n" : "") + stamped.map((e) => JSON.stringify(e) + "\n").join(""));
       fsyncSync(fd);
       return stamped;
@@ -164,7 +171,7 @@ export class EventLog {
  * that SHRANK (the writer truncates a torn tail before appending, or the log was replaced) is
  * re-read from the start, and callers filter by seq, so a replayed event is never a duplicate.
  */
-export class LogTail {
+export class LogTail<E extends { type: string } = RunEvent> {
   private offset = 0;
   private partial = "";
   /** streaming, so a multi-byte character split across two reads is decoded whole */
@@ -172,7 +179,7 @@ export class LogTail {
   constructor(private readonly path: string) {}
 
   /** the events whose lines completed since the last call (all of them, on the first) */
-  next(): LoggedEvent[] {
+  next(): (E & Stamped)[] {
     if (!existsSync(this.path)) return [];
     const fd = openSync(this.path, "r");
     try {
@@ -192,11 +199,11 @@ export class LogTail {
       const complete = lastNl === -1 ? "" : text.slice(0, lastNl + 1);
       this.partial = lastNl === -1 ? text : text.slice(lastNl + 1);
       this.offset += read;
-      const events: LoggedEvent[] = [];
+      const events: (E & Stamped)[] = [];
       for (const line of complete.split("\n")) {
         if (line.length === 0) continue;
         try {
-          events.push(JSON.parse(line) as LoggedEvent);
+          events.push(JSON.parse(line) as (E & Stamped));
         } catch {
           /* a complete line that is not JSON: skipped, as readLog would have thrown on it */
         }
@@ -213,6 +220,9 @@ export class LogTail {
  * it will not heal by waiting. Typed so the supervisor can raise attention for it instead of
  * skipping the run every tick forever; the message is unchanged.
  */
+/** what `readLog(path)` returns for a run log */
+export type RunLogEvents = (RunEvent & Stamped)[];
+
 export class CorruptLogError extends Error {
   constructor(readonly path: string, readonly line: number | null, message: string) {
     super(message);
@@ -220,13 +230,18 @@ export class CorruptLogError extends Error {
   }
 }
 
-export function readLog(path: string): LoggedEvent[] {
+/**
+ * Generic like EventLog, defaulting to the run log. `ReturnType<typeof readLog>` instantiates a
+ * generic at its CONSTRAINT, not its default, so a caller naming the run log's type writes
+ * `RunLogEvents` (below) instead.
+ */
+export function readLog<E extends { type: string } = RunEvent>(path: string): (E & Stamped)[] {
   if (!existsSync(path)) return [];
   const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.length > 0);
-  const events: LoggedEvent[] = [];
+  const events: (E & Stamped)[] = [];
   for (let i = 0; i < lines.length; i++) {
     try {
-      events.push(JSON.parse(lines[i]!) as LoggedEvent);
+      events.push(JSON.parse(lines[i]!) as E & Stamped);
     } catch (err) {
       if (i === lines.length - 1) break; // torn tail from a mid-write crash — legal
       throw new CorruptLogError(path, i + 1, `${path}:${i + 1}: corrupt event line`);

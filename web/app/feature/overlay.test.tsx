@@ -1,0 +1,148 @@
+/**
+ * The status glyphs are an HTML overlay that NEVER touches the scene (HOW-114, DT4; FCD-7, FCD-10).
+ *
+ * What is pinned is the done-when line: positioning the glyphs on scroll and zoom, and pressing
+ * one, leaves the scene hash exactly as it was, raises no scene change (so autosave has nothing
+ * to save) and puts no overlay id into the elements. Excalidraw itself is replaced with a fake
+ * that exposes the same imperative API the host uses — `onScrollChange`, `onChange`,
+ * `getAppState`, `getSceneElements` — so the test drives scroll and zoom exactly as the real
+ * canvas reports them, and reads the scene back through the same calls autosave would.
+ */
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { canonicalScene, sceneHash, type SceneElement } from "../../../core/feature";
+import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
+import { isBoundChord, isTextEntry } from "@/lib/shortcuts";
+import { StatusGlyph } from "../status";
+import { glyphPoint } from "./overlay-place";
+import { buildOverlay } from "./overlay";
+import type { FeatureRunView } from "../../feature";
+
+type Scroll = (x: number, y: number, zoom: { value: number }) => void;
+type Change = (els: readonly Record<string, unknown>[], state: Record<string, unknown>, files: Record<string, unknown>) => void;
+
+const elements: SceneElement[] = [
+  { id: "box-api", type: "rectangle", x: 100, y: 80, width: 200, height: 100, version: 3, versionNonce: 11 } as SceneElement,
+  { id: "box-db", type: "rectangle", x: 500, y: 300, width: 160, height: 90, version: 2, versionNonce: 12 } as SceneElement,
+];
+let state = { scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} as Record<string, boolean> };
+const scrolls: Scroll[] = [];
+const changes: Change[] = [];
+let updates = 0;
+
+const fakeApi = {
+  getSceneElements: () => elements,
+  getAppState: () => state,
+  getFiles: () => ({}),
+  onScrollChange: (f: Scroll) => { scrolls.push(f); return () => { scrolls.splice(scrolls.indexOf(f), 1); }; },
+  onChange: (f: Change) => { changes.push(f); return () => { changes.splice(changes.indexOf(f), 1); }; },
+  updateScene: () => { updates++; },
+  scrollToContent: () => {},
+};
+
+let FeatureCanvas: typeof import("./excalidraw-host").default;
+beforeAll(async () => {
+  mock.module("@excalidraw/excalidraw", () => ({
+    Excalidraw: ({ excalidrawAPI }: { excalidrawAPI: (a: unknown) => void }) => {
+      // the real one hands its API over once, after mount
+      queueMicrotask(() => excalidrawAPI(fakeApi));
+      return <div data-fake="excalidraw" />;
+    },
+  }));
+  FeatureCanvas = (await import("./excalidraw-host")).default;
+});
+
+let root: Root | null = null;
+let el: HTMLElement | null = null;
+afterEach(() => {
+  if (root) act(() => root!.unmount());
+  el?.remove();
+  root = el = null;
+});
+
+const run = (id: string, status: FeatureRunView["status"], boxes: string[]): FeatureRunView => ({ id, name: id, graph: "implement-ticket", status, boxes });
+
+const hashNow = async () => sceneHash(canonicalScene(fakeApi.getSceneElements(), {}));
+
+describe("the Build overlay never changes the scene", () => {
+  test("scroll, zoom and pressing a glyph: same hash, no scene change, no overlay id in the elements", async () => {
+    const opened: string[] = [];
+    const sceneChanges: unknown[] = [];
+    const overlay = buildOverlay(
+      [{ slug: "api", name: "API", element_id: "box-api" }, { slug: "db", name: "Database", element_id: "box-db" }],
+      [run("r1", "running", ["api"]), run("r2", "needs-input", ["api"]), run("r3", "done", ["db"])],
+      (href) => opened.push(href),
+    );
+    const before = await hashNow();
+    const elementsBefore = JSON.stringify(elements);
+
+    el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => {
+      root!.render(
+        <FeatureCanvas
+          host={{ Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry }}
+          initialScene={{ elements: elements as unknown as Record<string, unknown>[], files: {} }}
+          readOnly
+          overlay={overlay}
+          onSceneChange={(s) => sceneChanges.push(s)}
+        />,
+      );
+    });
+    await act(async () => { await Bun.sleep(5); });
+
+    const glyph = (id: string) => el!.querySelector<HTMLElement>(`[data-overlay-for="${id}"]`)!;
+    expect(glyph("box-api").hidden).toBe(false);
+    // placed where overlay-place says, from the live state (the 12px is half a 24px glyph)
+    const expectAt = (id: string) => {
+      const p = glyphPoint(elements.find((e) => e.id === id) as never, state)!;
+      return `translate(${Math.round(p.x - 12)}px, ${Math.round(p.y - 12)}px)`;
+    };
+    expect(glyph("box-api").style.transform).toBe(expectAt("box-api"));
+
+    // scroll, then zoom, exactly as Excalidraw reports them
+    for (const [x, y, z] of [[-120, 40, 1], [-120, 40, 1.75], [300, -60, 0.5]] as const) {
+      state = { ...state, scrollX: x, scrollY: y, zoom: { value: z } };
+      await act(async () => { for (const s of scrolls) s(x, y, { value: z }); });
+      expect(glyph("box-api").style.transform).toBe(expectAt("box-api"));
+      expect(glyph("box-db").style.transform).toBe(expectAt("box-db"));
+    }
+
+    // the most urgent run on API is the one waiting on you, and pressing opens its ask
+    const button = glyph("box-api").querySelector("button")!;
+    expect(button.dataset.status).toBe("needs-input");
+    await act(async () => { button.click(); });
+    expect(opened).toEqual(["/run/r2#needs-input"]);
+
+    expect(sceneChanges).toEqual([]);
+    expect(updates).toBe(0);
+    expect(await hashNow()).toBe(before);
+    expect(JSON.stringify(elements)).toBe(elementsBefore);
+    // what the host hands autosave never carries an overlay id or a howdah marker
+    const ids = fakeApi.getSceneElements().map((e) => e.id);
+    expect(ids).toEqual(["box-api", "box-db"]);
+    expect(JSON.stringify(fakeApi.getSceneElements())).not.toContain("overlay");
+    // the glyphs are outside Excalidraw's tree: the overlay layer is a sibling, not a child
+    expect(el.querySelector('[data-fake="excalidraw"] [data-overlay-for]')).toBeNull();
+  });
+
+  test("a box with no runs gets no glyph, and a box missing from the drawing is hidden, not guessed", async () => {
+    const overlay = buildOverlay(
+      [{ slug: "api", name: "API", element_id: "box-api" }, { slug: "gone", name: "Gone", element_id: "not-in-scene" }, { slug: "db", name: "Database", element_id: "box-db" }],
+      [run("r1", "running", ["api"]), run("r9", "failed-terminal", ["gone"])],
+    );
+    expect(overlay.map((o) => o.elementId)).toEqual(["box-api", "not-in-scene"]);
+    el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => {
+      root!.render(<FeatureCanvas host={{ Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry }} initialScene={{ elements: elements as unknown as Record<string, unknown>[], files: {} }} readOnly overlay={overlay} />);
+    });
+    await act(async () => { await Bun.sleep(5); });
+    expect(el.querySelector<HTMLElement>('[data-overlay-for="not-in-scene"]')!.hidden).toBe(true);
+    expect(el.querySelector('[data-overlay-for="box-db"]')).toBeNull();
+  });
+});
