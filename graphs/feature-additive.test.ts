@@ -16,6 +16,11 @@
  *      graph: it parks `graph-changed` naming only the additions, `--graph current` is accepted
  *      (the optional inputs seed their defaults, so nothing the new graph reads is missing), and
  *      the resumed run carries on with `feature` read as "".
+ *
+ * HOW-117 extended all three: the new agent step `qa.run` is the only render key the old fixture
+ * does not have (it is a step that did not exist); with no `qa_case`, local_review and publish —
+ * now on the QA copies of their prompts — still render byte-identically; WITH a case exactly those
+ * two move in the implement graphs; and the old log parks naming only the declared steps and routes.
  */
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -29,7 +34,7 @@ import { jumpMissingReads } from "../engine/control";
 import { replayState } from "../engine/replay";
 import { readLog } from "../log/write";
 import { renderHashes } from "./feature-renders";
-import { FEATURE_ADDITIONS, FEATURE_GRAPHS } from "./feature-additions";
+import { FEATURE_ADDITIONS, FEATURE_GRAPHS, contiguousAt } from "./feature-additions";
 import { implementTicket } from "./implement-ticket";
 import { implementStacked } from "./implement-stacked";
 import { planFeature } from "./plan-feature";
@@ -51,7 +56,10 @@ describe("HOW-115: without a feature, every prompt renders byte-identically", ()
   test("every render hash equals the one captured before the change", () => {
     const before = fixture("pre-feature-renders.json");
     const now = renderHashes(Object.values(GRAPHS), (g) => inputDefaults(g.def));
-    expect(Object.keys(flat(now)).sort()).toEqual(Object.keys(flat(before)).sort());
+    // HOW-117: a step the feature work ADDED has no render to compare — and is the only new key
+    const added = (k: string) => Object.entries(FEATURE_ADDITIONS).some(([g, a]) => (a.splice?.nodes ?? []).some((n) => k.startsWith(`${g}/${n}/`)));
+    expect(Object.keys(flat(now)).filter((k) => !added(k)).sort()).toEqual(Object.keys(flat(before)).sort());
+    expect(Object.keys(flat(now)).filter(added).every((k) => k.includes("/qa.run/"))).toBe(true);
     const moved = Object.keys(flat(before)).filter((k) => flat(now)[k] !== flat(before)[k]);
     expect(moved).toEqual([]);
   });
@@ -64,6 +72,15 @@ describe("HOW-115: without a feature, every prompt renders byte-identically", ()
     expect(moved.length).toBe(2 * 3 * 2);
     expect(moved.every((k) => k.startsWith("plan-feature/plan.propose/") || k.startsWith("plan-feature/tickets.create/"))).toBe(true);
   });
+
+  test("HOW-117: WITH a QA case, exactly local_review and publish move in the implement graphs (R13)", () => {
+    const before = flat(fixture("pre-feature-renders.json"));
+    const qaCase = JSON.stringify({ path: "/", steps: [{ do: "open it", expect: "it opens" }] });
+    const withCase = flat(renderHashes([implementTicket, implementStacked], (g) => ({ ...inputDefaults(g.def), qa_case: qaCase })));
+    const moved = Object.keys(before).filter((k) => k in withCase && withCase[k] !== before[k]);
+    expect(moved.length).toBe(2 * 2 * 3 * 2); // two graphs × two steps × three cases × two variants
+    expect(moved.every((k) => /^implement-(ticket|stacked)\/(implementation\.local_review|delivery\.publish)\//.test(k))).toBe(true);
+  });
 });
 
 /** the graph as it was before HOW-115: the declared additions taken away from its definition */
@@ -72,16 +89,27 @@ function graphBefore(name: (typeof FEATURE_GRAPHS)[number]): Graph<any> {
   const cur = GRAPHS[name] as Graph<any>;
   const dropReads = (id: string, reads: readonly string[] | undefined) => {
     const keys = add.reads[id];
-    return keys && reads ? reads.slice(0, reads.length - keys.length) : reads;
+    const at = keys && reads ? contiguousAt(reads, keys) : -1;
+    return keys && reads && at >= 0 ? [...reads.slice(0, at), ...reads.slice(at + keys.length)] : reads;
   };
   const spec = cur.def.spec;
   if (spec) {
-    const fieldsAdded = new Set(Object.keys(add.optionalInputs));
+    const fieldsAdded = new Set([...Object.keys(add.optionalInputs), ...(add.fields ?? [])]);
+    const spliced = new Set(add.splice?.nodes ?? []);
     const { optionalInputs: _o, ...rest } = spec;
     const old: GraphSpec = {
       ...rest,
       fields: spec.fields.filter((f) => !fieldsAdded.has(f.key)),
-      nodes: spec.nodes.map((n) => ("reads" in n && add.reads[n.id] ? { ...n, reads: dropReads(n.id, n.reads) } : n)) as GraphSpec["nodes"],
+      nodes: spec.nodes
+        .filter((n) => !spliced.has(n.id))
+        .map((n) => {
+          const prompt = n.kind === "agent" ? add.prompts?.[n.id]?.was : undefined;
+          const reads = "reads" in n && add.reads[n.id] ? { reads: dropReads(n.id, n.reads) } : {};
+          return { ...n, ...reads, ...(prompt ? { prompt } : {}) };
+        }) as GraphSpec["nodes"],
+      edges: add.splice
+        ? spec.edges.flatMap((e) => (e.from === add.splice!.after && e.to === add.splice!.nodes[0] ? [{ from: e.from, to: add.splice!.before }] : spliced.has(e.from) || spliced.has(e.to) ? [] : [e]))
+        : spec.edges,
     };
     return buildGraph(old);
   }
@@ -118,6 +146,15 @@ describe("HOW-115: a run log from before the change resumes on the changed graph
       const allowed = (l: string) =>
         l.startsWith("optional input added: ") ||
         Object.keys(FEATURE_ADDITIONS[name].reads).some((id) => l.startsWith(`step changed: ${id} (`)) ||
+        // HOW-117: the spliced steps, their routes, and the one route they replaced
+        (FEATURE_ADDITIONS[name].splice !== undefined && (() => {
+          const sp = FEATURE_ADDITIONS[name].splice!;
+          const ends = [...sp.nodes, sp.after, sp.before];
+          const route = (rest: string) => ends.some((a) => rest.startsWith(`${a} → `)) && ends.some((b) => rest.includes(`→ ${b}`));
+          return sp.nodes.some((n) => l === `step added: ${n}`) ||
+            (l.startsWith("route added: ") && route(l.slice("route added: ".length))) ||
+            l === `route removed: ${sp.after} → ${sp.before}`;
+        })()) ||
         (FEATURE_ADDITIONS[name].entry !== undefined && (l.startsWith("entry step: ") || l === `step added: ${FEATURE_ADDITIONS[name].entry!.added}` || l.startsWith(`route added: ${FEATURE_ADDITIONS[name].entry!.added} → `)));
       expect(lines.length).toBeGreaterThan(0);
       expect(lines.filter((l) => !allowed(l))).toEqual([]);

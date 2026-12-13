@@ -902,8 +902,13 @@ if (import.meta.main) {
         };
         const paths = (flag("--paths") ?? "/").split(",");
         const readyWhen = flag("--ready-when");
+        // HOW-117: how long a QA visit waits for this preview (default 60s)
+        const qaReady = flag("--qa-ready-timeout");
+        const qaReadyMs = qaReady === undefined ? undefined : Number(qaReady);
+        if (qaReadyMs !== undefined && !(Number.isInteger(qaReadyMs) && qaReadyMs > 0)) throw new Error(`--qa-ready-timeout takes a whole number of milliseconds (got "${qaReady}")`);
         setPreview(config, name, words.join(" "), paths);
         if (readyWhen && config.repos[name]?.preview) config.repos[name]!.preview!.readyWhen = readyWhen;
+        if (qaReadyMs !== undefined && config.repos[name]?.preview) config.repos[name]!.preview!.qaReadyTimeoutMs = qaReadyMs;
         saveConfig(config, base);
         const now = config.repos[name]?.preview;
         console.log(now ? `preview for "${name}": ${now.command} → ${now.paths.join(", ")}` : `cleared the preview for "${name}" — evidence:screenshot will report not-checked`);
@@ -924,7 +929,7 @@ if (import.meta.main) {
         console.log(`removed "${name}"`);
       } else if (action === "list" || action === undefined) {
         console.log(JSON.stringify({ repos: config.repos, folders: config.folders }, null, 2));
-      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>"] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
+      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>" --qa-ready-timeout <ms>] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
     }
     else if (verb === "feature") {
       // HOW-114 (FC-1, R16): a Feature is born here or from the viewer's New feature, through

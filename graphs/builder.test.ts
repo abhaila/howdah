@@ -35,6 +35,7 @@ import { FEATURE_SCENE_PRODUCES, FEATURE_SCENE_READS } from "../core/copilot";
 // the reducer is plain data over core/ — no React, no DOM — so the browser's verdict can be
 // driven from here and compared against this file's gate, which is the whole point below
 import { PRESETS, bySeverity, draftProblems, draftReducer, newStep, pickPrompts, type Draft, type DraftAction } from "../web/app/lib/spec-draft";
+import { QA_REPLAY_BUILTIN } from "../engine/executors/qa";
 
 const ROOT = join(import.meta.dir, "..");
 const home = () => mkdtempSync(join(tmpdir(), "howdah-builder-"));
@@ -392,7 +393,7 @@ describe("what an executor can emit — the table checked against the executors 
    * returns undefined, which MEANS "anything the operator declares is legal".
    */
   test("every built-in the command executor dispatches is in the table", () => {
-    expect([...MAP_BUILTINS, LAUNCH_BUILTIN, VERIFY_BUILTIN, EVIDENCE_BUILTIN, AWAIT_BUILTIN, RESTACK_BUILTIN, GRAPHS_CATALOG_BUILTIN, REPAIR_CHECK_BUILTIN, AUTO_MERGE_BUILTIN, FEATURE_CLAIM_BUILTIN, FEATURE_SCENE_BUILTIN, "probe:pr"].sort()).toEqual(COMMAND_BUILTINS.map((b) => b.run).sort());
+    expect([...MAP_BUILTINS, LAUNCH_BUILTIN, VERIFY_BUILTIN, EVIDENCE_BUILTIN, AWAIT_BUILTIN, RESTACK_BUILTIN, GRAPHS_CATALOG_BUILTIN, REPAIR_CHECK_BUILTIN, AUTO_MERGE_BUILTIN, FEATURE_CLAIM_BUILTIN, FEATURE_SCENE_BUILTIN, QA_REPLAY_BUILTIN, "probe:pr"].sort()).toEqual(COMMAND_BUILTINS.map((b) => b.run).sort());
   });
 
   // HOW-56 T4. core/catalog.ts carries the key the row produces, so what is pinned here is

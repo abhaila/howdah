@@ -105,6 +105,18 @@
  * reads no `repro`: the repair loop's verdict is about the repair. A behaviour change, so
  * `fixtures/pre-spec-shapes.json`'s entry moved on purpose.
  *
+ * HOW-117 (Feature Canvas 3a, FC-8, FC-9, R13, R14): the QA pair runs between
+ * `implementation.evidence` and the local review, after the first build and after every repair.
+ * `qa.replay` (qa:replay) always runs, so `qa.result` has a writer on every path: with no
+ * `qa_case` it publishes not-checked and routes straight on (FC-9); with one it publishes
+ * `pending` and routes to `qa.run`, the agent that walks the case in a browser against the
+ * worktree's preview (engine/executors/qa.ts owns the preview, the workspace's QA lock and the
+ * browser server; claude only). local_review and delivery.publish move to COPIES of their
+ * prompts (`ticket.local_review_qa`, `delivery.publish_qa`), each the original plus one trailing
+ * block shown only when a case exists, because improve-codebase shares the originals and has no
+ * `qa_case`. Without a case every prompt renders byte-identically
+ * (graphs/feature-additive.test.ts), and graphs/feature-additions.ts declares the whole change.
+ *
  * `worktree.clean` IS NOW STRICT, as in improve-codebase: the hand-written edges tested
  * truthiness, `is-true` tests `=== true`. Every write site in `engine/executors/worktree.ts`
  * publishes a literal boolean, so they cannot disagree on a value the engine produces.
@@ -145,8 +157,10 @@ export interface ImplementTicketCtx {
   repro: unknown;
   /** HOW-115 (FC-5): the feature this run builds a slice of (core/feature.ts featureInput), or "" */
   feature: string;
-  /** HOW-115 (FC-8): the slice's QA case as JSON text, or "" — nothing reads it until QA (3a) */
+  /** HOW-115 (FC-8): the slice's QA case as JSON text, or "" — HOW-117's QA pair reads it */
   qa_case: string;
+  /** HOW-117: what the QA pair found (core/qa.ts QaResult) — not-checked without a case */
+  "qa.result": unknown;
 }
 
 const impl = "implementation";
@@ -198,6 +212,8 @@ export const spec: GraphSpec = {
     // HOW-115: optional run inputs — the feature (for implementation.report's feature_box) and the QA case
     { key: "feature", kind: "text", scope: "sticky" },
     { key: "qa_case", kind: "text", scope: "sticky" },
+    // HOW-117: the QA pair's verdict, rewritten before every local review (qa.replay always runs)
+    { key: "qa.result", kind: "json", scope: "sticky" },
   ],
   nodes: [
     // HOW-44: publishes the verify command so the build prompt can say the harness verifies after it
@@ -218,8 +234,13 @@ export const spec: GraphSpec = {
     // the worktree's preview
     { id: "verify.run", kind: "command", run: "verify:run", reads: ["repro"], writes: ["verify.result"], class: impl },
     { id: "implementation.evidence", kind: "command", run: "evidence:screenshot", reads: [], writes: ["evidence.items"], class: impl },
+    // HOW-117 (FC-9): read the QA case — not-checked without one, else `pending` and on to qa.run
+    { id: "qa.replay", kind: "command", run: "qa:replay", reads: ["qa_case"], writes: ["qa.result"], class: impl },
+    // HOW-117 (R14): walk the case in a browser against the worktree's preview — claude only;
+    // the executor owns the preview, the workspace's QA lock and the browser server (qa.ts)
+    { id: "qa.run", kind: "agent", prompt: "qa.run", reads: ["goal", "work", "qa_case"], writes: ["qa.result"], changesFiles: false, browser: true, class: impl },
     // HOW-51: the evaluator flips criteria on evidence — and so must be read-only (HOW-53)
-    { id: "implementation.local_review", kind: "agent", prompt: "ticket.local_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "verify.result", "evidence.items", "acceptance"], writes: ["review_verdict", "review_findings", "acceptance"], readOnly: true, class: impl },
+    { id: "implementation.local_review", kind: "agent", prompt: "ticket.local_review_qa", reads: ["goal", "work", "implementation_plan", "implementation_summary", "verify.result", "evidence.items", "acceptance", "qa_case", "qa.result"], writes: ["review_verdict", "review_findings", "acceptance"], readOnly: true, class: impl },
     // bounds local_review → plan_review → implement_review
     { id: "implementation.plan_review", kind: "agent", prompt: "implementation.plan_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_plan"], maxVisits: 3, changesFiles: false, class: impl },
     // HOW-78: map the change for the run report — read-only, after the build passes review and
@@ -233,7 +254,8 @@ export const spec: GraphSpec = {
     // `acceptance` makes this the step the engine hands the "Not proven by this run" list to
     // (suffix v11), and the PR description carries it
     // HOW-113: reads `verify.result` too, so the PR description states the harness's own test run
-    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance", "verify.result"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
+    // HOW-117 (R13): with a QA case, the PR description gains a "QA run by this PR" section
+    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish_qa", reads: ["goal", "work", "acceptance", "verify.result", "qa_case", "qa.result"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
     // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
     { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
@@ -266,7 +288,10 @@ export const spec: GraphSpec = {
     { from: "implementation.reproduce", to: "implementation.implement" },
     { from: "implementation.implement", to: "verify.run" },
     { from: "verify.run", to: "implementation.evidence" },
-    { from: "implementation.evidence", to: "implementation.local_review" },
+    { from: "implementation.evidence", to: "qa.replay" },
+    { from: "qa.replay", to: "qa.run", when: { op: "equals", key: "qa.result", path: "status", value: "pending" } },
+    { from: "qa.replay", to: "implementation.local_review" },
+    { from: "qa.run", to: "implementation.local_review" },
     { from: "implementation.local_review", to: "implementation.plan_review", when: { op: "equals", key: "review_verdict", value: "reject" } },
     { from: "implementation.local_review", to: "implementation.report", when: { op: "equals", key: "review_verdict", value: "pass" } },
     { from: "implementation.report", to: "delivery.publish" },

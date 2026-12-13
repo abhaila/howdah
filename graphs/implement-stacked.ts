@@ -89,7 +89,8 @@ export function stackedFrom(base: GraphSpec): GraphSpec {
   const nodes: NodeSpec[] = base.nodes.map((n): NodeSpec => {
     if (n.id === entry && n.kind === "worktree") return { ...n, reads: ["deps.base", "deps.base_tip"] };
     if (n.id === "delivery.publish" && n.kind === "agent")
-      return { ...n, prompt: "stacked.publish", reads: [...n.reads, "deps.base", "deps.prs"] };
+      // HOW-117: a publish that carries the QA section keeps it when stacked
+      return { ...n, prompt: n.prompt === "delivery.publish_qa" ? "stacked.publish_qa" : "stacked.publish", reads: [...n.reads, "deps.base", "deps.prs"] };
     if (n.id === "delivery.probe_pr" && n.kind === "command")
       return { ...n, reads: [...n.reads, "deps.prs"], writes: [...n.writes, "pr.approved"] };
     // HOW-82: the summary may cite the PRs this one is stacked on — never this run's to touch

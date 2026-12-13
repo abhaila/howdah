@@ -38,6 +38,7 @@
  */
 
 import { DEP_UNTIL, type DepUntil } from "../core/stack";
+import type { QaCase } from "../core/qa";
 
 export interface Slice {
   /** kebab id, unique in the plan; becomes part of the child run id */
@@ -66,11 +67,8 @@ export interface Slice {
   qa_case?: QaCase;
 }
 
-/** FC-8's case: the base URL path and ordered plain-English steps, each with what to expect */
-export interface QaCase {
-  path: string;
-  steps: Array<{ do: string; expect: string }>;
-}
+/** FC-8's case — HOW-117 moved the type to core/qa.ts, where the QA pair and the Proof lens read it */
+export type { QaCase };
 
 export { DEP_UNTIL, type DepUntil };
 

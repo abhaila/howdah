@@ -28,7 +28,8 @@ describe("publish → auto_merge → probe", () => {
     for (const [name, g] of Object.entries(GRAPHS)) {
       for (const [id, node] of Object.entries(g.def.nodes)) {
         const n = node as { kind: string; prompt?: string };
-        if (n.kind !== "agent" || (n.prompt !== "delivery.publish" && n.prompt !== "stacked.publish")) continue;
+        // HOW-117: the QA copies (`delivery.publish_qa`, `stacked.publish_qa`) are publish steps too
+        if (n.kind !== "agent" || !/^(delivery|stacked)\.publish(_qa)?$/.test(n.prompt ?? "")) continue;
         publishing.push(`${name}:${id}`);
         const successors = g.def.edges.filter((e) => e.from === id).map((e) => g.def.nodes[e.to] as { kind: string; run?: string } | undefined);
         expect({ graph: name, publish: id, toAutoMerge: successors.length > 0 && successors.every((s) => s?.kind === "command" && s.run === "pr:auto-merge") })

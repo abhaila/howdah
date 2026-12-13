@@ -104,6 +104,13 @@ export interface AgentConfig {
    * when the node opted in, the harness can, and the workspace has one. Never a setting.
    */
   diagnosticsCommand?: string;
+  /**
+   * HOW-117 — RESOLVED configs only: the `mcp.json` a `browser: true` QA visit attaches to claude
+   * (engine/executors/qa.ts writes it per visit and hands it in). With it, claude runs with that
+   * server and nothing else (`--mcp-config <file> --strict-mcp-config --tools ""`, its tools
+   * allowed). Never a setting, never a layer.
+   */
+  mcpConfig?: string;
 }
 
 export interface AgentTools {
@@ -124,7 +131,7 @@ export function hasTools(t: AgentTools | undefined): t is AgentTools {
  */
 export const AGENT_CONFIG_KEYS = [
   "harness", "model", "effort", "permissionMode", "maxTurns", "skills", "turnTimeoutMs", "stuckDetection", "contextCap", "contextRetries", "tools", "diagnostics",
-] as const satisfies ReadonlyArray<Exclude<keyof AgentConfig, "effortInert" | "diagnosticsCommand">>;
+] as const satisfies ReadonlyArray<Exclude<keyof AgentConfig, "effortInert" | "diagnosticsCommand" | "mcpConfig">>;
 
 /** the AgentConfig a node declares, copied key by key (undefined keys omitted) */
 export function agentConfigOf(def: AgentConfig): AgentConfig {
@@ -364,6 +371,17 @@ export type NodeDef<C extends object> =
        * exactly one write named `question` or ending in `.question`, and refuses it on a branch.
        */
       awaitsAnswer?: true;
+      /**
+       * HOW-117 (R14, FC-8): a QA step that drives the workspace's running app in a browser.
+       * engine/executors/qa.ts wraps the agent executor for it: it takes the workspace's QA lock
+       * for the whole visit, starts ONE preview inside it (stopped in the visit's `finally`),
+       * and attaches the hand-written browser server (qa-browser-mcp.ts) as claude's only tools.
+       * Claude only for now — on any other harness the step publishes `qa.result` not-checked
+       * without spawning. validate() requires `changesFiles: false`, refuses `readOnly` (plan mode
+       * would refuse the browser's tool calls), a declared `tools` (toolsGate would park codex
+       * before the not-checked could be said) and a parallel branch (one preview per visit).
+       */
+      browser?: true;
     } & AgentConfig)
   | {
       kind: "command";
@@ -720,6 +738,7 @@ export class Graph<C extends object> {
     structural.push(...this.acceptanceProblems());
     structural.push(...this.awaitsAnswerProblems());
     structural.push(...this.cycleStartProblems());
+    structural.push(...this.browserProblems());
     const parallel = this.parallelProblems();
     structural.push(...parallel);
 
@@ -864,6 +883,20 @@ export class Graph<C extends object> {
     }
     for (const code of (this.def.pageScopedParks ?? []) as readonly string[])
       if (code !== "awaiting-answer") problems.push(`park code "${code}" cannot be page-scoped — only "awaiting-answer" may be quiet`);
+    return problems;
+  }
+
+  /** HOW-117: a browser step changes no files, is not read-only, declares no tools and is not a branch */
+  private browserProblems(): string[] {
+    const problems: string[] = [];
+    const branches = new Set(this.parallelNodes().flatMap(([, p]) => p.branches));
+    for (const [id, node] of Object.entries(this.def.nodes)) {
+      if (node.kind !== "agent" || !node.browser) continue;
+      if (node.changesFiles !== false) problems.push(`browser node "${id}" must declare changesFiles: false — a QA visit looks at the app, it does not edit it`);
+      if (node.readOnly) problems.push(`browser node "${id}" cannot be readOnly — plan mode refuses the browser's tool calls; its only tools are the browser`);
+      if (hasTools(node.tools)) problems.push(`browser node "${id}" cannot declare tools — its only tools are the browser, and a declared set would park a non-claude harness before QA could say it did not run`);
+      if (branches.has(id)) problems.push(`browser node "${id}" cannot be a branch of a parallel step — a QA visit owns one preview and the workspace's QA lock`);
+    }
     return problems;
   }
 

@@ -114,6 +114,12 @@
  * A THIRD NEW GRAPH, 2026-12-13 (HOW-126): `question-feature`, the Feature co-pilot, is
  * hand-written and born after the hash above was pinned, so it is pinned in ITS OWN sibling,
  * `fixtures/later-shapes.json` — a graph born later is added there, never here.
+ *
+ * HOW-117 moved the two implement graphs' SIBLING entries (the QA pair before local_review, the
+ * QA prompt copies, two reads each on local_review and publish — all declared in
+ * graphs/feature-additions.ts) and added `qa-flow`, a graph BORN in the feature work: it has no
+ * entry here and never will, so the registry check below expects the pre-spec names plus
+ * FEATURE_BORN, and `qa-flow` is pinned in the sibling fixture alone.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -122,7 +128,7 @@ import { shapeOf, probeValues } from "./spec-shape";
 import { GRAPHS } from "./index";
 import { buildGraph, parseGraphSpec } from "../core/graph-spec";
 import { createHash } from "node:crypto";
-import { FEATURE_GRAPHS, stripFeatureAdditions } from "./feature-additions";
+import { FEATURE_BORN, FEATURE_GRAPHS, stripFeatureAdditions } from "./feature-additions";
 import { CYCLE_BUDGET_GRAPHS, stripCycleBudgetAdditions } from "./cycle-budget-additions";
 
 type Shape = ReturnType<typeof shapeOf>;
@@ -136,16 +142,18 @@ const CYCLE_BUDGET_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtu
 const isCycleBudgetGraph = (name: string) => (CYCLE_BUDGET_GRAPHS as string[]).includes(name);
 /** HOW-126: graphs born after the pre-spec hash was pinned, each pinned in this sibling instead */
 const LATER_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "later-shapes.json"), "utf8")) as Record<string, Shape>;
+const isFeatureBorn = (name: string) => (FEATURE_BORN as readonly string[]).includes(name);
 
 describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", () => {
   test("every graph's compiled shape still matches the pre-conversion snapshot", () => {
     // Fails loudly if a conversion drops a write, moves a scope, renames an edge label or
     // reorders edges — the ways a conversion can look right and route wrong.
-    expect(Object.keys(GRAPHS).filter((n) => !(n in LATER_SHAPES)).sort()).toEqual(Object.keys(BEFORE).sort());
+    expect(Object.keys(GRAPHS).filter((n) => !(n in LATER_SHAPES)).sort()).toEqual([...Object.keys(BEFORE), ...FEATURE_BORN].sort());
     // The name travels INSIDE the compared value so a failure says which graph drifted;
     // bun:test's expect() takes no message argument.
     for (const [name, g] of Object.entries(GRAPHS)) {
       if (name in LATER_SHAPES) continue; // HOW-126: held below against its own sibling
+      if (isFeatureBorn(name)) continue; // HOW-117: no pre-spec entry; held against the sibling below
       const before = BEFORE[name];
       expect(before).toBeDefined();
       if (!before) continue; // noUncheckedIndexedAccess: the key check above is the assertion
@@ -160,7 +168,12 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
   });
 
   test("HOW-115: the three feature graphs match the sibling fixture, and differ from the old one by exactly the declared additions", () => {
-    expect(Object.keys(FEATURE_SHAPES).sort()).toEqual([...FEATURE_GRAPHS].sort());
+    expect(Object.keys(FEATURE_SHAPES).sort()).toEqual([...FEATURE_GRAPHS, ...FEATURE_BORN].sort());
+    // HOW-117: a graph born in the feature work is pinned by its sibling entry alone
+    for (const name of FEATURE_BORN) {
+      expect(BEFORE[name]).toBeUndefined();
+      expect({ [name]: JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) }).toEqual({ [name]: FEATURE_SHAPES[name]! });
+    }
     for (const name of FEATURE_GRAPHS) {
       const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
       expect({ [name]: now }).toEqual({ [name]: FEATURE_SHAPES[name]! });

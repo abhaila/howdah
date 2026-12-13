@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { QaLockTimeout, qaLockPath, withQaLock } from "./qa-lock";
+import { QaLockTimeout, qaLockHolderPath, qaLockPath, readQaLockHolder, withQaLock } from "./qa-lock";
 
 const home = () => mkdtempSync(join(tmpdir(), "howdah-qa-lock-"));
 
@@ -70,5 +70,33 @@ describe("withQaLock", () => {
     await Bun.sleep(10);
     await expect(withQaLock(h, "howdah", { pollMs: 20, timeoutMs: 60 }, async () => 1)).rejects.toBeInstanceOf(QaLockTimeout);
     await holding;
+  });
+});
+
+describe("HOW-117: the holder record names the run", () => {
+  test("a waiter is told which run holds the lock, and the record goes with the lock", async () => {
+    const h = home();
+    const named: Array<string | undefined> = [];
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const first = withQaLock(h, "howdah", { holder: { run: "run-a", node: "qa.run", visit: 1 } }, () => held);
+    await Bun.sleep(20);
+    expect(readQaLockHolder(h, "howdah", process.pid)).toMatchObject({ run: "run-a", node: "qa.run", visit: 1 });
+    const second = withQaLock(h, "howdah", { pollMs: 10, holder: { run: "run-b", node: "qa.run", visit: 1 }, onWait: (w) => named.push(w.holderRun) }, async () => "b");
+    await Bun.sleep(60);
+    release();
+    await first;
+    expect(await second).toBe("b");
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.every((r) => r === "run-a")).toBe(true);
+    expect(existsSync(qaLockHolderPath(h, "howdah"))).toBe(false);
+  });
+
+  test("a record whose pid is not the lock's holder names nobody", () => {
+    const h = home();
+    mkdirSync(join(h, "locks"), { recursive: true });
+    writeFileSync(qaLockHolderPath(h, "howdah"), JSON.stringify({ run: "ghost", node: "qa.run", visit: 1, pid: 1 }));
+    expect(readQaLockHolder(h, "howdah", 999999)).toBeNull();
+    expect(readQaLockHolder(h, "howdah", 1)?.run).toBe("ghost");
   });
 });
