@@ -1,0 +1,56 @@
+{
+  "recorded_at": "2026-12-13T20:00:53.851Z",
+  "case_names": [
+    "01-pending-ci",
+    "02-codex-turn-start",
+    "03-reminders-slack"
+  ],
+  "cases": 3,
+  "passed": 2,
+  "valid_pct": 100,
+  "coverage_pct": 81.8,
+  "qa_pct": 100,
+  "unknown_slugs": 0,
+  "none_slices": 1,
+  "per_case": {
+    "01-pending-ci": {
+      "pass": true,
+      "covered": "2/2",
+      "how": {
+        "run": "neighbour",
+        "gh-pr": "neighbour"
+      },
+      "qa": "1/1",
+      "none": 1,
+      "unknown": [],
+      "valid": true
+    },
+    "02-codex-turn-start": {
+      "pass": true,
+      "covered": "3/3",
+      "how": {
+        "codex-run": "changed",
+        "codex": "neighbour",
+        "raise-error": "changed"
+      },
+      "qa": "1/1",
+      "none": 0,
+      "unknown": [],
+      "valid": true
+    },
+    "03-reminders-slack": {
+      "pass": false,
+      "covered": "4/6",
+      "how": {
+        "dashboard": "before-box",
+        "runs": "neighbour",
+        "notifications-centre": "changed",
+        "slack": "changed"
+      },
+      "qa": "3/3",
+      "none": 0,
+      "unknown": [],
+      "valid": true
+    }
+  }
+}
