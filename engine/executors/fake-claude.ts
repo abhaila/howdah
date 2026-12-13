@@ -16,6 +16,9 @@
  * FAKE_CLAUDE_STEER=1 holds a tool call open and delivers a steer after it (HOW-47).
  * FAKE_CLAUDE_TRY_EDIT / FAKE_CLAUDE_TRY_EXIT_PLAN ask permission the way plan mode does (HOW-53).
  * FAKE_CLAUDE_INIT=<jsonl> replays a captured startup (hooks + init) (HOW-55).
+ * FAKE_CLAUDE_IGNORE_TERM=1 ignores SIGTERM, starts a grandchild that ignores it too, finishes
+ *   a normal turn and then NEVER exits, not even when stdin closes (HOW-98);
+ *   FAKE_CLAUDE_PIDFILE=<file> receives "<own pid> <grandchild pid>".
  * FAKE_CLAUDE_RATELIMIT=1 emits the REAL `rate_limit_event` (`rate_limit_info`), read from the
  *   capture in adapter/fixtures/claude-steer.jsonl rather than written here (HOW-96: this file
  *   once sent a `rate_limit` shape the real CLI never did, and the adapter matched it);
@@ -394,6 +397,16 @@ if (scriptPath) {
   }
 }
 
+// HOW-98: the CLI that hangs the runner — deaf to SIGTERM, with a grandchild (the dev server an
+// agent left running) that is deaf to it as well and holds the inherited stdout/stderr open.
+// Only a SIGKILL to the whole group ends them.
+const ignoreTerm = process.env.FAKE_CLAUDE_IGNORE_TERM === "1";
+if (ignoreTerm) {
+  process.on("SIGTERM", () => {});
+  const grandchild = Bun.spawn(["bash", "-c", "trap '' TERM; sleep 300"], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+  if (process.env.FAKE_CLAUDE_PIDFILE) writeFileSync(process.env.FAKE_CLAUDE_PIDFILE, `${process.pid} ${grandchild.pid}`);
+}
+
 // FAKE_CLAUDE_HOLD_MS=<ms> keeps the turn LIVE that long after its work and before its result
 // — a turn someone can watch (HOW-49's panel) or steer (HOW-47) while it is still running
 if (process.env.FAKE_CLAUDE_HOLD_MS) await Bun.sleep(Number(process.env.FAKE_CLAUDE_HOLD_MS));
@@ -440,5 +453,5 @@ if (process.env.FAKE_CLAUDE_DROP_OUTPUTS === "1" && keys.length) {
     }
   }
 }
-process.exit(0);
-
+if (ignoreTerm) setInterval(() => {}, 1 << 30); // stays, whatever stdin does; only SIGKILL ends it
+else process.exit(0);

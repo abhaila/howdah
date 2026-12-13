@@ -62,7 +62,7 @@ import { readLog } from "../../log/write";
 import { isAllowReply } from "./reply";
 import { effectiveCwd } from "./worktree";
 import { readWorktreeRecord } from "./worktree-record";
-import { killGroup } from "./shell";
+import { endGroup, killGroup, writeFrame } from "./shell";
 import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
 
 export interface CodexExecutorOpts {
@@ -89,6 +89,8 @@ export interface CodexExecutorOpts {
   viewerBase?: string;
   /** HOW-38: config.json `stuck` thresholds */
   stuck?: StuckThresholds;
+  /** HOW-98: grace between SIGTERM and SIGKILL to the app-server's process group (default 2000ms) */
+  killGraceMs?: number;
 }
 
 /**
@@ -177,8 +179,10 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     const pending = new Map<number, (result: any) => void>();
     const request = (method: string, params: unknown): Promise<any> => {
       const id = ++rpcId;
-      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-      proc.stdin.flush();
+      // HOW-98: a guarded write; a request that never reached the pipe fails now rather than
+      // waiting for a reply that cannot come
+      if (!writeFrame(proc.stdin, JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"))
+        return Promise.reject(new Error(`the harness exited before ${method} could be sent`));
       return new Promise((resolve) => pending.set(id, resolve));
     };
 
@@ -255,7 +259,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       }
     };
 
-    const send = (frame: string) => { proc.stdin.write(frame); proc.stdin.flush(); };
+    const send = (frame: string): boolean => writeFrame(proc.stdin, frame); // HOW-98: EPIPE-guarded
 
     /** a permission: command, file change, or (0.162.1) an extra permission profile */
     const answerApproval = async (rpcRequestId: string, toolName: string, input: unknown) => {
@@ -499,8 +503,10 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     } finally {
       ceiling.clear();
       selfExit = proc.exitCode; // non-null here = it died before we asked it to
-      proc.kill();
-      await proc.exited.catch(() => {});
+      // HOW-98: the app-server and everything it started (MCP servers, a dev server a command
+      // left running) end with the attempt; a server that ignores SIGTERM is SIGKILLed, so the
+      // await is bounded
+      await endGroup(proc.pid, proc.exited, opts.killGraceMs);
       await pump.catch(() => {});
       await stderrDone.catch(() => {});
       if (stderrChunks.length)

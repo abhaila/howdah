@@ -357,6 +357,49 @@ describe("parallel step: pause interrupts every live branch", () => {
     for (let i = 0; i < 40 && children.some(alive); i++) await Bun.sleep(50);
     expect(children.filter(alive)).toEqual([]);
   }, 20_000);
+
+  test("HOW-98: interruptRunner ends each harness's whole GROUP, SIGTERM-deaf grandchildren included", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-par-grp-"));
+    const pidsDir = mkdtempSync(join(tmpdir(), "howdah-par-gpids-"));
+    const prompts = promptFixtures();
+    const script = join(mkdtempSync(join(tmpdir(), "howdah-par-gscript-")), "runner.ts");
+    // each branch's "harness" is spawned detached like the real ones (its own group), ignores
+    // SIGTERM, and has a grandchild that ignores it too — the dev server pkill -P never reached
+    writeFileSync(script, `
+      import { writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { Engine } from ${JSON.stringify(join(import.meta.dir, "run.ts"))};
+      import { parallelReview } from ${JSON.stringify(join(import.meta.dir, "fixtures", "parallel-review.ts"))};
+      const engine = new Engine(parallelReview(), {
+        dir: ${JSON.stringify(dir)}, promptsDir: ${JSON.stringify(prompts)},
+        executors: {
+          command: async () => ({ status: "succeeded", writes: { summary: "s" } }),
+          agent: async ({ nodeId }) => {
+            const out = join(${JSON.stringify(pidsDir)}, nodeId);
+            const child = Bun.spawn(["bash", "-c", "trap '' TERM; sleep 300 & echo $! > " + out + ".gc; while :; do sleep 1; done"],
+              { stdout: "ignore", stderr: "ignore", detached: true });
+            writeFileSync(out, String(child.pid));
+            await child.exited;
+            return { status: "failed", writes: {} };
+          },
+        },
+      });
+      await engine.start({ goal: "g" });
+    `);
+    const runner = Bun.spawn(["bun", script], { stdout: "ignore", stderr: "ignore" });
+    const ready = (b: string) => existsSync(join(pidsDir, b)) && existsSync(join(pidsDir, `${b}.gc`)) && readFileSync(join(pidsDir, `${b}.gc`), "utf8").trim() !== "";
+    for (let i = 0; i < 200 && !BRANCHES.every(ready); i++) await Bun.sleep(50);
+    expect(BRANCHES.every(ready)).toBe(true);
+    const leaders = BRANCHES.map((b) => Number(readFileSync(join(pidsDir, b), "utf8")));
+    const grandchildren = BRANCHES.map((b) => Number(readFileSync(join(pidsDir, `${b}.gc`), "utf8")));
+
+    expect(await interruptRunner(dir, 300)).toBe(true);
+    await runner.exited;
+    const alive = (pid: number, group = false) => { try { process.kill(group ? -pid : pid, 0); return true; } catch { return false; } };
+    const survivors = () => [...leaders.filter((p) => alive(p, true)), ...grandchildren.filter((p) => alive(p))];
+    for (let i = 0; i < 40 && survivors().length; i++) await Bun.sleep(50);
+    expect(survivors()).toEqual([]);
+  }, 20_000);
 });
 
 describe("parallel step: graph shape is unchanged for the engine", () => {

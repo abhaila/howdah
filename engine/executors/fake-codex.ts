@@ -32,6 +32,9 @@
  *                                 (0.162.1 schema); the final text carries the answers received
  *   FAKE_CODEX_UNKNOWN_REQUEST=1  `account/chatgptAuthTokens/refresh`, a kind howdah does not
  *                                 model; the final text says whether it was answered or refused
+ * FAKE_CODEX_IGNORE_TERM=1 (HOW-98) ignores SIGTERM, starts a grandchild that ignores it too, and
+ *   never exits — not when stdin closes either; FAKE_CODEX_PIDFILE=<file> receives
+ *   "<own pid> <grandchild pid>". Only a SIGKILL to the whole group ends them.
  * FAKE_CODEX_SUBAGENT=1 — codex's `multi_agent` feature: before EVERY turn's own answer, a
  *   SUB-THREAD (`fake-sub-1`, the shapes of a `spawn_agent` child on the same connection: its
  *   own threadId on every notification) runs a command, streams a report without an outputs
@@ -46,6 +49,12 @@ import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 if (process.env.FAKE_ENV_CAPTURE) writeFileSync(process.env.FAKE_ENV_CAPTURE, JSON.stringify(Object.keys(process.env).sort()));
 
 const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
+const ignoreTerm = process.env.FAKE_CODEX_IGNORE_TERM === "1";
+if (ignoreTerm) {
+  process.on("SIGTERM", () => {});
+  const grandchild = Bun.spawn(["bash", "-c", "trap '' TERM; sleep 300"], { stdin: "ignore", stdout: "ignore", stderr: "inherit" });
+  if (process.env.FAKE_CODEX_PIDFILE) writeFileSync(process.env.FAKE_CODEX_PIDFILE, `${process.pid} ${grandchild.pid}`);
+}
 const threadCapture = process.env.FAKE_CODEX_CAPTURE;
 
 const decoder = new TextDecoder();
@@ -147,6 +156,8 @@ for await (const chunk of Bun.stdin.stream()) {
     }
   }
 }
+// HOW-98: stdin closed — a well-behaved app-server leaves now; the deaf one stays for SIGKILL
+if (ignoreTerm) setInterval(() => {}, 1 << 30);
 
 /** a sub-agent thread's whole turn on this connection (schema 0.162.1: threadId on every notification) */
 async function subagentTurn(): Promise<void> {
