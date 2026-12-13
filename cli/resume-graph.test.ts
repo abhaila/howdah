@@ -60,4 +60,20 @@ describe("howdah resume --graph (CLI, HOW-90)", () => {
     expect(run.events().find((e) => e.type === "graph-chosen")).toMatchObject({ use: "current", from_hash: "not-the-current-graph" });
     expect(run.events().some((e) => e.type === "attention-raised" && e.code === "graph-changed")).toBe(false);
   }, 20000);
+
+  test("jump on a graph-changed run is refused, names --graph, and appends nothing", async () => {
+    const run = changedRun();
+    await resume(run.home, []); // parks graph-changed
+    const before = run.events().length;
+    const proc = Bun.spawn(["bun", MAIN, "jump", "r1", "quick-task.work"], {
+      env: { ...process.env, HOWDAH_HOME: run.home, HOWDAH_STUB: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await proc.exited;
+    expect(proc.exitCode).not.toBe(0);
+    expect(await new Response(proc.stderr).text()).toContain("--graph current");
+    expect(run.events()).toHaveLength(before);
+    expect(run.events().some((e) => e.type === "operator-jump")).toBe(false);
+  }, 20000);
 });

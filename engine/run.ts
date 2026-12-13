@@ -595,10 +595,12 @@ export class Engine {
     const diff = expected === startedGraphHash(events)
       ? describeShapeChange(pinnedShape, graphShape(this.graph))
       : [`graph ${expected.slice(0, 12)} → ${actual.slice(0, 12)} since the last --graph choice`];
+    // no jump here: a jump resumes on the same unanswered graph and would park this again, so
+    // jumpRefusal refuses one until a --graph choice is on record
     const remedies = [
       ...(pinnedGraph(this.opts.dir, events) ? [`\`resume ${run} --graph pinned\` to continue on the graph this run started on`] : []),
       `\`resume ${run} --graph current\` to migrate to the graph as it is now (refused if the run's state does not fit it)`,
-      `\`jump ${run} <step>\` or \`abort ${run}\``,
+      `\`abort ${run}\``,
     ];
     const reason =
       `graph "${this.graph.def.name}" changed since this run started:\n` +

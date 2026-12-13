@@ -335,8 +335,11 @@ Break one of these and the design stops working, so check them before changing t
   logged write is replayed — a renamed step or key used to throw. The operator answers with
   `resume <run> --graph pinned` (rebuild the start's spec; spec graphs only) or `--graph current`
   (migrate; refused while a dry run of the replay says the log does not fit), appended as
-  `graph-chosen`, and every later resume runs on that choice. A log with no `graph_hash` is
-  never checked.
+  `graph-chosen`, and every later resume runs on that choice. A jump is NOT an answer — it
+  resumes, and would park the same question again — so `jumpRefusal` refuses one (nothing
+  appended, CLI and viewer alike) while the run's graph differs from its pin and no choice is on
+  record, and checks a jump's target against the graph the resume will run. A log with no
+  `graph_hash` is never checked.
 - **Context writes publish on success.** `ContextStore` buffers writes during an attempt and
   publishes on `endAttempt("succeeded")`. Scope is declared per output and decides what a
   re-visit does: `sticky` (old value stays visible), `cleared` (veiled during the attempt,

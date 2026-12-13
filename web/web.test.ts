@@ -497,6 +497,18 @@ describe("server API", () => {
     }
   });
 
+  // HOW-90: a jump resumes, and resume would park graph-changed again before applying it — so
+  // until a --graph choice is on record the route refuses with the CLI's words, appending nothing
+  test("jump on a run whose graph changed since start is refused, naming --graph", async () => {
+    const id = "jump-graph-changed";
+    const log = new EventLog(join(runsDir, id, "run.jsonl"), fixedClock());
+    log.append({ type: "run-started", graph: "write-doc", inputs: { goal: "g" }, pinned_prompts: { "doc.draft": 1 }, graph_hash: "not-the-current-graph" });
+    const r = await fetch(url(`/api/runs/${id}/jump`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ node: "doc.draft" }) });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as any).error).toContain("--graph current");
+    expect(readLog(join(runsDir, id, "run.jsonl")).map((e) => e.type)).toEqual(["run-started"]);
+  });
+
   // Rebase reconciliation: f8c8d96's pause interrupt goes through the same identity check as
   // abort — a legacy runner.pid naming an unrelated live process is never signalled.
   test("pause never signals a runner.pid holder it cannot prove is this run's runner", async () => {

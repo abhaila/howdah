@@ -13,7 +13,8 @@ import { Engine, type AttemptResult } from "./run";
 import {
   chooseGraph, describeShapeChange, expectedGraphHash, graphHash, graphShape, migrationProblems, readPinnedShape, resumeGraph,
 } from "./graph-pin";
-import { readLog } from "../log/write";
+import { EventLog, readLog } from "../log/write";
+import { jumpRefusal, replyVerdict } from "./control";
 
 const base = (): GraphSpec => ({
   version: 1,
@@ -213,5 +214,92 @@ describe("the operator's choice", () => {
     writeFileSync(path, readFileSync(path, "utf8").replace(/,"graph_hash":"[^"]*"/, ""));
     const r = chooseGraph(dir, "pinned", buildGraph(base()));
     expect(r.ok).toBe(false);
+  });
+});
+
+/**
+ * HOW-90 review: a jump resumes, and resume parks graph-changed before it applies the jump —
+ * so a jump is never offered as an answer, and is refused (nothing appended) until a --graph
+ * choice is on record. After one, the target is checked against the graph the resume runs.
+ */
+describe("jump on a run whose graph changed", () => {
+  const registry = (g: ReturnType<typeof buildGraph>) => ({ "pin-test": g });
+  const lineCount = (dir: string) => readFileSync(join(dir, "run.jsonl"), "utf8").split("\n").filter(Boolean).length;
+
+  test("neither the park nor the reply refusal offers a jump", async () => {
+    const { dir, prompts } = await parkedRun();
+    const current = buildGraph(renamed());
+    const result = await engineOn(current, dir, prompts).resume();
+    const reason = result.state === "parked" ? result.reason : "";
+    expect(reason).toContain("--graph current");
+    expect(reason).toContain("abort");
+    expect(reason).not.toContain("jump");
+    const verdict = replyVerdict(readLog(join(dir, "run.jsonl")), "r", registry(current));
+    expect(verdict).toMatchObject({ accept: false, code: "graph-changed" });
+    const message = verdict && !verdict.accept ? verdict.message : "";
+    expect(message).toContain("--graph pinned");
+    expect(message).toContain("--graph current");
+    expect(message).not.toContain("jump");
+  });
+
+  test("is refused, naming --graph, until a choice is made — and appends nothing", async () => {
+    const { dir, prompts } = await parkedRun();
+    const current = buildGraph(renamed());
+    await engineOn(current, dir, prompts).resume();
+    const before = lineCount(dir);
+    const r = jumpRefusal(dir, "t.b", registry(current));
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.message).toContain("--graph pinned");
+    expect(!r.ok && r.message).toContain("--graph current");
+    expect(lineCount(dir)).toBe(before);
+  });
+
+  test("is refused on an edited graph even when the run is parked for another reason", async () => {
+    const { dir } = await parkedRun(); // parked attempt-failed, never resumed on the edit
+    const r = jumpRefusal(dir, "t.b", registry(buildGraph(extended())));
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.message).toContain("--graph current");
+  });
+
+  test("after --graph pinned, the target is checked against the pinned graph", async () => {
+    const { dir, prompts } = await parkedRun();
+    const current = buildGraph(renamed());
+    await engineOn(current, dir, prompts).resume();
+    expect(chooseGraph(dir, "pinned", current)).toMatchObject({ ok: true });
+    const onlyPinned = jumpRefusal(dir, "t.a", registry(current));
+    expect(onlyPinned.ok).toBe(true);
+    expect(onlyPinned.ok && graphHash(onlyPinned.graph)).toBe(graphHash(buildGraph(base())));
+    const onlyCurrent = jumpRefusal(dir, "t.a2", registry(current));
+    expect(onlyCurrent.ok).toBe(false);
+    expect(!onlyCurrent.ok && onlyCurrent.message).toContain('unknown node "t.a2"');
+  });
+
+  test("after --graph current, a jump resumes from its target without re-parking", async () => {
+    const { dir, prompts } = await parkedRun();
+    const current = buildGraph(extended());
+    await engineOn(current, dir, prompts).resume();
+    expect(chooseGraph(dir, "current", current)).toMatchObject({ ok: true });
+    const r = jumpRefusal(dir, "t.c", registry(current));
+    expect(r.ok).toBe(false); // t.c reads result, which t.b has not written yet
+    expect(!r.ok && r.message).toContain("context missing result");
+    const ok2 = jumpRefusal(dir, "t.b", registry(current));
+    expect(ok2.ok).toBe(true);
+    const path = join(dir, "run.jsonl");
+    new EventLog(path).append({ type: "operator-jump", to: "t.b", reset_budgets: true });
+    const g = resumeGraph(dir, readLog(path), current);
+    expect(await engineOn(g, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
+    const events = readLog(path);
+    expect(events.filter((e) => e.type === "attention-raised" && e.code === "graph-changed")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "node-started" && e.node === "t.c")).toHaveLength(1);
+  });
+
+  test("a pre-HOW-90 log gets only the checks it always had", async () => {
+    const { dir } = await parkedRun();
+    const path = join(dir, "run.jsonl");
+    writeFileSync(path, readFileSync(path, "utf8").replace(/,"graph_hash":"[^"]*"/, ""));
+    const g = buildGraph(extended());
+    expect(jumpRefusal(dir, "t.b", registry(g)).ok).toBe(true);
+    const r = jumpRefusal(dir, "t.nope", registry(g));
+    expect(!r.ok && r.message).toContain('unknown node "t.nope"');
   });
 });
