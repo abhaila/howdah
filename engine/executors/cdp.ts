@@ -49,6 +49,12 @@ export interface CdpPage {
   visit(url: string, opts?: { loadTimeoutMs?: number; renderWaitMs?: number; readyWhen?: string }): Promise<{ errors: string[] }>;
   /** a PNG of the current viewport */
   screenshot(): Promise<Uint8Array>;
+  /**
+   * HOW-111: the raw protocol, for the QA browser tool (qa-browser-mcp.ts) — a command, and a
+   * subscription to every event (returns the unsubscribe). Capture callers never need these.
+   */
+  send(method: string, params?: Record<string, unknown>): Promise<any>;
+  onEvent(listener: (method: string, params: any) => void): () => void;
   close(): Promise<void>;
 }
 
@@ -144,6 +150,11 @@ export async function openBrowser(binary: string, viewport: { width: number; hei
     async screenshot() {
       const r = await send("Page.captureScreenshot", { format: "png" });
       return Buffer.from(r.data, "base64");
+    },
+    send,
+    onEvent(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
     async close() {
       try { ws!.close(); } catch {}

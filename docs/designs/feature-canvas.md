@@ -293,7 +293,8 @@ Notion. Writing to Notion directly is out of scope for this design.
   invalidates it. Nothing is stored outside the log and the run dir.
 - A red case is evidence for the reviewer, not a park. Screenshots per step and the network log
   are kept in the run dir.
-- **Browser engine:** decided by phase 0. `engine/executors/cdp.ts` records that full Playwright
+- **Browser engine:** decided by phase 0, and decided in S2: the hand-written server over `cdp.ts`
+  (`engine/executors/qa-browser-mcp.ts`; see [feature-canvas-s2.md](feature-canvas-s2.md)). `engine/executors/cdp.ts` records that full Playwright
   launches timed out on this machine three review rounds running while bare
   `chrome-headless-shell` worked, so the default is `cdp.ts` plus a CDP browser tool for the
   agent. Playwright is adopted (and admitted on the dependency test) only if phase 0 shows it
@@ -789,7 +790,7 @@ Phase 0 measures only the hand-written server over cdp.ts, as the plan states. N
 State: approved
 Actual answer: A) Measure both (D3, user answer 2026-12-13)
 Accepted scope: phase 0 also runs one plain-English case through Chrome DevTools MCP (pinned version, against the same headless shell, screenshots into the run dir) beside the hand-written server over cdp.ts; FC-8's tool is chosen by reliability, then dependency cost; a winning external tool must pass the CLAUDE.md dependency test
-History: none
+History: 2026-12-13 S2 (HOW-111, [feature-canvas-s2.md](feature-canvas-s2.md)): both passed 5/5; the hand-written server over cdp.ts won on dependency cost, and Chrome DevTools MCP 1.16.0 was not admitted
 
 ### R2: QA browser reachability under codex's workspace-write sandbox (SC-2)
 Finding: SC-2, INFORMATIONAL, 5/10, engine/executors/agent-env.ts (HOW-80 on origin/main), native
@@ -821,7 +822,7 @@ qa.run runs on claude only; on codex it parks tools-unsupported. No sandbox chan
 State: approved
 Actual answer: A) Verify, allow localhost (D4, user answer 2026-12-13)
 Accepted scope: phase 0 checks that the QA browser reaches the preview from a codex QA node; if blocked, QA nodes declare a per-node codex permission allowing localhost only, recorded in agent-environment; never danger-full-access by default
-History: none
+History: 2026-12-13 S2 (HOW-111): not checked, because codex is not installed; the QA agent itself needs no network, so the narrowest setting is the MCP server outside the command sandbox; the loopback-only fallback is recorded in [feature-canvas-s2.md](feature-canvas-s2.md#r2-codex)
 
 ### R3: PR split — spike PRs before the build phase (SC-4)
 Finding: SC-4, INFORMATIONAL, 8/10, docs/designs/feature-canvas.md Phases, native
@@ -1148,7 +1149,7 @@ Question D18 (four-option menu): A) Apply — qa.ts owns one preview per QA visi
 State: approved
 Actual answer: A) Apply (D18, user answer 2026-12-13)
 Accepted scope: engine/executors/qa.ts owns one preview per QA visit spanning qa:replay and the qa.run fallback, started once and killed in that visit's finally; a workspace-wide QA lock runs one child's stack at a time, waits logged; per-workspace `qaReadyTimeoutMs`; S2 measures a harness-booted stack, two queued children, and boot time
-History: none
+History: 2026-12-13 S2 (HOW-111): preview.ts and qa-lock.ts landed; two queued children did not overlap and their waits were logged; `bun run web` boots in a median of 410 ms ([feature-canvas-s2.md](feature-canvas-s2.md#r14-who-owns-the-preview))
 
 ### R15: Employer permission as a gate before S2 (OV-3)
 Question D19 (four-option menu): A) Apply — S2 and every work-app step wait on a written yes (who, which account, which data); until then S2 runs against Howdah's own viewer as the target app; B) Keep as an open question; C) Investigate (you check this week); D) Defer.

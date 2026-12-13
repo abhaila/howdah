@@ -15,20 +15,21 @@
  *   4. PNGs and console.txt go to `<run dir>/evidence/<node>@<visit>/` and `evidence.items` is
  *      published; the process group is killed in a `finally`, timeout or not.
  *
+ * Steps 1, 2 and the kill live in `preview.ts` (HOW-111), shared with the QA node to come.
+ *
  * Outcomes follow verify's rule: a preview that will not start is `failed` and the attempt
  * still SUCCEEDS (it is evidence for the reviewer, not an executor error); no contract or no
  * browser is `not-checked` with a reason saying how to fix it — never a silent pass, never a
  * park. Refused BEFORE anything is spawned: a node declaring a write other than `evidence.items`.
  */
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AttemptResult, Executor } from "../run";
 import { probeGit } from "../reconcile";
 import { effectiveCwd, readWorktreeRecord } from "./worktree-record";
 import { declaredWrites } from "./map";
-import { signalGroup } from "./shell";
-import { findHeadlessBrowser, freePort, openBrowser } from "./cdp";
+import { findHeadlessBrowser, openBrowser } from "./cdp";
+import { startPreview, type PreviewHandle } from "./preview";
 import {
   EVIDENCE_BUILTIN, EVIDENCE_KEY, EVIDENCE_MAX_PATHS, EVIDENCE_PRODUCES, EVIDENCE_VIEWPORT, evidenceFileName,
   type EvidenceItem, type EvidenceResult, type PreviewContract,
@@ -91,53 +92,30 @@ export function evidenceBuiltinExecutor(opts: EvidenceBuiltinOpts = {}): Executo
     const rel = `evidence/${nodeId}@${visit}`;
     const outDir = join(runDir, rel);
     mkdirSync(outDir, { recursive: true });
-    const port = freePort();
-    const stateDir = mkdtempSync(join(tmpdir(), "howdah-preview-home-"));
-    const command = preview.command.replaceAll("{port}", String(port));
     const git = probeGit(workDir);
-    const base: Omit<EvidenceResult, "outcome" | "items"> = { command, commit: git.head, dirty: git.uncommitted > 0 };
     const budget = def.timeoutMs ?? 300_000;
     const started = Date.now();
     const left = () => budget - (Date.now() - started);
-
-    chunk("tool_call", `${command}  (port ${port}, temp HOWDAH_HOME)`);
     const previewLog = join(outDir, "preview.log");
-    writeFileSync(previewLog, "");
-    const proc = Bun.spawn(["bash", "-c", command], {
-      cwd: workDir,
-      env: { ...process.env, PORT: String(port), HOWDAH_PORT: String(port), HOWDAH_HOME: stateDir, HOWDAH_STUB: "1" },
-      stdout: "pipe", stderr: "pipe", detached: true,
-    });
-    const drain = async (stream: ReadableStream<Uint8Array>) => {
-      const dec = new TextDecoder();
-      for await (const b of stream) appendFileSync(previewLog, dec.decode(b, { stream: true }));
-    };
-    void drain(proc.stdout).catch(() => {});
-    void drain(proc.stderr).catch(() => {});
-    let exited: number | null | undefined;
-    void proc.exited.then((c) => { exited = c; }, () => { exited = null; });
+    let command = preview.command;
 
+    let owned: PreviewHandle | null = null;
     let page: Awaited<ReturnType<typeof openBrowser>> | null = null;
     try {
-      // 1. ready: any HTTP answer below 500 on the ready path
-      const readyUrl = `http://127.0.0.1:${port}${preview.readyPath ?? "/"}`;
-      const readyBy = Date.now() + Math.min(opts.readyTimeoutMs ?? 60_000, Math.max(0, left()));
-      let ready = false;
-      while (!ready && Date.now() < readyBy && exited === undefined) {
-        try {
-          const r = await fetch(readyUrl, { signal: AbortSignal.timeout(2000) });
-          await r.body?.cancel();
-          ready = r.status < 500;
-        } catch { /* not listening yet */ }
-        if (!ready) await Bun.sleep(200);
-      }
-      if (!ready)
+      // 1. start and wait: any HTTP answer below 500 on the ready path (engine/executors/preview.ts)
+      const start = await startPreview({
+        command: preview.command, cwd: workDir, readyPath: preview.readyPath, logFile: previewLog,
+        readyTimeoutMs: Math.min(opts.readyTimeoutMs ?? 60_000, Math.max(0, left())),
+        onSpawn: (s) => { command = s.command; chunk("tool_call", `${s.command}  (port ${s.port}, temp HOWDAH_HOME)`); },
+      });
+      const base: Omit<EvidenceResult, "outcome" | "items"> = { command, commit: git.head, dirty: git.uncommitted > 0 };
+      if (!start.ok)
         return publish({
           ...base, outcome: "failed", items: [], console_file: `${rel}/preview.log`, console_abs_path: previewLog,
-          reason: exited !== undefined
-            ? `the preview command exited (${exited === null ? "on a signal" : `code ${exited}`}) before it served ${readyUrl} — see preview.log`
-            : `the preview did not answer ${readyUrl} within ${Math.round((readyBy - started) / 1000)}s — see preview.log`,
+          reason: `${start.reason} — see preview.log`,
         });
+      owned = start.preview;
+      const port = owned.port;
 
       // 2. capture each path
       page = await openBrowser(browser, EVIDENCE_VIEWPORT);
@@ -165,15 +143,10 @@ export function evidenceBuiltinExecutor(opts: EvidenceBuiltinOpts = {}): Executo
         ...(short ? { reason: `ran out of time after ${items.length} of ${paths.length} paths` } : {}),
       });
     } catch (err) {
-      return publish({ ...base, outcome: "failed", items: [], reason: `capture failed: ${err instanceof Error ? err.message : String(err)}` });
+      return publish({ command, commit: git.head, dirty: git.uncommitted > 0, outcome: "failed", items: [], reason: `capture failed: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
       await page?.close().catch(() => {});
-      // the whole group: a dev server forks watchers and workers that would outlive bash
-      signalGroup(proc.pid, "SIGTERM");
-      const gone = await Promise.race([proc.exited.then(() => true), Bun.sleep(2000).then(() => false)]);
-      if (!gone) signalGroup(proc.pid, "SIGKILL");
-      signalGroup(proc.pid, "SIGKILL"); // children that ignored TERM after bash itself exited
-      try { rmSync(stateDir, { recursive: true, force: true }); } catch {}
+      await owned?.stop(); // R14: the preview dies with the visit that started it
     }
   };
 }
