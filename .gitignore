@@ -9,7 +9,6 @@ web/public/app.css
 .gstack/
 .env
 *.swp
-# HOW-110: buildApp's lazily loaded chunks and the self-hosted Excalidraw stylesheet + fonts
-web/public/chunks/
-web/public/assets/
+# HOW-110: buildApp's separately built canvas host and the self-hosted Excalidraw stylesheet + fonts
+web/public/canvas/
 web/public/excalidraw/

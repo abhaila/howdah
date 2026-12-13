@@ -8,7 +8,12 @@
  * Three things happen here and nowhere else, each because doing it anywhere else would make
  * every other screen pay:
  *
- *   - the canvas module is `import()`ed, so it is its own chunk (FC-2);
+ *   - the canvas host is loaded BY URL from /canvas/excalidraw-host.js, a bundle `buildApp`
+ *     builds separately from the app (FC-2). The specifier is a variable so the bundler leaves
+ *     it alone; only the module's TYPE is imported, and that is erased. Before loading it, the
+ *     app's React, ReactDOM and JSX runtimes are published on `globalThis.__howdahHost`, which
+ *     the host build's shim reads — one React, not two — and the app's own primitives go in
+ *     the `host` prop (feature/excalidraw-host.tsx says why);
  *   - Excalidraw's stylesheet and Howdah's restyle of it are LINKED on mount and removed on
  *     unmount — imported from JS, Bun would merge them into the entry's app.css;
  *   - `window.EXCALIDRAW_ASSET_PATH` points the font loader at the self-hosted copy under
@@ -16,13 +21,38 @@
  *
  * Composes only primitives and Tailwind utilities, as the gallery does.
  */
-import { lazy, Suspense, useEffect, useState } from "react";
+import React, { lazy, Suspense, useEffect, useState } from "react";
+import ReactDOM from "react-dom";
+import * as jsxRuntime from "react/jsx-runtime";
+import * as jsxDevRuntime from "react/jsx-dev-runtime";
 import { useDocumentTitle } from "@/lib/page";
-import { useShortcuts } from "@/lib/shortcuts";
+import { isBoundChord, isTextEntry, useShortcuts } from "@/lib/shortcuts";
 import { LoadingBlock } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
+import { StatusGlyph } from "../status";
+import type { CanvasHost } from "../feature/excalidraw-host";
 import { ScreenHeader } from "./frame";
 
-const FeatureCanvas = lazy(() => import("../feature/canvas"));
+/** where buildApp writes the host bundle; a variable, so Bun does not try to resolve it */
+const HOST_URL: string = "/canvas/excalidraw-host.js";
+
+/** the app's own modules, by the specifier the host build's shim maps (server.ts `HOST_SHARED`) */
+function publishShared(): void {
+  (globalThis as { __howdahHost?: Record<string, unknown> }).__howdahHost = {
+    react: React,
+    "react-dom": ReactDOM,
+    "react/jsx-runtime": jsxRuntime,
+    "react/jsx-dev-runtime": jsxDevRuntime,
+  };
+}
+
+const FeatureCanvas = lazy(async (): Promise<typeof import("../feature/excalidraw-host")> => {
+  publishShared();
+  return import(HOST_URL);
+});
+
+const HOST: CanvasHost = { Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry };
 
 /** the static sheets the canvas needs, in cascade order: Excalidraw's own, then Howdah's restyle */
 export const CANVAS_SHEETS = ["/excalidraw/index.css", "/feature-canvas.css"] as const;
@@ -64,7 +94,7 @@ export function CanvasSpike() {
       <ScreenHeader title="Excalidraw spike" description="HOW-110: the real Excalidraw component, lazily loaded, trimmed and restyled." />
       {ready ? (
         <Suspense fallback={<LoadingBlock label="Loading the drawing" className="p-6" />}>
-          <FeatureCanvas />
+          <FeatureCanvas host={HOST} />
         </Suspense>
       ) : <LoadingBlock label="Loading the drawing" className="p-6" />}
     </div>

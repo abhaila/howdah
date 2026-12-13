@@ -329,7 +329,7 @@ describe("the Excalidraw restyle stays outside the scanned sheets (HOW-110)", ()
 
   test("only the canvas module imports Excalidraw (FC-2)", () => {
     const importers = SOURCES.filter((f) => /from\s*["']@excalidraw\//.test(readFileSync(f, "utf8")));
-    expect(importers.map((f) => f.slice(APP.length + 1))).toEqual(["feature/canvas.tsx"]);
+    expect(importers.map((f) => f.slice(APP.length + 1))).toEqual(["feature/excalidraw-host.tsx"]);
   });
 });
 

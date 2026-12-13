@@ -1,15 +1,29 @@
 /**
- * The feature canvas — the real Excalidraw component inside the viewer (HOW-110, spike S1 of
- * HOW-109; docs/designs/feature-canvas.md FC-2, FCD-6/7/8/12; findings in
+ * The feature canvas host — the real Excalidraw component inside the viewer (HOW-110, spike S1
+ * of HOW-109; docs/designs/feature-canvas.md FC-2, FCD-6/7/8/12; findings in
  * docs/designs/feature-canvas-s1.md).
  *
- * This file is the ONLY importer of `@excalidraw/excalidraw` (FC-2). It is never imported
- * statically: `screens/canvas-spike.tsx` loads it with `import()`, so the bundler puts it —
- * and Excalidraw's whole tree, Radix internals included — in a separate chunk that no other
- * screen downloads (`web/bundle-split.test.ts` proves it). Its stylesheet and fonts are not
- * imported here either: a CSS import from a lazy module is merged into the ENTRY's app.css,
- * so the screen links `/excalidraw/index.css` and `/feature-canvas.css` itself (server.ts
- * `buildApp`).
+ * This file is the ONLY importer of `@excalidraw/excalidraw` (FC-2), and it is NOT part of the
+ * app bundle. `buildApp` (web/server.ts) builds it as a SECOND, separate bundle under
+ * public/canvas/, and `screens/canvas-spike.tsx` loads it by URL. A code-split chunk was tried
+ * first and measured: with splitting on, the modules the entry shares with the chunk
+ * (@floating-ui, React interop, cross-chunk glue) were hoisted into a shared chunk the entry
+ * imports statically, and the entry grew by 33 KB raw / 9.6 KB gzip for a screen nobody else
+ * opens. Built separately, nothing can be shared INTO the entry; `web/bundle-split.test.ts`
+ * holds that the entry gains only the route stub.
+ *
+ * Two consequences shape this file:
+ *
+ *   - React is the APP's. The host build resolves `react`, `react-dom` and the JSX runtimes to
+ *     a shim that reads `globalThis.__howdahHost`, which the route stub fills before loading
+ *     this file. Two Reacts would break every hook.
+ *   - Nothing from web/app is imported at RUN time. The primitives used here arrive in one
+ *     `host` prop (typed with `import type`, which is erased). A bundled copy of Base UI,
+ *     lib/layer.ts or the shortcut registry would be a second layer stack and an EMPTY registry
+ *     — `isBoundChord` would see no chords and Esc would close the wrong layer.
+ *
+ * Its stylesheet and fonts are not imported here either: the screen links
+ * `/excalidraw/index.css` and `/feature-canvas.css` itself (server.ts `buildApp`).
  *
  * What the spike proves here, each against one rule:
  *
@@ -37,10 +51,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Excalidraw, convertToExcalidrawElements, sceneCoordsToViewportCoords } from "@excalidraw/excalidraw";
 import type { AppState, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
-import { Button } from "@/components/ui/button";
-import { Tooltip } from "@/components/ui/tooltip";
-import { isBoundChord, isTextEntry } from "@/lib/shortcuts";
-import { StatusGlyph } from "../status";
+import type { Button } from "@/components/ui/button";
+import type { Tooltip } from "@/components/ui/tooltip";
+import type { isBoundChord, isTextEntry } from "@/lib/shortcuts";
+import type { StatusGlyph } from "../status";
+
+/** the app's own primitives, handed in so this bundle never carries a second copy (see header) */
+export interface CanvasHost {
+  Button: typeof Button;
+  Tooltip: typeof Tooltip;
+  StatusGlyph: typeof StatusGlyph;
+  isBoundChord: typeof isBoundChord;
+  isTextEntry: typeof isTextEntry;
+}
 
 /** the scene element the overlay follows */
 const TRACKED = "spike-box";
@@ -115,7 +138,8 @@ function innermost(s: AppState): Level {
  * `?` is stopped in the capture as well (unless it is being typed): it opens Excalidraw's own
  * help dialog, which FCD-6 removes and no prop disables.
  */
-function useEscapeOrder(frame: React.RefObject<HTMLDivElement | null>, api: ExcalidrawImperativeAPI | null, onStep: (what: string) => void) {
+function useEscapeOrder(host: CanvasHost, frame: React.RefObject<HTMLDivElement | null>, api: ExcalidrawImperativeAPI | null, onStep: (what: string) => void) {
+  const { isBoundChord, isTextEntry } = host;
   useEffect(() => {
     const el = frame.current;
     if (!el || !api) return;
@@ -178,10 +202,11 @@ function useEscapeOrder(frame: React.RefObject<HTMLDivElement | null>, api: Exca
     el.addEventListener("keydown", capture, true);
     document.addEventListener("keydown", bubble);
     return () => { el.removeEventListener("keydown", capture, true); document.removeEventListener("keydown", bubble); };
-  }, [frame, api, onStep]);
+  }, [host, frame, api, onStep]);
 }
 
-export default function FeatureCanvas() {
+export default function FeatureCanvas({ host }: { host: CanvasHost }) {
+  const { Button, Tooltip, StatusGlyph } = host;
   const theme = useViewerTheme();
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -189,7 +214,7 @@ export default function FeatureCanvas() {
   const readout = useRef<HTMLSpanElement>(null);
   const [lastStep, setLastStep] = useState("—");
   const onStep = useCallback((what: string) => setLastStep(what), []);
-  useEscapeOrder(frame, api, onStep);
+  useEscapeOrder(host, frame, api, onStep);
 
   /** where the glyph belongs, in px from the canvas's top-left, by the state given */
   const target = useCallback((state: Pick<AppState, "scrollX" | "scrollY" | "zoom">): { x: number; y: number } | null => {
