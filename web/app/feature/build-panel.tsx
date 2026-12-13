@@ -38,18 +38,20 @@ export function BuildPanelLoading() {
   );
 }
 
-export function BuildPanel({ view }: { view: FeatureView }) {
+export function BuildPanel({ view, notice }: { view: FeatureView; /** HOW-115: the plan block, first thing */ notice?: React.ReactNode }) {
   const byId = new Map(view.runs.map((r) => [r.id, r]));
   const waiting = view.waiting.map((id) => byId.get(id)).filter((r): r is FeatureRunView => !!r);
   if (view.runs.length === 0) {
     return (
       <div className="flex flex-col gap-6" data-slot="build-panel">
+        {notice}
         <Section title="Runs"><Hint>Runs appear here once the plan is approved.</Hint></Section>
       </div>
     );
   }
   return (
     <div className="flex flex-col gap-6" data-slot="build-panel">
+      {notice}
       {waiting.length > 0 && (
         <Section title="Waiting on you" count={waiting.length}>
           <ul className="m-0 flex list-none flex-col p-0" aria-label="Runs waiting on you" data-slot="build-waiting">

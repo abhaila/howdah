@@ -48,6 +48,8 @@ import { EventLog, readLog } from "../log/write";
 import { launchArgs, type LaunchRequest } from "../core/launch-args";
 import { normalizeRunName } from "../core/run-name";
 import { currentProposal, findDecision } from "../engine/slice-decision";
+import { parkSummary } from "../core/park-summary";
+import { deriveStatus } from "./derive";
 
 // ---------------------------------------------------------------------------------------
 // paths
@@ -624,6 +626,17 @@ export interface FeatureView {
    * canvas can outline each slice's boxes. Read from the plan run's own log; never copied here.
    */
   proposal: { run_id: string; slices: ProposedSlice[] } | null;
+  /**
+   * HOW-115 (FCD-4): what the plan run is asking, in parkSummary()'s words — the Plan panel's top
+   * row and the header link to it. The words only; the card itself stays in the run.
+   */
+  planAsk: PlanAsk | null;
+}
+
+export interface PlanAsk {
+  run_id: string;
+  label: string;
+  title: string;
 }
 
 /** run id → its tag, from the FIRST line only; `null` = read and not a feature run */
@@ -760,7 +773,18 @@ export function featureView(ctx: FeatureCtx, id: string): FeatureView {
     waiting: runs.filter((r) => r.status === "needs-input").map((r) => r.id),
     launch,
     proposal: launch?.state === "launched" ? openProposal(ctx.runsDir, launch.run_id) : null,
+    planAsk: launch?.state === "launched" ? planAsk(ctx.runsDir, launch.run_id) : null,
   };
+}
+
+/** the plan run's standing ask, summarised the way the Runs list and the inbox say it; null when none */
+export function planAsk(runsDir: string, runId: string): PlanAsk | null {
+  const path = runLogOf(runsDir, runId);
+  if (!existsSync(path)) return null;
+  const ask = deriveStatus(readLog(path)).ask;
+  if (!ask) return null;
+  const s = parkSummary({ code: ask.code ?? null, node: ask.node, ask: ask.ask ?? null });
+  return { run_id: runId, label: s.label, title: s.title };
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);

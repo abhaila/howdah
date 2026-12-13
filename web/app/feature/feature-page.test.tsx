@@ -14,7 +14,9 @@ import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { allShortcuts, resetShortcutsForTest } from "@/lib/shortcuts";
-import { approve, bindBox, bindLink, createFeature, handleFeatureRoute, saveScene, type FeatureCtx, type RunInfo } from "../../feature";
+import { approve, bindBox, bindLink, claimAndLaunchPlan, createFeature, handleFeatureRoute, saveScene, STARTING_MS, type FeatureCtx, type RunInfo } from "../../feature";
+import { planRunId } from "../../../core/feature";
+import { EventLog } from "../../../log/write";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps } from "./excalidraw-host";
 import { keptKey, type KeptCopy } from "./autosave";
 import { ConflictNotice, FeaturePage, openingTab, tabKey } from "../screens/feature";
@@ -359,4 +361,97 @@ describe("Plan → Build → Plan keeps the drawing (HOW-119)", () => {
     const after = await (await globalThis.fetch(`/api/features/${id}/scene`)).json() as { elements: Array<{ id: string }> };
     expect(after.elements.map((e) => e.id)).toEqual(["k-1", "k-2", "k-3"]);
   }, 15000);
+});
+
+/**
+ * HOW-115 (FCD-4, DT6): after Approve the plan run is claimed and started; once it parks on its
+ * proposal the page points at that ask — the header and the panel's top row — and rings the
+ * boxes each proposed slice names. It never draws the approval card itself.
+ */
+describe("after Approve: the plan's ask is one key away, never copied (FCD-4, DT6)", () => {
+  /** an approved feature whose plan was claimed and started, parked on a proposal */
+  async function planning(opts: { started?: boolean } = {}): Promise<{ id: string; runId: string; spawned: string[][] }> {
+    const id = await approvedFeature("Billing");
+    const spawned: string[][] = [];
+    const r = claimAndLaunchPlan({ featuresDir: ctx.featuresDir, runsDir: ctx.runsDir, repoNames: () => ["app"], spawnRun: (argv) => void spawned.push(argv) }, id);
+    if (r.status !== 200) throw new Error(JSON.stringify(r.body));
+    const runId = planRunId(id, 1);
+    if (opts.started === false) return { id, runId, spawned };
+    mkdirSync(join(ctx.runsDir, runId), { recursive: true });
+    const log = new EventLog(join(ctx.runsDir, runId, "run.jsonl"));
+    log.append({ type: "run-started", graph: "plan-feature", inputs: { feature: JSON.stringify({ id, boxes: [{ slug: "api", name: "API" }, { slug: "db", name: "DB" }] }) }, pinned_prompts: {} } as never);
+    log.append({
+      type: "ghost-proposed", node: "plan.propose", approval: "plan.approve", proposal_id: 1, proposal_hash: "h", manifest_hash: null, fingerprint: null,
+      proposal: { feature: "Billing", slices: [{ id: "s-api", title: "Billing endpoint", boxes: ["api"], neighbours: ["db"] }, { id: "s-wire", title: "Wiring", boxes: [] }], out_of_scope: [], risks: [] },
+    } as never);
+    log.append({ type: "attention-raised", node: "plan.approve", visit: 1, reason: "approve the plan", code: "awaiting-approval" } as never);
+    runInfo.set(runId, { status: "needs-input", graph: "plan-feature", name: "Plan Billing", goal: "Build Billing" });
+    return { id, runId, spawned };
+  }
+
+  test("the header reads Planning · waiting on you and links to the plan run's ask; no card is drawn here", async () => {
+    const { id, runId } = await planning();
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const phase = el.querySelector<HTMLAnchorElement>('[data-slot="feature-phase"]')!;
+    expect(phase.tagName).toBe("A");
+    expect(phase.getAttribute("href")).toBe(`/run/${runId}#needs-input`);
+    expect(phase.textContent).toBe("Planning · waiting on you");
+    // the plan run is the only one waiting, so there is no second "waiting" link
+    expect(el.querySelector('[data-slot="feature-waiting"]')).toBeNull();
+    // never a copy of the card: no approval controls, and the deep-link target is the run's alone
+    expect(el.querySelector("#needs-input")).toBeNull();
+    expect([...el.querySelectorAll("button")].some((b) => /^(Approve|Send feedback)$/.test(b.textContent ?? ""))).toBe(false);
+  });
+
+  test("the panel's first row is the plan's ask in parkSummary's words, and A goes there", async () => {
+    const { id, runId } = await planning();
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const block = el.querySelector('[data-slot="plan-status"]')!;
+    expect(block.getAttribute("data-launch")).toBe("launched");
+    const row = block.querySelector<HTMLAnchorElement>('[data-slot="plan-ask"]')!;
+    expect(row.getAttribute("href")).toBe(`/run/${runId}#needs-input`);
+    expect(row.getAttribute("data-needs-input")).toBe("true");
+    expect(row.textContent).toContain("in the plan run");
+    // it is the FIRST thing in the panel (planning opens Build)
+    expect(el.querySelector('[data-slot="build-panel"]')!.firstElementChild!.contains(block)).toBe(true);
+    const ask = allShortcuts().find((s) => s.id === "feature.ask")!;
+    expect(ask.keys).toBe("a");
+    expect(ask.disabled).toBeFalsy();
+  });
+
+  test("the proposed slices' boxes are ringed; selecting a slice makes its boxes' rings solid", async () => {
+    const { id } = await planning();
+    const { Canvas, seen } = fakeCanvas();
+    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
+    expect(seen.at(-1)!.outlines!.map((o) => [o.elementId, !!o.strong])).toEqual([["e-api", false]]);
+    const rows = [...el.querySelectorAll<HTMLElement>("[data-slice]")];
+    expect(rows.map((r) => r.textContent)).toEqual(["Billing endpointChanges API", "WiringChanges no box"]);
+    await act(async () => { rows[0]!.click(); });
+    expect(seen.at(-1)!.outlines!.map((o) => [o.elementId, !!o.strong])).toEqual([["e-api", true]]);
+    expect(el.querySelector('[data-slice="s-api"]')!.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => { el.querySelector<HTMLElement>('[data-slice="s-api"]')!.click(); });
+    expect(seen.at(-1)!.outlines!.map((o) => !!o.strong)).toEqual([false]);
+  });
+
+  test("a claim whose run never started says Launch did not start, and Retry starts it once", async () => {
+    const realNow = Date.now;
+    const { id } = await planning({ started: false });
+    // past the minute a fresh claim is given to start
+    Date.now = () => realNow() + STARTING_MS + 1000;
+    const spawned: string[][] = [];
+    ctx = { ...ctx, repoNames: () => ["app"], spawnRun: (argv) => void spawned.push(argv) };
+    try {
+      const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+      const block = el.querySelector('[data-slot="plan-status"]')!;
+      expect(block.getAttribute("data-launch")).toBe("unknown");
+      expect(block.textContent).toContain("Launch did not start");
+      const retry = [...block.querySelectorAll("button")].find((b) => b.textContent === "Retry")!;
+      await act(async () => { retry.click(); });
+      for (let i = 0; i < 4; i++) await act(async () => { await Bun.sleep(10); });
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]!.slice(0, 2)).toEqual(["run", "plan-feature"]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
 });

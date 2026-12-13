@@ -62,7 +62,7 @@ import type { Button } from "@/components/ui/button";
 import type { Tooltip } from "@/components/ui/tooltip";
 import type { isBoundChord, isTextEntry } from "@/lib/shortcuts";
 import type { StatusGlyph } from "../status";
-import { glyphPoint, readingOrder, type Box } from "./overlay-place";
+import { glyphPoint, outlineRect, readingOrder, type Box } from "./overlay-place";
 
 /** the app's own primitives, handed in so this bundle never carries a second copy (see header) */
 export interface CanvasHost {
@@ -87,10 +87,25 @@ export interface CanvasApi {
   getScene: () => CanvasScene;
 }
 
+const NO_ITEMS: readonly OverlayItem[] = [];
+const NO_OUTLINES: readonly OutlineItem[] = [];
+
 /** one overlay node: the app's own React element, placed beside a bound element (FCD-7) */
 export interface OverlayItem {
   elementId: string;
   node: React.ReactNode;
+}
+
+/**
+ * HOW-115 (FCD-4): a ring around a box that the plan's open proposal names. Like a glyph it is an
+ * app-drawn element over the canvas, never a scene element; `strong` is the slice selected in the
+ * panel. Never interactive — the pointer passes through to the drawing.
+ */
+export interface OutlineItem {
+  elementId: string;
+  strong?: boolean;
+  /** what the ring means, for a screen reader: "Proposed by: Add the billing endpoint" */
+  label: string;
 }
 
 export interface FeatureCanvasProps {
@@ -102,6 +117,8 @@ export interface FeatureCanvasProps {
   onSceneChange?: (scene: CanvasScene) => void;
   onSelection?: (ids: string[]) => void;
   overlay?: readonly OverlayItem[];
+  /** HOW-115: rings around the boxes the plan proposes to change; keep its identity across renders */
+  outlines?: readonly OutlineItem[];
   onReady?: (api: CanvasApi) => void;
   /** "Bind as box" (`b`), handed to the registry from inside the canvas */
   onBindKey?: () => void;
@@ -252,7 +269,7 @@ const UI_OPTIONS = {
   tools: { image: false },
 } as const;
 
-export default function FeatureCanvas({ host, initialScene, readOnly = false, onSceneChange, onSelection, overlay = [], onReady, onBindKey }: FeatureCanvasProps) {
+export default function FeatureCanvas({ host, initialScene, readOnly = false, onSceneChange, onSelection, overlay = NO_ITEMS, outlines = NO_OUTLINES, onReady, onBindKey }: FeatureCanvasProps) {
   const theme = useViewerTheme();
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -281,6 +298,14 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
       if (!p) { n.hidden = true; continue; }
       n.hidden = false;
       n.style.transform = `translate(${Math.round(p.x - 12)}px, ${Math.round(p.y - 12)}px)`;
+    }
+    for (const n of layer.current?.querySelectorAll<HTMLElement>("[data-outline-for]") ?? []) {
+      const r = outlineRect(elementById(n.dataset.outlineFor ?? ""), state);
+      if (!r) { n.hidden = true; continue; }
+      n.hidden = false;
+      n.style.transform = `translate(${Math.round(r.x)}px, ${Math.round(r.y)}px)`;
+      n.style.width = `${Math.round(r.width)}px`;
+      n.style.height = `${Math.round(r.height)}px`;
     }
   }, [elementById]);
 
@@ -314,7 +339,7 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
   }, [api, place]);
 
   // re-place when the overlay itself changes (a run started on a box)
-  useEffect(() => { if (api) place(api.getAppState()); }, [api, place, ordered]);
+  useEffect(() => { if (api) place(api.getAppState()); }, [api, place, ordered, outlines]);
 
   // the measurement: the first glyph's centre vs where the LIVE state says it belongs
   useEffect(() => {
@@ -373,6 +398,12 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, on
       />
       {/* FCD-7: the overlay. Above the canvas, transparent to the pointer except on a glyph */}
       <div ref={layer} className="pointer-events-none absolute inset-0 overflow-hidden" data-slot="feature-overlay">
+        {/* HOW-115 (FCD-4): rings first, so a glyph on the same box draws above its ring */}
+        {outlines.map((o) => (
+          <div key={`ring-${o.elementId}`} hidden data-outline-for={o.elementId} data-strong={o.strong || undefined} role="img" aria-label={o.label}
+            className={`absolute left-0 top-0 rounded-md will-change-transform ${o.strong ? "border-2 border-solid border-primary bg-primary/10" : "border-2 border-dashed border-primary"}`}
+            data-slot="proposal-outline" />
+        ))}
         {ordered.map((o) => (
           <div key={o.elementId} hidden data-overlay-for={o.elementId} className="pointer-events-auto absolute left-0 top-0 will-change-transform" data-slot="overlay-glyph">
             {o.node}
