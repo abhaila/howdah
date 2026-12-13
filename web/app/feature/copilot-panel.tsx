@@ -13,23 +13,61 @@
  * ONE TAB STOP. The rows with a count are buttons under a roving tabindex, moved with Up/Down
  * on the list itself. Not `useListKeys`: that binds J/K globally, and the Plan panel's bound-box
  * list already owns them on this page. A row with nothing to show is plain text, not a control.
+ *
+ * HOW-126 (B1b-2) adds the question loop around it:
+ *
+ *   - `card`: the co-pilot's question card (copilot-card.tsx) when it belongs at the TOP of the
+ *     panel — a question about the whole picture, or one whose element is gone. A question pinned
+ *     on the canvas is not repeated here.
+ *   - the PARK: any park of the co-pilot's run other than its quiet question — a refused output, a
+ *     logged-out harness, a crash — in parkSummary's words, with its remedy (Retry this step, where
+ *     that is the remedy) and the way to the run. It rings like any run's park; this is the page
+ *     saying so too, so a broken co-pilot is never silent (CP-5). Neutral, never amber here: the
+ *     amber is the ringing record's, on the Runs list and the inbox.
+ *   - Questions: each of CP-3's kinds reads "asked" once a session has asked it
+ *     (`history.asked_kinds`, the same fold the turn reads — D5).
+ *   - Earlier questions: answered or skipped exchanges, newest first, each a collapsed disclosure
+ *     holding the operator's answer.
  */
-import { useEffect, useRef, useState } from "react";
-import { Check } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SectionLabel } from "@/components/ui/section-label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { gapCounts, PICTURE_KINDS, QUESTION_KINDS, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
+import type { CopilotExchange } from "../../../core/copilot";
+import type { CopilotView } from "../../copilot";
+
+/** an answer as the panel says it */
+export function answerWords(x: Pick<CopilotExchange, "answer">): string {
+  const a = x.answer;
+  if (!a) return "Not answered yet";
+  if (a.kind === "skip") return "You skipped it";
+  if (a.kind === "look-again") return "You asked it to look again";
+  if (a.kind === "show-me") return "You asked to be shown";
+  return a.typed.trim() || a.drawn.trim() || "(no words)";
+}
+
+/** Earlier questions: answered or skipped, newest first (a look-again is a new session, not an answer) */
+export function earlierQuestions(copilot: CopilotView | null | undefined): CopilotExchange[] {
+  return (copilot?.history.exchanges ?? []).filter((x) => x.answer && x.answer.kind !== "look-again" && !x.complete).reverse();
+}
 
 export const COPILOT_LIST = "copilot-list";
 
-export function CopilotPanel({ gaps, scene, selected, onSelect }: {
+export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, card = null, onRetry }: {
   gaps: readonly PictureGap[];
   /** the live drawing, or null while it loads */
   scene: Scene | null;
   selected: PictureKind | null;
   onSelect: (kind: PictureKind | null) => void;
+  /** HOW-126: the co-pilot's run, or null before the first Question my drawing */
+  copilot?: CopilotView | null;
+  /** HOW-126: the question card, when it belongs at the top of the panel */
+  card?: ReactNode;
+  /** HOW-126: Retry this step on a park whose remedy it is (a resume of the co-pilot's run) */
+  onRetry?: () => void;
 }) {
   const counts = gapCounts(gaps);
   const active = PICTURE_KINDS.filter((k) => counts[k.kind] > 0).map((k) => k.kind);
@@ -53,6 +91,8 @@ export function CopilotPanel({ gaps, scene, selected, onSelect }: {
     // tabIndex -1: where `p` lands when no row is a control (nothing drawn, or no gaps)
     <section aria-label="Co-pilot" data-slot="copilot-panel" tabIndex={-1} className="flex flex-col gap-3 rounded-[var(--radius-sm)] focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2">
       <h2 className="m-0 text-md font-medium text-foreground">Co-pilot</h2>
+      {card}
+      {copilot?.park && <CopilotParkNotice copilot={copilot} onRetry={onRetry} />}
       <div className="flex flex-col gap-1">
         <SectionLabel as="h3" className="border-b border-border pb-1.5">Picture</SectionLabel>
         {scene === null ? (
@@ -101,14 +141,57 @@ export function CopilotPanel({ gaps, scene, selected, onSelect }: {
       <div className="flex flex-col gap-1" data-slot="copilot-questions">
         <SectionLabel as="h3" className="border-b border-border pb-1.5">Questions</SectionLabel>
         <ul role="list" className="m-0 flex list-none flex-col p-0">
-          {QUESTION_KINDS.map((q) => (
-            <li key={q.kind} className="flex min-h-7 flex-col justify-center px-2.5 py-1 text-sm text-foreground">
-              <span>{q.label}</span>
-              <span className="text-muted-foreground">not asked yet</span>
+          {QUESTION_KINDS.map((q) => {
+            const asked = copilot?.history.asked_kinds.includes(q.kind) ?? false;
+            return (
+              <li key={q.kind} className="flex min-h-7 flex-col justify-center px-2.5 py-1 text-sm text-foreground" data-asked={asked || undefined}>
+                <span>{q.label}</span>
+                <span className="inline-flex items-center gap-1 text-muted-foreground">{asked ? <><Check aria-hidden className="size-3.5" />asked</> : "not asked yet"}</span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+      <EarlierQuestions copilot={copilot} />
+    </section>
+  );
+}
+
+/** HOW-126: answered and skipped questions, newest first, each collapsed to its answer */
+function EarlierQuestions({ copilot }: { copilot: CopilotView | null }) {
+  const earlier = earlierQuestions(copilot);
+  return (
+    <div className="flex flex-col gap-1" data-slot="copilot-earlier">
+      <SectionLabel as="h3" className="border-b border-border pb-1.5">Earlier questions</SectionLabel>
+      {earlier.length === 0 ? (
+        <p className="m-0 py-1 text-sm text-muted-foreground">None yet. Press Question my drawing and your answers collect here.</p>
+      ) : (
+        <ul role="list" className="m-0 flex list-none flex-col gap-1 p-0">
+          {earlier.map((x) => (
+            <li key={`${x.generation}-${x.visit}`} data-slot="copilot-exchange">
+              <details className="rounded-[var(--radius-sm)] text-sm">
+                <summary className="cursor-pointer rounded-[var(--radius-sm)] px-2.5 py-1 text-foreground hover:bg-[color-mix(in_srgb,var(--fg)_6%,transparent)] focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2">{x.question}</summary>
+                <p className={cn("m-0 px-2.5 pb-1.5 pt-0.5", x.answer?.kind === "answer" ? "text-foreground" : "text-muted-foreground")} data-slot="copilot-exchange-answer">{answerWords(x)}</p>
+              </details>
             </li>
           ))}
         </ul>
-      </div>
-    </section>
+      )}
+    </div>
+  );
+}
+
+/** HOW-126 (CP-5): a co-pilot park that is NOT its quiet question — what it is and what to do */
+function CopilotParkNotice({ copilot, onRetry }: { copilot: CopilotView; onRetry?: () => void }) {
+  const park = copilot.park!;
+  return (
+    <div role="status" data-slot="copilot-park" data-code={park.code ?? undefined} className="flex flex-col gap-1.5 rounded-[var(--radius)] border border-[var(--border-strong)] p-3 text-sm">
+      <p className="m-0 font-medium text-foreground">{park.label}: {park.title}</p>
+      {park.hint && <p className="m-0 text-muted-foreground">{park.hint}</p>}
+      <span className="flex flex-wrap items-center gap-2">
+        {park.retry && onRetry && <Button size="sm" variant="outline" onClick={onRetry} data-slot="copilot-retry"><RotateCw aria-hidden />Retry this step</Button>}
+        <a href={`/run/${encodeURIComponent(copilot.run_id)}`} className="text-foreground underline underline-offset-2" data-slot="copilot-open-run">Open the co-pilot's run</a>
+      </span>
+    </div>
   );
 }

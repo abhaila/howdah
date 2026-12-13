@@ -44,6 +44,18 @@
  * `p` goes to the list. The gaps are information: Approve is never blocked by one, only
  * confirmed with them listed.
  *
+ * QUESTION MY DRAWING (HOW-126, CP-1, CP-5) is an outline button beside Approve, and `q`. It saves
+ * the drawing, then POSTs `/copilot` — web/copilot.ts pressCopilot starts the feature's co-pilot
+ * run, joins it, or answers its standing question with a look-again. The question it asks is ONE
+ * card (feature/copilot-card.tsx), at most 280px: pinned beside the first element it is about (a
+ * `note` mark, with that element ringed — overlays, never scene elements, FCD-7), or at the top of
+ * the co-pilot panel when it is about the whole picture or its element is gone. Send and Skip are
+ * answers through the same route. While a turn runs the card spins, Plan polls, and the operator
+ * may keep drawing; if no turn is running and no new question appears within two minutes
+ * (COPILOT_STOPPED_MS) the card says "The co-pilot stopped" with a link to its run. Every saved
+ * scene's PNG is uploaded for the turn to look at (`uploadPreview`, best effort). Lavender, never
+ * amber: the operator asked for these questions.
+ *
  * BUILD shows the latest APPROVED scene read-only with one status glyph per box that has runs
  * (feature/overlay.tsx, an HTML overlay that never touches the scene — FCD-7, FCD-10).
  *
@@ -56,7 +68,7 @@
  * No amber anywhere except a run that is waiting on you; red only for a run that failed.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, Download, Maximize2, Minimize2, MoreHorizontal, PanelRight, Play, RotateCw } from "lucide-react";
+import { ArrowLeft, Check, Download, Maximize2, Minimize2, MoreHorizontal, PanelRight, Play, RotateCw, Sparkles } from "lucide-react";
 import { useDocumentTitle } from "@/lib/page";
 import { navigate } from "@/lib/nav";
 import { useEscapeLayer, useShortcuts } from "@/lib/shortcuts";
@@ -75,6 +87,7 @@ import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
 import { approvalProblems, gapCounts, isTerminal, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
 import { adrFiles, featureAdr } from "../../../core/feature-adr";
+import type { OperatorAnswer } from "../../../core/answer";
 import type { FeatureView } from "../../feature";
 
 const NO_OUTLINES: readonly OutlineItem[] = [];
@@ -121,6 +134,7 @@ import { BuildPanel } from "../feature/build-panel";
 import { CanvasLoader, CanvasSkeleton } from "../feature/canvas-loader";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps, Mark, OutlineItem, OverlayItem } from "../feature/excalidraw-host";
 import { COPILOT_LIST, CopilotPanel } from "../feature/copilot-panel";
+import { CopilotCard } from "../feature/copilot-card";
 import { Hint } from "./frame";
 import { buildOverlay, runHref } from "../feature/overlay";
 import { PlanPanel } from "../feature/plan-panel";
@@ -129,7 +143,16 @@ import { PresentLine, presentSteps, stepMarks } from "../feature/present";
 import { ReviewPanel, useProof } from "../feature/review-panel";
 import { UntaggedBand } from "../feature/untagged-band";
 import { whereOverlay } from "../feature/where";
-import { postFeature, useFeature } from "../feature/use-feature";
+import { COPILOT_POLL_MS, postFeature, uploadPreview, useFeature } from "../feature/use-feature";
+
+/** HOW-126: no new question and no turn running for this long after a press or answer → "stopped" */
+export const COPILOT_STOPPED_MS = 120_000;
+
+/** HOW-126: the element a question is pinned beside — its first `about`, while it is in the drawing */
+export function copilotTarget(about: readonly string[] | undefined, scene: Scene | null): string | null {
+  const first = about?.[0];
+  return first && scene?.elements.some((e) => e.id === first && e.isDeleted !== true) ? first : null;
+}
 
 /** links that wear Button's appearance: an `<a>` because each goes somewhere */
 const OUTLINE = buttonVariants({ variant: "outline" });
@@ -285,7 +308,10 @@ const throttle = 250;
 
 export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?: React.ComponentType<Omit<FeatureCanvasProps, "host">> }) {
   const [tab, setTabState] = useState<FeatureTab | null>(null);
-  const { view, error, reload } = useFeature(id, { poll: tab === "build" || tab === "review" });
+  // HOW-126: Plan polls only while the co-pilot is thinking (its state, or a press on its way)
+  const [copilotPending, setCopilotPending] = useState<{ since: number; seq: number } | null>(null);
+  const [copilotPoll, setCopilotPoll] = useState(false);
+  const { view, error, reload } = useFeature(id, { poll: tab === "build" || tab === "review" || (tab === "plan" && copilotPoll), pollMs: tab === "plan" ? COPILOT_POLL_MS : undefined });
   const { toast } = useToast();
   useDocumentTitle(view?.state.name ? `${view.state.name} · Feature` : "Feature");
 
@@ -354,6 +380,8 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     return () => { window.removeEventListener("pagehide", onHide); void a.flush(); a.dispose(); };
   }, [planLoad, closed, id, base]);
   const flush = useCallback(async () => (autosave.current ? autosave.current.flush() : planLoad.kind === "ready" ? planLoad.hash : null), [planLoad]);
+  const saveNow = useRef<SaveState | null>(null);
+  saveNow.current = save;
 
   const setTab = useCallback((t: FeatureTab) => {
     if (t !== "review") setPresent(false);
@@ -387,6 +415,22 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   useEffect(() => { if (planLoad.kind === "ready") setLiveScene({ elements: planLoad.scene.elements as unknown as Scene["elements"] }); }, [planLoad]);
   const [selection, setSelection] = useState<string[]>([]);
   const [api, setApi] = useState<CanvasApi | null>(null);
+  // HOW-126 (CP-2): each saved scene's PNG, once, for the co-pilot — skipped when the drawing moved
+  // on while it was exported, so a picture is never filed under a hash it does not show
+  const uploaded = useRef<string | null>(null);
+  useEffect(() => {
+    if (save?.kind !== "saved" || !save.hash || !api || closed || uploaded.current === save.hash) return;
+    const hash = save.hash;
+    uploaded.current = hash;
+    void (async () => {
+      try {
+        const png = await api.exportPng();
+        const still = saveNow.current;
+        if (still?.kind === "saved" && still.hash === hash) await uploadPreview(id, hash, png);
+        else uploaded.current = null;
+      } catch { uploaded.current = null; }
+    })();
+  }, [save, api, id, closed]);
   const [bindRequest, setBindRequest] = useState(0);
   const requestBind = useCallback(() => setBindRequest((n) => n + 1), []);
 
@@ -511,6 +555,79 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     const target = document.querySelector<HTMLElement>(`[data-slot="${COPILOT_LIST}"] [tabindex="0"]`) ?? document.querySelector<HTMLElement>('[data-slot="copilot-panel"]');
     target?.focus();
   }, [copilotFocus]);
+  // ---- the co-pilot (HOW-126): Question my drawing, its card, and the stopped timer
+  const copilot = view?.copilot ?? null;
+  const copilotAsk = copilot?.state === "asking" ? copilot.ask : null;
+  const newerAsk = !!copilotPending && !!copilotAsk && copilotAsk.seq > copilotPending.seq;
+  // a press or answer is settled by a newer question, or by any park (the panel shows its remedy)
+  useEffect(() => {
+    if (copilotPending && (newerAsk || copilot?.state === "parked" || copilot?.state === "ended")) setCopilotPending(null);
+  }, [copilotPending, newerAsk, copilot?.state]);
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!copilotPending) return;
+    setClock(Date.now());
+    const t = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [copilotPending]);
+  const copilotStopped = copilot?.state === "stopped"
+    || (!!copilotPending && clock - copilotPending.since >= COPILOT_STOPPED_MS && copilot?.state !== "running" && !newerAsk);
+  const copilotThinking = !copilotStopped && (copilot?.state === "starting" || copilot?.state === "running" || (!!copilotPending && !newerAsk));
+  useEffect(() => { setCopilotPoll(copilotThinking); }, [copilotThinking]);
+  const [copilotSending, setCopilotSending] = useState(false);
+  const [closedSeq, setClosedSeq] = useState<number | null>(null);
+  const askCopilot = useCallback(async (answer?: OperatorAnswer) => {
+    setCopilotSending(true);
+    try {
+      await flush(); // the co-pilot reads the SAVED drawing
+      const r = await postFeature(id, "/copilot", answer ? { answer } : {});
+      if (!r.ok) { toast(r.error, "error"); return; }
+      setCopilotPending({ since: Date.now(), seq: copilotAsk?.seq ?? 0 });
+      setClosedSeq(null);
+      await reload();
+    } finally {
+      setCopilotSending(false);
+    }
+  }, [flush, id, toast, reload, copilotAsk]);
+  const retryCopilot = useCallback(async () => {
+    if (!copilot) return;
+    const res = await fetch(`/api/runs/${encodeURIComponent(copilot.run_id)}/resume`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => null);
+    if (!res?.ok) { toast("The co-pilot's run could not be resumed.", "error"); return; }
+    setCopilotPending({ since: Date.now(), seq: copilot.ask?.seq ?? 0 });
+    await reload();
+  }, [copilot, toast, reload]);
+  // where the card goes: beside the element the question is about, else the top of the panel; a
+  // thinking card stays where the last question was
+  const lastAbout = useRef<string[]>([]);
+  if (copilotAsk) lastAbout.current = copilotAsk.about;
+  const copilotScene = planLoad.kind === "ready" ? liveScene : null;
+  const cardTarget = copilotTarget(copilotAsk?.about ?? (copilotThinking || copilotStopped ? lastAbout.current : undefined), copilotScene);
+  const showCard = tab === "plan" && !closed && ((copilotAsk && closedSeq !== copilotAsk.seq) || copilotThinking || copilotStopped);
+  const onSendAnswer = useCallback((typed: string) => void askCopilot({ kind: "answer", typed, drawn: "" }), [askCopilot]);
+  const onSkipQuestion = useCallback(() => void askCopilot({ kind: "skip", typed: "", drawn: "" }), [askCopilot]);
+  const onCloseCard = useCallback(() => setClosedSeq(copilotAsk?.seq ?? null), [copilotAsk]);
+  const copilotCard = useMemo(() => (showCard ? (
+    <CopilotCard
+      ask={copilotAsk ? { question: copilotAsk.question, complete: copilotAsk.complete, seq: copilotAsk.seq } : null}
+      thinking={copilotThinking}
+      stopped={copilotStopped && copilot ? { href: `/run/${encodeURIComponent(copilot.run_id)}` } : null}
+      sending={copilotSending}
+      onSend={onSendAnswer}
+      onSkip={onSkipQuestion}
+      onClose={copilotAsk ? onCloseCard : undefined}
+      where={cardTarget ? "canvas" : "panel"}
+    />
+  ) : null), [showCard, copilotAsk, copilotThinking, copilotStopped, copilot, copilotSending, onSendAnswer, onSkipQuestion, onCloseCard, cardTarget]);
+  const copilotMarks = useMemo((): readonly Mark[] => (copilotCard && cardTarget
+    ? [{ id: "copilot-question", kind: "note", elementId: cardTarget, caption: copilotCard, label: "The co-pilot's question" }]
+    : NO_MARKS), [copilotCard, cardTarget]);
+  const copilotRing = useMemo((): readonly OutlineItem[] => (copilotCard && cardTarget
+    ? [{ elementId: cardTarget, strong: true, label: "What the co-pilot's question is about" }]
+    : NO_OUTLINES), [copilotCard, cardTarget]);
+  const planCanvasOutlines = useMemo(() => mergeOutlines(canvasOutlines, copilotRing), [canvasOutlines, copilotRing]);
+  const copilotBlocked = copilot?.state === "parked" && !copilot.stale;
+  const canQuestion = tab === "plan" && !closed && planLoad.kind === "ready" && !copilotBlocked;
+
   useShortcuts([
     { id: "feature.plan", scope: "A feature", label: "Plan: draw, bind and approve", keys: "1", run: () => setTab("plan") },
     { id: "feature.build", scope: "A feature", label: "Build: the approved picture and its runs", keys: "2", run: () => setTab("build") },
@@ -529,6 +646,8 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     { id: "feature.bind", scope: "A feature", label: "Bind the selection as a box or link", keys: "b", disabled: tab !== "plan" || closed, run: requestBind },
     // HOW-124: the co-pilot's Picture list, one key away
     { id: "feature.copilot", scope: "A feature", label: "Go to the co-pilot's Picture list", keys: "p", keywords: "gaps checks", disabled: tab !== "plan" || focus, run: goToCopilot },
+    // HOW-126: one question at a time about the drawing (a look-again while one stands)
+    { id: "feature.question", scope: "A feature", label: copilotAsk ? "Ask the co-pilot to look at the drawing again" : "Question my drawing: the co-pilot asks one question at a time", keys: "q", keywords: "copilot ask", disabled: !canQuestion || copilotThinking || copilotSending, run: () => void askCopilot() },
     // FC-2 / FCD-12: listed, handled by the canvas — the ? sheet has to say what Esc and single keys do there
     { id: "canvas.keys", scope: "Feature drawing", label: "Commands, even while the drawing has focus (its single keys are its own)", keys: "mod+k", passive: true },
     { id: "canvas.escape", scope: "Feature drawing", label: "Step out: text editing, then selection, then tool, then the drawing", keys: "escape", passive: true },
@@ -604,6 +723,14 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       <Button data-slot="start-run" variant={primary ? "outline" : undefined} size="sm" disabled aria-label="Start a run"><Play aria-hidden /><span className={START_LABEL}>Start a run</span></Button>
     </Tooltip>
   );
+  // HOW-126: beside Approve on Plan, secondary — the operator's own question, never an alarm
+  const questionButton = tab === "plan" && !closed ? (
+    <Tooltip content={copilotBlocked ? "The co-pilot is stopped: see the co-pilot panel" : copilotThinking ? "The co-pilot is thinking" : copilotAsk ? "Ask it to look at the drawing again" : "One question at a time about your drawing"}>
+      <Button variant="outline" size="sm" data-slot="question-drawing" aria-label="Question my drawing" loading={copilotSending || copilotThinking} disabled={!canQuestion} onClick={() => void askCopilot()}>
+        {!(copilotSending || copilotThinking) && <Sparkles aria-hidden />}<span className={START_LABEL}>Question my drawing</span>
+      </Button>
+    </Tooltip>
+  ) : null;
   const more = (
     <Menu
       label="More feature actions"
@@ -656,7 +783,10 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const panelName = tab === "plan" ? "Plan" : tab === "build" ? "Build" : "Review";
 
   // HOW-124: the co-pilot beside the Plan panel; the scene is null until the drawing has loaded
-  const copilot = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} /> : null;
+  const panelCard = copilotCard && !cardTarget ? copilotCard
+    : copilotAsk && closedSeq === copilotAsk.seq ? <Button variant="outline" size="sm" data-slot="copilot-reopen" onClick={() => setClosedSeq(null)}><Sparkles aria-hidden />Show the co-pilot's question</Button>
+    : null;
+  const copilotPanel = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} copilot={copilot} card={panelCard} onRetry={() => void retryCopilot()} /> : null;
   const openGaps = gapCounts(liveGaps);
   const approveConfirm = (
     <Dialog open={confirming} onClose={() => setConfirming(false)} title={`Approve revision ${nextRevision}?`} description="The picture still has gaps. They are listed for your information; you can approve anyway.">
@@ -677,7 +807,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     canvas = planLoad.kind === "loading" ? <CanvasSkeleton />
       : planLoad.kind === "unreadable" ? <Unreadable load={planLoad} onOpenPrevious={() => { setBase(planLoad.unreadable); void loadPlan(planLoad.previous); }} />
       : planLoad.kind === "error" ? <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="Could not load the drawing" actions={<Button variant="outline" onClick={() => void loadPlan()}>Retry</Button>}><span role="alert">{planLoad.message}</span></EmptyState></div>
-      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={canvasOutlines} />;
+      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={planCanvasOutlines} marks={copilotMarks} />;
   } else if (tab === "review") {
     canvas = approved === null
       ? <div className="flex flex-1 items-center justify-center p-6" data-slot="review-empty"><EmptyState title="Nothing approved yet">Approve the drawing on Plan; once its runs finish, Review shows where the work sits on it.</EmptyState></div>
@@ -709,6 +839,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
             {waitingLink}
             <Toolbar label="Feature actions" className="ml-auto">
               {startRun}
+              {questionButton}
               {primary}
               {panelToggle}
               <Tooltip content={<span className="inline-flex items-center gap-2">Focus the pane <Kbd keys="f" /></span>} side="bottom" align="end">
@@ -746,12 +877,12 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
             </div>
             {!narrow && !focus && (
               <ScrollPane label={`${panelName} panel`} data-slot="feature-panel" className="w-[320px] flex-none border-l border-border">
-                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{panel}{!copilotBeside && copilot}</div>
+                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{panel}{!copilotBeside && copilotPanel}</div>
               </ScrollPane>
             )}
-            {!narrow && !focus && copilotBeside && copilot && (
+            {!narrow && !focus && copilotBeside && copilotPanel && (
               <ScrollPane label="Co-pilot" data-slot="copilot-column" className="w-[300px] flex-none border-l border-border">
-                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{copilot}</div>
+                <div className="flex flex-col gap-5 px-4 pb-8 pt-4">{copilotPanel}</div>
               </ScrollPane>
             )}
           </div>
@@ -760,7 +891,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       {narrow && (
         <Drawer open={drawer.open && !focus} onClose={drawer.close} label={`${panelName} panel`} title={panelName} returnFocus={panelButton} resizeKey="howdah.feature.panel">
           {panel}
-          {copilot}
+          {copilotPanel}
         </Drawer>
       )}
       {approveConfirm}

@@ -189,7 +189,8 @@ describe("the Feature page (FCD-1)", () => {
     expect(el.querySelector('[data-slot="fake-canvas"]')!.getAttribute("data-elements")).toBe("e-api");
     const row = el.querySelector<HTMLElement>('[data-testid="box-api"]')!;
     await act(async () => { row.click(); });
-    expect(calls).toEqual(["select e-api", "scrollTo e-api"]);
+    // HOW-126: the saved scene's PNG is exported once for the co-pilot (uploadPreview) — not a selection
+    expect(calls.filter((c) => c !== "exportPng")).toEqual(["select e-api", "scrollTo e-api"]);
   });
 
   test("Build: the approved picture read-only, and a run waiting on you opens at its ask (FCD-4)", async () => {
