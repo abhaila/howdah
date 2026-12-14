@@ -72,6 +72,16 @@ export const QA_READY_TIMEOUT_MS = 60_000;
 /** the MCP server's name in mcp.json — its tools are `mcp__qa__<tool>` to claude */
 export const QA_MCP_SERVER = "qa";
 
+/**
+ * HOW-118 (FC-10): the live QA frame, relative to the run dir. It is LIVENESS, not run state (like
+ * heartbeat.json and viewer.json): qa-browser-mcp.ts overwrites it with the screencast's latest
+ * frame while a browser step runs, qa.ts deletes it when the step ends, nothing logs it, and
+ * replay and derive never read it. It sits outside `evidence/`, so the evidence route never
+ * serves it and the report never embeds it.
+ */
+export const QA_LIVE_DIR = "qa-live";
+export const QA_LIVE_FRAME = `${QA_LIVE_DIR}/frame.jpg`;
+
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 

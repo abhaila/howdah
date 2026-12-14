@@ -5,13 +5,13 @@
  * build-side read model (phase, Build, Where) does not count them.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { featureRunTag } from "../core/feature";
 import { flowCase, qaCaseHash } from "../core/qa";
 import { createFeature, featureView, handleFeatureRoute, listFeatures, readFeatureEvents, type FeatureCtx, type RunInfo } from "./feature";
-import { flowRunId } from "./feature-flows";
+import { flowRunId, isQaLive } from "./feature-flows";
 import { EventLog } from "../log/write";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "howdah-feature-flows-"));
@@ -127,5 +127,21 @@ describe("the Proof lens read model", () => {
     // an edit makes the latest run's case no longer the flow's
     await post(`/api/features/${id}/flows`, { id: flow!.id, name: "Open a run", steps: "Open runs\nClick one\nGo back" });
     expect(featureView(ctx, id).flows[0]!.latest!.current).toBe(false);
+  });
+});
+
+describe("HOW-118 (FC-10): live — a running run with its live frame on disk", () => {
+  test("true only while running with a frame; a frame a finished or dead run left is not live", async () => {
+    const { runsDir, id, ctx, infos, post } = setup();
+    await post(`/api/features/${id}/flows`, { name: "Open a run", steps: "Open runs" });
+    const [flow] = featureView(ctx, id).state.flows;
+    const rid = flowRunId(id, flow!.id, 1000);
+    qaFlowRun(runsDir, rid, { goal: "g", work: "w", flow: flow!.id, qa_case: JSON.stringify(flowCase(flow!)), feature: JSON.stringify({ id, boxes: [] }) }, "2026-12-13T01:00:00Z");
+    infos[rid] = { status: "running", graph: "qa-flow", name: "QA: Open a run", goal: "g" };
+    expect(featureView(ctx, id).flows[0]!.latest!.live).toBe(false); // running, no frame yet
+    mkdirSync(join(runsDir, rid, "qa-live"), { recursive: true });
+    writeFileSync(join(runsDir, rid, "qa-live", "frame.jpg"), "jpeg");
+    expect(featureView(ctx, id).flows[0]!.latest!.live).toBe(true);
+    for (const status of ["done", "harness-dead", "needs-input"] as const) expect(isQaLive(runsDir, rid, status)).toBe(false);
   });
 });

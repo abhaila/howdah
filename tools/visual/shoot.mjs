@@ -523,6 +523,30 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     await page.waitForSelector("[data-slot=flow-form]", { timeout: 3000 });
     await snap("feature-review-proof-edit", { ...aud, wait: 300 });
   });
+  // HOW-118: the live QA browser beside a running flow's steps, and a finished flow's screenshots replayed
+  await step("feature-review-proof-live", async () => {
+    await openFeature(page, go, FEAT.review, "review");
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    await page.getByRole("tab", { name: "Proof" }).click();
+    const img = page.locator("[data-slot=flow-live] img");
+    await img.waitFor({ timeout: 8000 });
+    await page.waitForFunction(() => { const i = document.querySelector("[data-slot=flow-live] img"); return !!i && i.naturalWidth > 0; }, null, { timeout: 8000 });
+    await page.locator("[data-slot=flow-live]").scrollIntoViewIfNeeded();
+    await snap("feature-review-proof-live", { ...aud, wait: 400 });
+  });
+  await step("feature-review-proof-replay", async () => {
+    await openFeature(page, go, FEAT.review, "review");
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    await page.getByRole("tab", { name: "Proof" }).click();
+    const open = page.getByRole("button", { name: /^Replay screenshots of Get an email/ });
+    await open.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("[data-slot=flow-replay]", { timeout: 3000 });
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector("[data-slot=replay-position]")?.textContent === "Step 2 of 2", null, { timeout: 3000 });
+    await page.locator("[data-slot=flow-replay]").scrollIntoViewIfNeeded();
+    await snap("feature-review-proof-replay", { ...aud, wait: 400 });
+  });
   await step("feature-review-proof-empty", async () => {
     await openFeature(page, go, FEAT.reviewLive, "review");
     if (floor) await page.getByRole("button", { name: "Show the panel" }).click();

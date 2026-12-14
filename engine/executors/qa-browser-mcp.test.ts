@@ -8,7 +8,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findHeadlessBrowser } from "./cdp";
-import { resolveNavigation } from "./qa-browser-mcp";
+import { LIVE_FRAME_MIN_MS, QaBrowser, resolveNavigation } from "./qa-browser-mcp";
+import type { CdpPage } from "./cdp";
+import { writeFileAtomic } from "../atomic-write";
 
 const BROWSER = findHeadlessBrowser();
 
@@ -31,8 +33,8 @@ class Client {
   private buf = "";
   private waiters = new Map<number, (m: any) => void>();
   private id = 0;
-  constructor(out: string) {
-    this.proc = Bun.spawn(["bun", join(import.meta.dir, "qa-browser-mcp.ts"), "--out", out, "--browser", BROWSER!], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+  constructor(out: string, extra: string[] = []) {
+    this.proc = Bun.spawn(["bun", join(import.meta.dir, "qa-browser-mcp.ts"), "--out", out, "--browser", BROWSER!, ...extra], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
     const proc = this.proc;
     void (async () => {
       const dec = new TextDecoder();
@@ -156,4 +158,88 @@ describe("HOW-117: --base keeps the agent on the app under test", () => {
       expect(home).toMatch(/no headless browser/);
     }
   }, 40_000);
+});
+
+/** a CdpPage that records what it was sent and lets the test emit protocol events */
+function fakePage() {
+  const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  const listeners = new Set<(m: string, p: any) => void>();
+  const page: CdpPage = {
+    async visit() { return { errors: [] }; },
+    async screenshot() { return new Uint8Array(); },
+    async send(method, params) { sent.push({ method, ...(params ? { params } : {}) }); return method === "Runtime.evaluate" ? { result: { value: { url: "u", title: "t", text: "", interactive: [] } } } : {}; },
+    onEvent(l) { listeners.add(l); return () => listeners.delete(l); },
+    async close() {},
+  };
+  const frame = (text: string, sessionId: number) => { for (const l of [...listeners]) l("Page.screencastFrame", { data: Buffer.from(text).toString("base64"), sessionId }); };
+  return { page, sent, frame };
+}
+
+describe("HOW-118 (FC-10): the live frame is liveness — written while the page is open, gone after", () => {
+  test("screencast starts with the page; every frame is acked; the file holds the latest, throttled; close deletes it and drops late frames", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-qa-live-"));
+    const live = join(dir, "qa-live", "frame.jpg");
+    const f = fakePage();
+    const b = new QaBrowser({ outDir: join(dir, "out"), browser: "/fake", liveFrame: live, open: async () => f.page });
+    await b.call("read_page", {}).catch(() => {});
+    expect(f.sent.some((s) => s.method === "Page.startScreencast" && s.params?.format === "jpeg")).toBe(true);
+
+    f.frame("one", 1);
+    expect(readFileSync(live, "utf8")).toBe("one"); // the first frame lands at once
+    for (let i = 2; i <= 20; i++) f.frame(`f${i}`, i); // a burst inside one throttle window
+    expect(readFileSync(live, "utf8")).toBe("one");
+    await Bun.sleep(LIVE_FRAME_MIN_MS + 100);
+    expect(readFileSync(live, "utf8")).toBe("f20"); // the trailing write: the LAST frame
+    const acks = f.sent.filter((s) => s.method === "Page.screencastFrameAck").map((s) => s.params?.sessionId);
+    expect(acks).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    expect(readdirSync(join(dir, "qa-live"))).toEqual(["frame.jpg"]); // no temp file left behind
+
+    f.frame("pending", 21); // scheduled, not yet written…
+    await b.close();
+    expect(f.sent.some((s) => s.method === "Page.stopScreencast")).toBe(true);
+    expect(existsSync(live)).toBe(false);
+    f.frame("late", 22); // …and nothing after close
+    await Bun.sleep(LIVE_FRAME_MIN_MS + 100);
+    expect(existsSync(live)).toBe(false);
+  });
+
+  test("a screencast the browser refuses never fails a tool call", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-qa-live-"));
+    const f = fakePage();
+    const send = f.page.send;
+    f.page.send = async (m, p) => { if (m === "Page.startScreencast") throw new Error("CDP no"); return send(m, p); };
+    const notes: string[] = [];
+    const b = new QaBrowser({ outDir: join(dir, "out"), browser: "/fake", liveFrame: join(dir, "qa-live", "frame.jpg"), open: async () => f.page, note: (l) => notes.push(l) });
+    expect(await b.call("read_page", {})).toContain("URL:");
+    expect(notes.join("\n")).toContain("live view unavailable: CDP no");
+    await b.close();
+  });
+
+  test("no --live, no screencast", async () => {
+    const f = fakePage();
+    const b = new QaBrowser({ outDir: mkdtempSync(join(tmpdir(), "howdah-qa-live-")), browser: "/fake", open: async () => f.page });
+    await b.call("read_page", {});
+    expect(f.sent.some((s) => s.method.includes("Screencast"))).toBe(false);
+  });
+
+  test("writeFileAtomic takes bytes and leaves no temp file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-qa-live-"));
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x01]);
+    writeFileAtomic(join(dir, "frame.jpg"), bytes);
+    expect(new Uint8Array(readFileSync(join(dir, "frame.jpg")))).toEqual(bytes);
+    expect(readdirSync(dir)).toEqual(["frame.jpg"]);
+  });
+
+  test.skipIf(!BROWSER)("over stdio with a real browser: a JPEG frame appears after navigate and is gone when stdin closes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-qa-live-"));
+    const live = join(dir, "qa-live", "frame.jpg");
+    const c = new Client(join(dir, "out"), ["--live", live]);
+    await c.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+    await c.call("navigate", { url: `http://127.0.0.1:${page.port}/` });
+    for (let i = 0; i < 30 && !existsSync(live); i++) await Bun.sleep(100);
+    const head = new Uint8Array(readFileSync(live)).slice(0, 2);
+    expect([...head]).toEqual([0xff, 0xd8]);
+    expect(await c.end()).toBe(0);
+    expect(existsSync(live)).toBe(false);
+  }, 60_000);
 });

@@ -114,6 +114,32 @@ describe("qa.run owns the preview, the lock and the browser (R14)", () => {
       expect(await refuses(url)).toBe(true);
     }, 30_000);
 
+  // HOW-118 (FC-10): the live frame exists only while the step runs, and is never logged
+  for (const how of ["succeeds", "fails", "throws"] as const)
+    test(`the live frame: --live points into qa-live/, a stale frame is cleared first, and none is left when the turn ${how}`, async () => {
+      const { runDir, log, args } = visit();
+      const frame = join(runDir, "qa-live", "frame.jpg");
+      mkdirSync(join(runDir, "qa-live"), { recursive: true });
+      writeFileSync(frame, "stale");
+      let staleSeen = true;
+      const inner: Executor = async (a) => {
+        const argv = JSON.parse(readFileSync(a.agentConfig!.mcpConfig!, "utf8")).mcpServers.qa.args as string[];
+        expect(argv[argv.indexOf("--live") + 1]).toBe(frame);
+        staleSeen = existsSync(frame);
+        mkdirSync(join(runDir, "qa-live"), { recursive: true });
+        writeFileSync(frame, "live"); // what the browser server would do mid-turn
+        if (how === "throws") throw new Error("harness died");
+        if (how === "fails") return { status: "failed", writes: {}, reason: "turn error" } as AttemptResult;
+        return { status: "succeeded", writes: { "qa.result": { steps: [] } } };
+      };
+      const run = qaRun(inner, { command: SERVE, paths: ["/"] })(args);
+      if (how === "throws") await expect(run).rejects.toThrow("harness died");
+      else await run;
+      expect(staleSeen).toBe(false);
+      expect(existsSync(join(runDir, "qa-live"))).toBe(false);
+      expect(readLog(log.path).some((e) => JSON.stringify(e).includes("qa-live"))).toBe(false);
+    }, 30_000);
+
   test("the ready timeout is the workspace's: a preview slower than it is not-checked", async () => {
     const { args } = visit();
     let called = false;

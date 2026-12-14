@@ -5,7 +5,7 @@
  *
  *   navigate · click · type · read_page · screenshot · read_network
  *
- *   bun engine/executors/qa-browser-mcp.ts --out <dir> [--base <url>] [--browser <chrome-headless-shell>]
+ *   bun engine/executors/qa-browser-mcp.ts --out <dir> [--base <url>] [--browser <chrome-headless-shell>] [--live <frame.jpg>]
  *
  * HOW-117: `--base` is the preview qa.ts started. With it, `navigate` takes a PATH, resolved
  * against the base, and refuses any other origin — the agent can reach the preview and nothing
@@ -22,12 +22,21 @@
  * screenshot; it never chooses a path. The browser is opened on the first tool call and closed
  * when stdin ends or the process is signalled, so a killed agent does not leak a browser.
  *
+ * HOW-118 (FC-10): `--live <file>` makes the server write the page's latest screencast frame to
+ * that file (qa.ts passes `<runDir>/qa-live/frame.jpg`) for the viewer's live view. The frame is
+ * LIVENESS, not run state, like heartbeat.json: overwritten, written temp-then-rename so the
+ * viewer never reads half a JPEG, never a log event, and deleted when the server closes (qa.ts
+ * deletes it again when the step ends, in case this process was killed). Chrome sends frames as
+ * fast as the page paints, so writes are throttled to one per LIVE_FRAME_MIN_MS with a trailing
+ * write, so the last frame always lands. A screencast that fails never fails a tool call.
+ *
  * Every page operation goes through the real input pipeline (`Input.dispatchMouseEvent`,
  * `Input.insertText`) rather than `element.click()`, so a click the user could not make — on an
  * element covered by another — is not one the agent can make either.
  */
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import { EVIDENCE_VIEWPORT } from "../../core/evidence";
 import { findHeadlessBrowser, openBrowser, type CdpPage } from "./cdp";
 
@@ -99,6 +108,75 @@ export interface QaBrowserOpts {
   browser: string | null;
   /** HOW-117: the app under test; navigate resolves paths against it and refuses other origins */
   base?: string;
+  /** HOW-118: where the latest screencast frame goes while the page is open (FC-10) */
+  liveFrame?: string;
+  /** opens the page — openBrowser by default; a seam so the live writer is tested without Chrome */
+  open?: (binary: string, viewport: { width: number; height: number }) => Promise<CdpPage>;
+  /** one line of diagnostics (mcp.log in the server) */
+  note?: (line: string) => void;
+}
+
+/** HOW-118: at most one live-frame write per this many ms (plus a trailing one) */
+export const LIVE_FRAME_MIN_MS = 250;
+
+/**
+ * HOW-118 (FC-10): keeps the latest screencast frame on disk. Every frame is acked at once — Chrome
+ * stops sending until it is — but only the newest bytes are kept, and they are written at most
+ * once per `minMs`, with a trailing write so the last frame always lands. After `stop()` a late
+ * frame is dropped, so nothing is written after the file is deleted.
+ */
+export class LiveFrameWriter {
+  private latest: Uint8Array | null = null;
+  private lastWrite = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
+  private unsubscribe: (() => void) | null = null;
+  writes = 0;
+
+  constructor(private file: string, private minMs = LIVE_FRAME_MIN_MS, private note: (line: string) => void = () => {}) {}
+
+  async start(page: CdpPage, viewport: { width: number; height: number }): Promise<void> {
+    mkdirSync(dirname(this.file), { recursive: true });
+    this.unsubscribe = page.onEvent((method, p) => {
+      if (method !== "Page.screencastFrame") return;
+      page.send("Page.screencastFrameAck", { sessionId: p.sessionId }).catch(() => {});
+      if (this.stopped || typeof p.data !== "string") return;
+      this.latest = Buffer.from(p.data, "base64");
+      this.schedule();
+    });
+    await page.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: viewport.width, maxHeight: viewport.height, everyNthFrame: 1 });
+  }
+
+  private schedule(): void {
+    if (this.timer) return;
+    const wait = Math.max(0, this.lastWrite + this.minMs - Date.now());
+    if (wait === 0) { this.flush(); return; }
+    this.timer = setTimeout(() => { this.timer = null; this.flush(); }, wait);
+  }
+
+  private flush(): void {
+    if (this.stopped || !this.latest) return;
+    const bytes = this.latest;
+    this.latest = null;
+    this.lastWrite = Date.now();
+    try {
+      writeFileAtomic(this.file, bytes);
+      this.writes++;
+    } catch (e) {
+      this.note(`live frame not written: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** stop the screencast and delete the frame; idempotent */
+  async stop(page: CdpPage | null): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.unsubscribe?.();
+    await page?.send("Page.stopScreencast").catch(() => {});
+    rmSync(this.file, { force: true });
+  }
 }
 
 /**
@@ -125,6 +203,7 @@ export class QaBrowser {
   private shots = 0;
   private net = new Map<string, NetEntry>();
   private netOrder: string[] = [];
+  private live: LiveFrameWriter | null = null;
 
   constructor(private opts: QaBrowserOpts) {
     mkdirSync(opts.outDir, { recursive: true });
@@ -133,7 +212,7 @@ export class QaBrowser {
   private async ensurePage(): Promise<CdpPage> {
     if (this.page) return this.page;
     if (!this.opts.browser) throw new Error("no headless browser on this machine (set $HOWDAH_BROWSER, or install Playwright's chromium-headless-shell)");
-    const page = await openBrowser(this.opts.browser, EVIDENCE_VIEWPORT);
+    const page = await (this.opts.open ?? openBrowser)(this.opts.browser, EVIDENCE_VIEWPORT);
     await page.send("Network.enable");
     page.onEvent((method, p) => {
       if (method === "Network.requestWillBeSent") {
@@ -147,6 +226,16 @@ export class QaBrowser {
         if (e) e.failed = p.errorText;
       }
     });
+    if (this.opts.liveFrame) {
+      const live = new LiveFrameWriter(this.opts.liveFrame, LIVE_FRAME_MIN_MS, this.opts.note);
+      try {
+        await live.start(page, EVIDENCE_VIEWPORT);
+        this.live = live;
+      } catch (e) {
+        await live.stop(null);
+        this.opts.note?.(`live view unavailable: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     this.page = page;
     return page;
   }
@@ -219,6 +308,8 @@ export class QaBrowser {
 
   /** writes network.jsonl and closes the browser */
   async close(): Promise<void> {
+    await this.live?.stop(this.page);
+    if (this.opts.liveFrame) rmSync(this.opts.liveFrame, { force: true });
     if (this.netOrder.length)
       writeFileSync(join(this.opts.outDir, "network.jsonl"), this.netOrder.map((id) => JSON.stringify(this.net.get(id))).join("\n") + "\n");
     await this.page?.close().catch(() => {});
@@ -268,8 +359,11 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const base = argValue(argv, "--base");
-  const browser = new QaBrowser({ outDir, browser: argValue(argv, "--browser") ?? findHeadlessBrowser(), ...(base ? { base } : {}) });
+  const liveFrame = argValue(argv, "--live");
   const log = join(outDir, "mcp.log");
+  mkdirSync(outDir, { recursive: true });
+  const note = (line: string) => { try { appendFileSync(log, `${new Date().toISOString()} ${line}\n`); } catch {} };
+  const browser = new QaBrowser({ outDir, browser: argValue(argv, "--browser") ?? findHeadlessBrowser(), ...(base ? { base } : {}), ...(liveFrame ? { liveFrame } : {}), note });
   let shuttingDown: Promise<void> | null = null;
   const shutdown = () => (shuttingDown ??= browser.close().finally(() => process.exit(0)));
   process.on("SIGTERM", shutdown);

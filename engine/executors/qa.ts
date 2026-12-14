@@ -29,12 +29,17 @@
  *              harness — an allowance hop to codex included — the step publishes not-checked with
  *              that reason and spawns nothing.
  *
+ * HOW-118 (FC-10): the server is also given `--live <runDir>/qa-live/frame.jpg`, the screencast's
+ * latest frame for the viewer's live view. It is liveness, not run state: this executor clears
+ * `qa-live/` when it takes the lock (a frame a kill -9 left behind) and again in the visit's
+ * `finally`, so the frame exists only while the step runs. No event is logged for it.
+ *
  * After the turn the agent's `qa.result` is normalised (core/qa.ts asQaResult): the overall
  * status is re-derived from the steps, a step the agent did not report is not-checked, and a
  * `pass` whose named screenshot is not in the out dir is downgraded to not-checked — a pass is
  * never silent. A failed step is evidence for the reviewer, never a park: the attempt succeeds.
  */
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AttemptResult, ExecArgs, Executor } from "../run";
 import { effectiveCwd, readWorktreeRecord } from "./worktree-record";
@@ -45,7 +50,7 @@ import { findHeadlessBrowser } from "./cdp";
 import type { PreviewContract } from "../../core/evidence";
 import { defaultHarness } from "../../core/harnesses";
 import {
-  NO_CASE_REASON, QA_CLAUDE_ONLY_REASON, QA_MCP_SERVER, QA_READY_TIMEOUT_MS, QA_REPLAY_BUILTIN, QA_REPLAY_PRODUCES, QA_RESULT_KEY,
+  NO_CASE_REASON, QA_CLAUDE_ONLY_REASON, QA_LIVE_DIR, QA_LIVE_FRAME, QA_MCP_SERVER, QA_READY_TIMEOUT_MS, QA_REPLAY_BUILTIN, QA_REPLAY_PRODUCES, QA_RESULT_KEY,
   asQaResult, parseQaCaseInput, qaCaseHash, qaNotChecked, qaStatusOf, type QaCase, type QaResult, type QaStep,
 } from "../../core/qa";
 
@@ -159,6 +164,8 @@ export function qaRunExecutor(inner: Executor, opts: QaRunOpts): Executor {
       },
     }, async () => {
       mkdirSync(outDir, { recursive: true });
+      const liveDir = join(runDir, QA_LIVE_DIR);
+      rmSync(liveDir, { recursive: true, force: true }); // HOW-118: a frame a dead visit left is not live
       let owned: PreviewHandle | null = null;
       try {
         const readyTimeoutMs = preview.qaReadyTimeoutMs ?? QA_READY_TIMEOUT_MS;
@@ -175,7 +182,7 @@ export function qaRunExecutor(inner: Executor, opts: QaRunOpts): Executor {
           mcpServers: {
             [QA_MCP_SERVER]: {
               command: process.execPath,
-              args: [opts.mcpScript ?? join(import.meta.dir, "qa-browser-mcp.ts"), "--out", outDir, "--base", owned.url, "--browser", browser],
+              args: [opts.mcpScript ?? join(import.meta.dir, "qa-browser-mcp.ts"), "--out", outDir, "--base", owned.url, "--browser", browser, "--live", join(runDir, QA_LIVE_FRAME)],
             },
           },
         }, null, 2));
@@ -187,6 +194,7 @@ export function qaRunExecutor(inner: Executor, opts: QaRunOpts): Executor {
         return { ...res, writes: { ...res.writes, ...qaWrites(def, result) } };
       } finally {
         await owned?.stop(); // R14: the preview dies with the visit that started it
+        rmSync(liveDir, { recursive: true, force: true }); // HOW-118: the live frame dies with it
       }
     });
   };

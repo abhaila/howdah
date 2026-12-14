@@ -347,6 +347,11 @@ state, like `heartbeat.json`). The viewer streams it on a dedicated route beside
 closed viewer loses nothing; afterwards the per-step screenshots replay. Request→box lighting
 (the run's network requests matched to mapped routes, and routes to boxes) is a stretch item.
 
+Built in HOW-118: the frame (qa-browser-mcp.ts `--live`, cleared by qa.ts around the visit), the
+route (`GET /api/runs/:id/qa-live`, MJPEG, web/qa-live.ts), the live view beside a running flow's
+steps on the Review tab's Proof lens, and Replay screenshots afterwards. Not done: request→box
+lighting, and a live view on the run page.
+
 ### Phases and effort
 
 - **Spikes first (R3), each a PR with a findings note under `docs/designs/`:** S1

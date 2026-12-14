@@ -9,7 +9,7 @@
  * run "an older version".
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act, useState } from "react";
@@ -209,3 +209,101 @@ async function mountLensAgain() {
   host?.remove();
   await mountLens();
 }
+
+describe("HOW-118 (FC-10): watch QA live, then replay its screenshots", () => {
+  const CASE3 = { path: "/", steps: [{ do: "Open the viewer", expect: "" }, { do: "Press Runs", expect: "" }, { do: "Open a run", expect: "" }] };
+  async function flowOf3() {
+    await mountLens();
+    await click(byText("button", "New flow"));
+    await type(qa("[data-slot=flow-form] input")[0]!, "Open the runs list");
+    await type(q("[data-slot=flow-form] textarea"), "Open the viewer\nPress Runs\nOpen a run");
+    await submit();
+    return featureView(ctx, id).flows[0]!;
+  }
+  const keydown = async (el: Element, key: string) => { await act(async () => { el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); }); };
+
+  test("a running run with a live frame shows the stream beside the steps; no Replay, nothing animated", async () => {
+    const flow = await flowOf3();
+    qaFlowRun("qaflow--live--1", flow.id, CASE3, "running");
+    mkdirSync(join(ctx.runsDir, "qaflow--live--1", "qa-live"), { recursive: true });
+    writeFileSync(join(ctx.runsDir, "qaflow--live--1", "qa-live", "frame.jpg"), "jpeg");
+    await mountLensAgain();
+    const img = q("[data-slot=flow-live] img") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe("/api/runs/qaflow--live--1/qa-live");
+    expect(img.getAttribute("alt")).toBe("Live view of the QA browser checking Open the runs list");
+    expect(q("[data-slot=flow-live]")!.textContent).toContain("Watching the QA browser live.");
+    expect(byText("button", "Replay screenshots")).toBeUndefined();
+    expect(host!.querySelector("[data-arriving], .animate-spin, .animate-pulse, .animate-ping")).toBeNull();
+    // a stream that errors says it ended, in words
+    await act(async () => { img.dispatchEvent(new Event("error")); });
+    expect(q("[data-slot=flow-live] img")).toBeNull();
+    expect(q("[data-slot=flow-live]")!.textContent).toContain("The live view ended.");
+  });
+
+  test("running with no frame yet: no live view", async () => {
+    const flow = await flowOf3();
+    qaFlowRun("qaflow--live--2", flow.id, CASE3, "running");
+    await mountLensAgain();
+    expect(q("[data-slot=flow-live]")).toBeNull();
+  });
+
+  test("Replay walks every step by button and arrow key; Esc closes it and focus goes back", async () => {
+    const flow = await flowOf3();
+    qaFlowRun("qaflow--done--1", flow.id, CASE3, "done", {
+      status: "fail",
+      steps: [
+        { step: 1, do: "Open the viewer", expect: "", verdict: "pass", reason: "the shell drew", screenshot: "evidence/qa/qa.run@1/01-step-1.png" },
+        { step: 2, do: "Press Runs", expect: "", verdict: "fail", reason: "the list stayed empty", screenshot: "evidence/qa/qa.run@1/02-step-2.png" },
+        { step: 3, do: "Open a run", expect: "", verdict: "not-checked", reason: "could not get there" },
+      ],
+    });
+    await mountLensAgain();
+    const open = byText("button", "Replay screenshots")!;
+    expect(open.getAttribute("aria-expanded")).toBe("false");
+    await click(open);
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    const region = q("[data-slot=flow-replay]")!;
+    expect(region.getAttribute("role")).toBe("group");
+    expect(region.getAttribute("aria-label")).toBe("Replay of Open the runs list");
+    expect(document.activeElement).toBe(region);
+    const pos = () => q("[data-slot=replay-position]")!.textContent;
+    const shot = () => q("[data-slot=flow-replay] img")?.getAttribute("src") ?? null;
+    expect(pos()).toBe("Step 1 of 3");
+    expect(q("[data-slot=replay-verdict]")!.textContent).toBe("Passed");
+    expect(shot()).toBe("/api/runs/qaflow--done--1/file/evidence/qa/qa.run%401/01-step-1.png");
+    expect((byText("[data-slot=flow-replay] button", "Previous") as HTMLButtonElement).disabled).toBe(true);
+
+    await click(byText("[data-slot=flow-replay] button", "Next"));
+    expect(pos()).toBe("Step 2 of 3");
+    expect(q("[data-slot=replay-verdict]")!.textContent).toBe("Failed");
+    expect(q("[data-slot=replay-verdict]")!.className).toContain("text-destructive");
+    expect(region.textContent).toContain("the list stayed empty");
+
+    await keydown(region, "ArrowRight");
+    expect(pos()).toBe("Step 3 of 3");
+    expect(shot()).toBeNull();
+    expect(region.textContent).toContain("No screenshot was saved for this step.");
+    expect((byText("[data-slot=flow-replay] button", "Next") as HTMLButtonElement).disabled).toBe(true);
+    await keydown(region, "ArrowRight"); // stays at the end
+    expect(pos()).toBe("Step 3 of 3");
+    await keydown(region, "Home");
+    expect(pos()).toBe("Step 1 of 3");
+    await keydown(region, "End");
+    expect(pos()).toBe("Step 3 of 3");
+    await keydown(region, "ArrowLeft");
+    expect(pos()).toBe("Step 2 of 3");
+
+    await keydown(region, "Escape");
+    expect(q("[data-slot=flow-replay]")).toBeNull();
+    expect(document.activeElement).toBe(open);
+  });
+
+  test("a run of an older version of the flow offers no Replay", async () => {
+    const flow = await flowOf3();
+    qaFlowRun("qaflow--old--1", flow.id, { path: "/", steps: [{ do: "Something else", expect: "" }] }, "done", {
+      status: "pass", steps: [{ step: 1, do: "Something else", expect: "", verdict: "pass", reason: "ok", screenshot: "evidence/qa/qa.run@1/01-step-1.png" }],
+    });
+    await mountLensAgain();
+    expect(byText("button", "Replay screenshots")).toBeUndefined();
+  });
+});

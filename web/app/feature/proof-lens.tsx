@@ -14,8 +14,15 @@
  *
  * A run of an older version of the flow is labelled as such: the case it was handed is hashed and
  * compared with the flow as it stands (`current`), so an edit never borrows a stale pass.
+ *
+ * HOW-118 (FC-10): while a flow's run has its QA browser open (`latest.live`), the lens shows the
+ * browser's latest frame beside the steps. The image plays the server's MJPEG stream
+ * (GET /api/runs/:id/qa-live) natively, so the page runs no loop of its own, and nothing moves but
+ * the frame itself (DESIGN.md motion). Afterwards, Replay screenshots walks the run's per-step
+ * screenshots one step at a time, by button or by arrow key. There is no autoplay and no
+ * transition, and the verdict is a word, never amber.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,6 +31,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Truncate } from "@/components/ui/truncate";
 import type { QaStep, QaVerdict } from "../../../core/qa";
+import { EVIDENCE_VIEWPORT } from "../../../core/evidence";
 import type { FeatureView } from "../../feature";
 import type { FlowView } from "../../feature-flows";
 import { evidenceUrl } from "../run/evidence";
@@ -83,6 +91,91 @@ function StepRow({ index, text, verdict, runId }: { index: number; text: string;
   );
 }
 
+/** HOW-118: the QA browser as it is now — the server's MJPEG stream, played by the image itself */
+export function LiveView({ runId, flowName }: { runId: string; flowName: string }) {
+  const [ended, setEnded] = useState(false);
+  return (
+    <figure className="m-0 flex min-w-0 flex-[1_1_18rem] flex-col gap-1.5" data-slot="flow-live">
+      {ended ? (
+        <Hint>The live view ended. The verdicts arrive when the run finishes.</Hint>
+      ) : (
+        <img
+          className="block h-auto w-full rounded-[var(--radius-sm)] border border-border bg-muted"
+          style={{ aspectRatio: `${EVIDENCE_VIEWPORT.width} / ${EVIDENCE_VIEWPORT.height}` }}
+          src={`/api/runs/${encodeURIComponent(runId)}/qa-live`}
+          alt={`Live view of the QA browser checking ${flowName}`}
+          onError={() => setEnded(true)}
+        />
+      )}
+      <figcaption className="text-xs text-muted-foreground">Watching the QA browser live. Screenshots of each step replay here when it finishes.</figcaption>
+    </figure>
+  );
+}
+
+/**
+ * HOW-118: the finished run's screenshots, one step at a time. A widget, not a page shortcut: its
+ * keys (←/→, Home/End, Esc) are handled by the region while focus is inside it, so a single key is
+ * never taken from the page. Every step is walked, a not-checked one included, so a missing
+ * screenshot is said rather than skipped.
+ */
+export function Replay({ runId, flowName, steps, onClose }: { runId: string; flowName: string; steps: readonly QaStep[]; onClose: () => void }) {
+  const [at, setAt] = useState(0);
+  const region = useRef<HTMLDivElement>(null);
+  useEffect(() => { region.current?.focus(); }, []);
+  const step = steps[at];
+  const next = steps[at + 1];
+  useEffect(() => {
+    // the next screenshot is fetched ahead, so Next shows it at once
+    if (next?.screenshot) new Image().src = evidenceUrl(runId, next.screenshot);
+  }, [runId, next?.screenshot]);
+  if (!step) return null;
+  const go = (i: number) => setAt(Math.max(0, Math.min(steps.length - 1, i)));
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const to = e.key === "ArrowRight" ? at + 1 : e.key === "ArrowLeft" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? steps.length - 1 : null;
+    if (to !== null) { e.preventDefault(); e.stopPropagation(); go(to); return; }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
+  };
+  return (
+    <div
+      ref={region}
+      tabIndex={-1}
+      role="group"
+      aria-roledescription="slideshow"
+      aria-label={`Replay of ${flowName}`}
+      className="flex min-w-0 flex-col gap-2 rounded-[var(--radius)] border border-border p-3 focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2"
+      data-slot="flow-replay"
+      data-instant=""
+      onKeyDown={onKeyDown}
+    >
+      <div className="flex min-w-0 items-baseline gap-2" aria-live="polite">
+        <span className="shrink-0 text-sm font-medium text-foreground" data-slot="replay-position">Step {at + 1} of {steps.length}</span>
+        <span className="min-w-0 flex-1 text-sm text-foreground [overflow-wrap:anywhere]">{step.do}</span>
+        <span className={step.verdict === "fail" ? "shrink-0 text-xs font-medium text-destructive" : "shrink-0 text-xs text-muted-foreground"} data-slot="replay-verdict">{VERDICT_WORD[step.verdict]}</span>
+      </div>
+      {step.reason && <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{step.reason}</span>}
+      {step.screenshot ? (
+        <img
+          className="block h-auto w-full rounded-[var(--radius-sm)] border border-border bg-muted"
+          style={{ aspectRatio: `${EVIDENCE_VIEWPORT.width} / ${EVIDENCE_VIEWPORT.height}` }}
+          src={evidenceUrl(runId, step.screenshot)}
+          alt={`Screenshot of step ${at + 1} of ${flowName}`}
+          loading="lazy"
+        />
+      ) : (
+        <Hint>No screenshot was saved for this step.</Hint>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Hint className="text-xs">Use ← and → to move between steps, Esc to close.</Hint>
+        <div className="flex gap-2">
+          <Button variant="ghost" size="sm" disabled={at === 0} onClick={() => go(at - 1)}>Previous</Button>
+          <Button variant="outline" size="sm" disabled={at === steps.length - 1} onClick={() => go(at + 1)}>Next</Button>
+          <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function FlowForm({ initial, busy, onSave, onCancel }: {
   initial: { name: string; steps: string; path: string };
   busy: boolean;
@@ -112,6 +205,10 @@ function FlowItem({ view, flow, closed, onChanged }: { view: FeatureView; flow: 
   const [workspace, setWorkspace] = useState(spaces[0] ?? "");
   const latest = flow.latest;
   const verdicts = latest?.current && latest.result ? latest.result.steps : [];
+  const [replaying, setReplaying] = useState(false);
+  const replayButton = useRef<HTMLButtonElement>(null);
+  const canReplay = !!latest && !latest.live && verdicts.some((v) => v.screenshot);
+  const closeReplay = () => { setReplaying(false); replayButton.current?.focus(); };
 
   const save = async (v: { name: string; steps: string; path: string }) => {
     setBusy("save"); setError(null);
@@ -140,9 +237,12 @@ function FlowItem({ view, flow, closed, onChanged }: { view: FeatureView; flow: 
         <FlowForm initial={{ name: flow.name, steps: flow.steps.join("\n"), path: flow.path }} busy={busy === "save"} onSave={save} onCancel={() => { setEditing(false); setError(null); }} />
       ) : (
         <>
-          <ol className="m-0 flex list-none flex-col gap-1.5 p-0" aria-label={`Steps of ${flow.name}`}>
-            {flow.steps.map((s, i) => <StepRow key={i} index={i} text={s} verdict={verdicts.find((v) => v.step === i + 1)} runId={latest?.run_id ?? null} />)}
-          </ol>
+          <div className="flex min-w-0 flex-wrap items-start gap-3">
+            <ol className="m-0 flex min-w-0 flex-[1_1_16rem] list-none flex-col gap-1.5 p-0" aria-label={`Steps of ${flow.name}`}>
+              {flow.steps.map((s, i) => <StepRow key={i} index={i} text={s} verdict={verdicts.find((v) => v.step === i + 1)} runId={latest?.run_id ?? null} />)}
+            </ol>
+            {latest?.live && <LiveView runId={latest.run_id} flowName={flow.name} />}
+          </div>
 
           {latest ? (
             <div className="flex flex-col gap-1" data-slot="flow-latest">
@@ -155,6 +255,17 @@ function FlowItem({ view, flow, closed, onChanged }: { view: FeatureView; flow: 
             </div>
           ) : (
             <Hint>This flow has not run yet.</Hint>
+          )}
+
+          {canReplay && latest && (
+            <>
+              <div>
+                <Button ref={replayButton} variant="outline" size="sm" aria-expanded={replaying} onClick={() => setReplaying(!replaying)} aria-label={`Replay screenshots of ${flow.name}`}>
+                  {replaying ? "Hide replay" : "Replay screenshots"}
+                </Button>
+              </div>
+              {replaying && <Replay runId={latest.run_id} flowName={flow.name} steps={verdicts} onClose={closeReplay} />}
+            </>
           )}
 
           {error && <FieldError>{error}</FieldError>}
