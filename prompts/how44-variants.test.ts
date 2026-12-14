@@ -5,8 +5,9 @@
  *   - a workspace with no verifyCommand gets NO variant-B sentence (the ticket's edge case —
  *     otherwise the prompt would make a false claim), one with a command gets it, named;
  *   - the B/C/D proposals load, are forks (the include set changes), are not stale, and pass the
- *     store's undeclared-read guard on every graph that runs them — except improve-codebase,
- *     which has no verify:run, and is refused for B/D on purpose.
+ *     store's undeclared-read guard on every graph that runs them. improve-codebase was refused
+ *     for B/D when this was written (it had no verify:run); it has run verify:run since HOW-84
+ *     and its build step declares `worktree.verify_command` since HOW-15, so it is clean too.
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
@@ -76,21 +77,18 @@ describe("the B/C/D proposals", () => {
       // that stops a second accept from silently overwriting the first
       const winner = files.map((g) => loadProposal(join(PROPOSALS, g))).find((q) => q.id === p.id && q.status === "accepted");
       if (winner === undefined) expect(store.staleness(p.id, p.base_version, p.base_includes)).toBeNull();
-      else if (p.status === "accepted") expect(store.load(p.id).version).toBe(p.proposed_version);
+      // a later deliberate edit (HOW-15's v3) supersedes the accepted variant without making it stale
+      else if (p.status === "accepted") expect(store.load(p.id).version).toBeGreaterThanOrEqual(p.proposed_version);
       else expect(store.staleness(p.id, p.base_version, p.base_includes)).toContain("stale base");
       expect(readFileSync(join(PROPOSALS, f.replace(".proposal.md", ".reflection.md")), "utf8")).toContain("HOW-44");
       expect(readFileSync(join(PROPOSALS, f.replace(".proposal.md", ".diff")), "utf8")).toContain("+{{> implementation._");
     }
   });
 
-  test("the store's read guard: clean wherever the sentence is true, refused on improve-codebase for B and D", () => {
+  test("the store's read guard: clean on every graph that runs them (improve-codebase included since HOW-15)", () => {
     for (const f of files) {
       const p = loadProposal(join(PROPOSALS, f));
-      const problems = store.validateTemplateReads(p.id, p.body, graphs);
-      const verifyAware = f.includes("verify-aware");
-      if (p.id === "implementation.implement" && verifyAware)
-        expect(problems).toEqual(['improve-codebase/implementation.implement: template reads "worktree.verify_command" but the node does not declare it']);
-      else expect(problems).toEqual([]);
+      expect([f, store.validateTemplateReads(p.id, p.body, graphs)]).toEqual([f, []]);
     }
   });
 });

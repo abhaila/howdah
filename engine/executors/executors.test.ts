@@ -1057,3 +1057,38 @@ describe("mid-turn asks on a graph that refuses them (HOW-125, D8)", () => {
     expect(text(engine)).toContain("refused: this step asks its question in its output");
   }, 20000);
 });
+
+describe("HOW-15: liveExecutors wires the environment contract into create_worktree", () => {
+  const declared = {
+    kind: "worktree" as const, action: "create" as const,
+    writes: { "worktree.setup_command": { scope: "sticky" as const }, "worktree.preview_command": { scope: "sticky" as const } },
+  };
+  const create = async (deps: Partial<Parameters<typeof liveExecutors>[0]>) => {
+    const repoDir = mkdtempSync(join(tmpdir(), "howdah-env-repo-"));
+    const run = (c: string) => Bun.spawnSync(["bash", "-c", c], { cwd: repoDir });
+    run("git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init");
+    const dir = mkdtempSync(join(tmpdir(), "howdah-env-run-"));
+    const ex = liveExecutors({ attentionDir: join(dir, "attn"), notifiers: [], reposDir: join(dir, "repos"), ...deps });
+    const claimed = new Set<string>();
+    const r = await ex.worktree!({
+      def: declared, nodeId: "create_worktree", visit: 1, attemptId: "create_worktree#1", runId: "env-run", reads: {}, cwd: repoDir,
+      log: new EventLog(join(dir, "run.jsonl")),
+      effects: { claim: (e: string) => claimed.has(e) || (claimed.add(e), false), done: () => {} },
+    } as never);
+    return { repoDir, writes: r.writes };
+  };
+
+  test("setup from setupCommandFor, preview command from previewFor", async () => {
+    const { writes } = await create({
+      setupCommandFor: () => "bun install",
+      previewFor: () => ({ command: " bun run web --port {port} ", paths: ["/"] }),
+    });
+    expect(writes).toEqual({ "worktree.setup_command": "bun install", "worktree.preview_command": "bun run web --port {port}" });
+  });
+
+  test("a preview with no paths counts as unset, like its paths; no deps = \"\"", async () => {
+    expect((await create({ previewFor: () => ({ command: "bun run web", paths: [] }) })).writes)
+      .toEqual({ "worktree.setup_command": "", "worktree.preview_command": "" });
+    expect((await create({})).writes).toEqual({ "worktree.setup_command": "", "worktree.preview_command": "" });
+  });
+});

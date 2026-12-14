@@ -120,6 +120,17 @@
  * graphs/feature-additions.ts) and added `qa-flow`, a graph BORN in the feature work: it has no
  * entry here and never will, so the registry check below expects the pre-spec names plus
  * FEATURE_BORN, and `qa-flow` is pinned in the sibling fixture alone.
+ *
+ * HOW-15 DID NOT TOUCH THIS FIXTURE, NOR THE TWO SIBLINGS ABOVE. implement-ticket,
+ * implement-stacked, improve-codebase and implement-slice gained the environment contract:
+ * create_worktree also publishes `worktree.setup_command` and `worktree.preview_command`, and
+ * implementation.implement reads them (improve-codebase's also reads `worktree.verify_command`).
+ * Their current shapes are pinned in the sibling `fixtures/environment-shapes.json`; that entry
+ * with exactly the additions declared in graphs/environment-additions.ts taken away must equal
+ * each graph's PREVIOUS pin — feature-shapes.json (ticket, stacked), cycle-budget-shapes.json
+ * (improve-codebase), this file (implement-slice). The two earlier checks compare against the
+ * graph with the environment additions taken away, so their siblings stay byte-identical. A
+ * later change to one of the four moves its entry in environment-shapes.json.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -130,6 +141,7 @@ import { buildGraph, parseGraphSpec } from "../core/graph-spec";
 import { createHash } from "node:crypto";
 import { FEATURE_BORN, FEATURE_GRAPHS, stripFeatureAdditions } from "./feature-additions";
 import { CYCLE_BUDGET_GRAPHS, stripCycleBudgetAdditions } from "./cycle-budget-additions";
+import { ENVIRONMENT_GRAPHS, isEnvironmentGraph, stripEnvironmentAdditions } from "./environment-additions";
 
 type Shape = ReturnType<typeof shapeOf>;
 const BEFORE_TEXT = readFileSync(join(import.meta.dir, "fixtures", "pre-spec-shapes.json"), "utf8");
@@ -143,6 +155,10 @@ const isCycleBudgetGraph = (name: string) => (CYCLE_BUDGET_GRAPHS as string[]).i
 /** HOW-126: graphs born after the pre-spec hash was pinned, each pinned in this sibling instead */
 const LATER_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "later-shapes.json"), "utf8")) as Record<string, Shape>;
 const isFeatureBorn = (name: string) => (FEATURE_BORN as readonly string[]).includes(name);
+/** HOW-15: the four graphs the environment contract reaches, as they are now */
+const ENVIRONMENT_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "environment-shapes.json"), "utf8")) as Record<string, Shape>;
+/** a graph's shape with HOW-15's declared additions taken away — what the earlier pins describe */
+const beforeEnvironment = (name: string, shape: Shape): Shape => (isEnvironmentGraph(name) ? stripEnvironmentAdditions(name, shape) : shape);
 
 describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", () => {
   test("every graph's compiled shape still matches the pre-conversion snapshot", () => {
@@ -159,6 +175,7 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       if (!before) continue; // noUncheckedIndexedAccess: the key check above is the assertion
       if (isFeatureGraph(name)) continue; // HOW-115: held below against the sibling fixture
       if (isCycleBudgetGraph(name)) continue; // HOW-108: likewise
+      if (isEnvironmentGraph(name)) continue; // HOW-15: likewise
       expect({ [name]: shapeOf(g) }).toEqual({ [name]: before });
     }
   });
@@ -175,7 +192,7 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       expect({ [name]: JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) }).toEqual({ [name]: FEATURE_SHAPES[name]! });
     }
     for (const name of FEATURE_GRAPHS) {
-      const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
+      const now = beforeEnvironment(name, JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape);
       expect({ [name]: now }).toEqual({ [name]: FEATURE_SHAPES[name]! });
       expect({ [name]: stripFeatureAdditions(name, FEATURE_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
       // and the declaration is not vacuous: the sibling really differs from the old entry
@@ -186,7 +203,7 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
   test("HOW-108: improve-codebase matches its sibling fixture, and differs from the old one by exactly the declared additions", () => {
     expect(Object.keys(CYCLE_BUDGET_SHAPES).sort()).toEqual([...CYCLE_BUDGET_GRAPHS].sort());
     for (const name of CYCLE_BUDGET_GRAPHS) {
-      const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
+      const now = beforeEnvironment(name, JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape);
       expect({ [name]: now }).toEqual({ [name]: CYCLE_BUDGET_SHAPES[name]! });
       expect({ [name]: stripCycleBudgetAdditions(name, CYCLE_BUDGET_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
       expect(Bun.deepEquals(CYCLE_BUDGET_SHAPES[name], BEFORE[name])).toBe(false);
@@ -199,6 +216,19 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       expect(BEFORE[name]).toBeUndefined();
       expect(GRAPHS[name]).toBeDefined();
       expect({ [name]: JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) }).toEqual({ [name]: shape });
+    }
+  });
+
+  test("HOW-15: the four environment graphs match their sibling fixture, and differ from their previous pin by exactly the declared additions", () => {
+    expect(Object.keys(ENVIRONMENT_SHAPES).sort()).toEqual([...ENVIRONMENT_GRAPHS].sort());
+    const previous = (name: string): Shape =>
+      (FEATURE_SHAPES[name] ?? CYCLE_BUDGET_SHAPES[name] ?? BEFORE[name])!;
+    for (const name of ENVIRONMENT_GRAPHS) {
+      const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
+      expect({ [name]: now }).toEqual({ [name]: ENVIRONMENT_SHAPES[name]! });
+      expect({ [name]: stripEnvironmentAdditions(name, ENVIRONMENT_SHAPES[name]!) }).toEqual({ [name]: previous(name) });
+      // and the declaration is not vacuous: the sibling really differs from the previous pin
+      expect(Bun.deepEquals(ENVIRONMENT_SHAPES[name], previous(name))).toBe(false);
     }
   });
 

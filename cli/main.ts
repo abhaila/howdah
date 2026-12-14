@@ -45,7 +45,7 @@ import { graphCatalog } from "../graphs/index";
 import { loadRegistry, catalogOf } from "../graphs/registry";
 import { materialiseBodies } from "../graphs/builder";
 import { promptSearchPath } from "../graphs/local";
-import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
+import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, setupCommandFor, setSetupCommand, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
 import { loadTuning } from "../config/tuning";
 import { normalizeRunName } from "../core/run-name";
 import { newRunId } from "../core/run-id";
@@ -88,6 +88,8 @@ function executors() {
         stuck: stuckThresholds(loadConfig(base)),
         // HOW-52: likewise the preview `evidence:screenshot` starts
         previewFor: (repoPath) => previewFor(loadConfig(base), repoPath),
+        // HOW-15: the setup command the build steps are told, read lazily like verify
+        setupCommandFor: (repoPath) => setupCommandFor(loadConfig(base), repoPath),
         // HOW-55: read per attempt, so an opt-in applies to the next agent, not the next runner
         inheritsUserSettings: (path) => inheritsUserSettings(loadConfig(base), path),
         // HOW-80: read per attempt, like HOW-55's opt-in
@@ -878,6 +880,13 @@ if (import.meta.main) {
         saveConfig(config, base);
         const now = config.repos[name]?.verifyCommand;
         console.log(now ? `verify command for "${name}": ${now}` : `cleared the verify command for "${name}" — verify:run will report not-checked`);
+      } else if (action === "setup" && name) {
+        // HOW-15: set (or, with no command, clear) the command that sets a fresh worktree up
+        // (install deps) — the build steps are told it; Howdah does not run it
+        setSetupCommand(config, name, positional.slice(2).join(" "));
+        saveConfig(config, base);
+        const now = config.repos[name]?.setupCommand;
+        console.log(now ? `setup command for "${name}": ${now}` : `cleared the setup command for "${name}" — build steps will not be told one`);
       } else if (action === "package-check" && name) {
         // HOW-57 (G10): set (or, with no command, clear) what `until: "package"` waits on
         setPackageCheck(config, name, positional.slice(2).join(" "));
@@ -929,7 +938,7 @@ if (import.meta.main) {
         console.log(`removed "${name}"`);
       } else if (action === "list" || action === undefined) {
         console.log(JSON.stringify({ repos: config.repos, folders: config.folders }, null, 2));
-      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>" --qa-ready-timeout <ms>] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
+      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | setup <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>" --qa-ready-timeout <ms>] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
     }
     else if (verb === "feature") {
       // HOW-114 (FC-1, R16): a Feature is born here or from the viewer's New feature, through

@@ -71,6 +71,31 @@ describe("worktree executor (real git)", () => {
     expect((await worktreeExecutor({ reposDir: join(run2, "repos") })(args({ def: declared, log: new EventLog(join(run2, "run.jsonl")), cwd: repo() }))).writes).toEqual({ "worktree.preview_paths": "" });
   });
 
+  test("HOW-15: create publishes the setup and preview commands when declared — \"\" when unset, on both paths", async () => {
+    const repoDir = repo();
+    const runDir = mkdtempSync(join(tmpdir(), "howdah-wt-run-"));
+    const log = new EventLog(join(runDir, "run.jsonl"));
+    const declared = {
+      kind: "worktree" as const, action: "create" as const,
+      writes: { "worktree.setup_command": { scope: "sticky" as const }, "worktree.preview_command": { scope: "sticky" as const } },
+    };
+    const exec = worktreeExecutor({
+      reposDir: join(runDir, "repos"),
+      setupCommandFor: (p) => (p === repoDir ? "bun install" : undefined),
+      previewCommandFor: (p) => (p === repoDir ? "bun run web --port {port}" : undefined),
+    });
+    const both = { "worktree.setup_command": "bun install", "worktree.preview_command": "bun run web --port {port}" };
+    expect((await exec(args({ def: declared, log, cwd: repoDir }))).writes).toEqual(both);
+    // the idempotent re-visit publishes them too
+    expect((await exec(args({ def: declared, log, cwd: repoDir }))).writes).toEqual(both);
+    const run2 = mkdtempSync(join(tmpdir(), "howdah-wt-run-"));
+    expect((await worktreeExecutor({ reposDir: join(run2, "repos") })(args({ def: declared, log: new EventLog(join(run2, "run.jsonl")), cwd: repo() }))).writes)
+      .toEqual({ "worktree.setup_command": "", "worktree.preview_command": "" });
+    // not declared: nothing published
+    const run3 = mkdtempSync(join(tmpdir(), "howdah-wt-run-"));
+    expect((await exec(args({ def: { kind: "worktree", action: "create" }, log: new EventLog(join(run3, "run.jsonl")), cwd: repo() }))).writes).toEqual({});
+  });
+
   test("create → work lands in an isolated branch; remove refuses while dirty; clean remove succeeds", async () => {
     const repoDir = repo();
     const runDir = mkdtempSync(join(tmpdir(), "howdah-wt-run-"));

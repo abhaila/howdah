@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentEnvFor, codexSandboxFor, defaultBranchFor, loadConfig, packageCheckFor, saveConfig, setPackageCheck, setVerifyCommand, verifyCommandFor, type HowdahConfig } from "./config";
+import { agentEnvFor, codexSandboxFor, defaultBranchFor, loadConfig, packageCheckFor, saveConfig, setPackageCheck, setSetupCommand, setupCommandFor, setVerifyCommand, verifyCommandFor, type HowdahConfig } from "./config";
 
 const config = (): HowdahConfig => ({
   repos: {
@@ -106,5 +106,43 @@ describe("HOW-80: agentEnvFor / codexSandboxFor", () => {
     saveConfig(cfg(), base);
     expect(agentEnvFor(loadConfig(base), "/code/api")).toEqual(["FOO", "AWS_*"]);
     expect(codexSandboxFor(loadConfig(base), "/code/api")).toBe("danger-full-access");
+  });
+});
+
+describe("HOW-15: setupCommandFor / setSetupCommand", () => {
+  const cfg = (): HowdahConfig => ({
+    repos: {
+      api: { path: "/code/api", setupCommand: "bun install" },
+      web: { path: "/code/web" },
+      blank: { path: "/code/blank", setupCommand: "   " },
+    },
+    folders: { notes: { path: "/code/notes" } },
+  });
+
+  test("matches by repo path; blank, unregistered and Plain folders read as unset", () => {
+    expect(setupCommandFor(cfg(), "/code/api")).toBe("bun install");
+    expect(setupCommandFor(cfg(), "/code/web")).toBeUndefined();
+    expect(setupCommandFor(cfg(), "/code/blank")).toBeUndefined();
+    expect(setupCommandFor(cfg(), "/code/notes")).toBeUndefined();
+    expect(setupCommandFor(cfg(), "/elsewhere")).toBeUndefined();
+  });
+
+  test("sets (trimmed), clears, and survives config.json", () => {
+    const c = cfg();
+    setSetupCommand(c, "web", "  npm ci ");
+    expect(c.repos.web?.setupCommand).toBe("npm ci");
+    setSetupCommand(c, "api", undefined);
+    expect("setupCommand" in c.repos.api!).toBe(false);
+    setSetupCommand(c, "web", " ");
+    expect("setupCommand" in c.repos.web!).toBe(false);
+    setSetupCommand(c, "api", "bun install");
+    const base = mkdtempSync(join(tmpdir(), "howdah-cfg-setup-"));
+    saveConfig(c, base);
+    expect(setupCommandFor(loadConfig(base), "/code/api")).toBe("bun install");
+  });
+
+  test("refuses a Plain folder and an unknown name, in words", () => {
+    expect(() => setSetupCommand(cfg(), "notes", "x")).toThrow(/Plain folder — it has no worktree to set up/);
+    expect(() => setSetupCommand(cfg(), "ghost", "x")).toThrow(/unknown repo workspace "ghost"/);
   });
 });

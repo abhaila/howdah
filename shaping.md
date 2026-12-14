@@ -538,7 +538,7 @@ authoring + visualization, and the remaining screens.
 ### Tasks
 
 - [x] **T15 (P1, human: ~2d / CC: ~2h)** — config — Workspaces + run launcher ✅ 2026-09-13: config.json workspaces, howdah run/reply/graphs CLI, start-run form, run-started carries cwd
-  - `~/.howdah/config.json`: repos (path, defaultBranch, setupScript) + Plain folders;
+  - `~/.howdah/config.json`: repos (path, defaultBranch, setupCommand) + Plain folders;
     `howdah run <graph> --repo <name> -i k=v` CLI; web start-run form (screen 6: graph
     picker, typed inputs as a real form, folder, harness override); run-started event
     gains `cwd` + `folder_kind`.
