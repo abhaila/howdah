@@ -313,6 +313,12 @@ Described here only. None has been created in Linear.
    the statement table. Finding 8 is answered by the field lines.
 3. **draft-graph emits DOT.** The draft agent writes a graph directory, not a `GraphSpec` JSON,
    and `checkGraphDraft` runs over the parsed spec.
+   **Landed as HOW-136:** the drafter returns `{ files, copies, based_on, notes }`;
+   `core/graph-draft-dot.ts` reads it in the outputs check and the step publishes the parsed
+   `{ spec, prompts, based_on, notes }`, so the card, the review page and `core/draft-diff.ts`
+   did not change. A copy stays in the envelope (`copies`), not in the format. A format error
+   goes through the repair turn as `file:line`. Left: the catalog and a redraft's previous draft
+   are still shown to the drafter as JSON, and the compiler reports one format error at a time.
 4. **Decide the read-order and `graph_hash` policy.** Either an order-insensitive `reads` in
    `shapeOf`/`graph_hash` with a hash-version marker and a one-time migration, or keep ordered
    `reads:` for built-ins. This blocks converting any built-in.

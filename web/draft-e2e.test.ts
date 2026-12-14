@@ -3,9 +3,13 @@
  * wire, the outputs check) into a temp HOWDAH_HOME, then the viewer's routes over its log —
  * the draft is ready, a taken name is refused word for word, a free name saves a loadable graph
  * carrying `drafted`, the run then reports it saved, and a canvas save marks it edited.
+ *
+ * HOW-136: the agent writes its draft as DOT plus Markdown — and types a `drafted_run` of its own
+ * into graph.dot, which must not survive: the published draft is the parsed spec, Save writes a
+ * graph directory, and the provenance in it is the server's.
  */
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, type Executor } from "../engine/run";
@@ -13,7 +17,8 @@ import { claudeExecutor } from "../engine/executors/claude";
 import { draftGraph } from "../graphs/draft-graph";
 import { loadDotGraph, localDotDir, localGraphPath } from "../graphs/local";
 import { specOf, type GraphSpec } from "../core/graph-spec";
-import { CATALOG, cleanDraft, materialiseFake } from "../core/fixtures/graph-draft";
+import { CATALOG, cleanDraft, materialiseFake, withDotLine } from "../core/fixtures/graph-draft";
+import { readLog } from "../log/write";
 import { createHowdahServer } from "./server";
 import { withApiToken } from "./test-token";
 
@@ -39,7 +44,8 @@ test("a fake-claude draft-graph run → the card's routes → a saved, loadable 
   const dir = join(runsDir, RUN);
   const scratch = mkdtempSync(join(tmpdir(), "howdah-draft-e2e-fake-"));
   const script = join(scratch, "script.json");
-  writeFileSync(script, JSON.stringify({ turns: [{ match: "graph.draft", outputs: { "graph.draft": cleanDraft() } }] }));
+  const written = withDotLine("permission_mode", '  permission_mode = auto\n  drafted_run = "someone-elses-run"\n  drafted_hash = "c53:00000000000000"');
+  writeFileSync(script, JSON.stringify({ turns: [{ match: "graph.draft", outputs: { "graph.draft": written } }] }));
   Object.assign(process.env, {
     FAKE_CLAUDE_SCRIPT: script, FAKE_CAPTURE: join(scratch, "c.jsonl"), FAKE_CLAUDE_ARGV: join(scratch, "a.jsonl"),
     FAKE_CLAUDE_ASK: "0", FAKE_CLAUDE_RATELIMIT: "0",
@@ -53,6 +59,10 @@ test("a fake-claude draft-graph run → the card's routes → a saved, loadable 
     },
   });
   expect(await engine.start({ intent: "like quick-task but with a review step" })).toEqual({ state: "finished", outcome: "success" });
+
+  // HOW-136: what the log holds is the PARSED draft — a spec, no files, no provenance
+  const published = readLog(join(dir, "run.jsonl")).find((e) => e.type === "node-finished" && e.node === "graph.draft") as { writes: Record<string, unknown> };
+  expect(published.writes["graph.draft"]).toEqual(cleanDraft());
 
   // 2. the draft is ready
   const got = await fetch(url(`/api/runs/${RUN}/draft`));
@@ -73,6 +83,10 @@ test("a fake-claude draft-graph run → the card's routes → a saved, loadable 
   const source = readFileSync(join(localDotDir(home, "reviewed-task"), "graph.dot"), "utf8");
   expect(source).toContain(`drafted_run = "${RUN}"`);
   expect(source).toContain(`drafted_hash = "${draft.draftHash}"`);
+  expect(source).not.toContain("someone-elses-run"); // HOW-136: provenance is the server's
+  expect(readdirSync(localDotDir(home, "reviewed-task")).sort()).toEqual(["graph.dot", "review.md", "work.md"]);
+  // the copy was materialised at save: the step file holds the copied prompt's text
+  expect(readFileSync(join(localDotDir(home, "reviewed-task"), "work.md"), "utf8")).toContain("{{ context.goal }}");
   expect(existsSync(localGraphPath(home, "reviewed-task"))).toBe(false);
 
   // 5. it loads through the same gate as any local graph

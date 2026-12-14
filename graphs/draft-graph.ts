@@ -1,10 +1,16 @@
 /**
  * draft-graph (HOW-56 T5; decisions 1A, 6A, E) — Howdah drafts a graph from a plain-language
  * request. `graphs:catalog` publishes what a drafter may use, then one read-only agent writes
- * `graph.draft` = { spec, prompts, based_on, notes }.
+ * `graph.draft`.
+ *
+ * HOW-136: the agent WRITES the draft as a graph directory — { files, copies, based_on, notes },
+ * `files` holding graph.dot and a Markdown file per agent step — and the outputs check reads it
+ * (core/graph-draft-dot.ts) and PUBLISHES { spec, prompts, based_on, notes }, the value the card,
+ * the review page, the diff and Save have always read. This spec did not change, so neither did
+ * the graph's hash.
  *
  * The draft is published only if it would SAVE: the outputs check (engine/executors/outputs.ts
- * graphDraftProblem → core/graph-spec.ts checkGraphDraft) runs the builder's own verdict over it,
+ * readGraphDraft → core/graph-spec.ts checkGraphDraft) runs the builder's own verdict over it,
  * against the catalog this step READ — which is why `graph.draft` reads `graphs.catalog` and a
  * step that does not is refused closed (E). The first refusal is the executor's one repair turn;
  * a second fails the attempt and the run parks quoting every problem, and a reply re-runs the

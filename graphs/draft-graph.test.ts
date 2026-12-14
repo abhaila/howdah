@@ -3,17 +3,20 @@
  * checked — it is read-only and reads the catalog, which the outputs check needs (decision E).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GRAPHS, graphCatalog } from "./index";
 import { draftGraph, spec } from "./draft-graph";
-import { checkGraphDraft, specOf, type GraphSpec, type MaterialiseBodies } from "../core/graph-spec";
+import { checkGraphDraft, derivedReads, specOf, type GraphSpec, type MaterialiseBodies } from "../core/graph-spec";
 import { GRAPH_DRAFT_KEY, GRAPHS_CATALOG_BUILTIN, GRAPHS_CATALOG_KEY, type GraphsCatalog } from "../core/catalog";
 import { ACCEPTANCE_KEY } from "../core/acceptance";
 import { computeCatalog } from "../engine/executors/catalog";
 import { loadRegistry } from "./registry";
 import { materialiseBodies, promptIdFor } from "./builder";
+import { compileGraphDot } from "../core/graph-dot";
+import { graphDotFiles } from "../core/graph-dot-write";
+import { readDraftFiles } from "../core/graph-draft-dot";
 
 describe("draft-graph", () => {
   test("is registered and validates", () => {
@@ -43,6 +46,26 @@ describe("draft-graph", () => {
   test("its prompt exists and its spec round-trips", () => {
     expect(existsSync(join(import.meta.dir, "..", "prompts", "graph.draft.md"))).toBe(true);
     expect(specOf(draftGraph)).toEqual(spec);
+  });
+
+  // HOW-136: the prompt teaches the format by one example — it has to be one the compiler reads
+  test("the prompt's graph.dot example is a graph the DOT compiler reads", () => {
+    const prompt = readFileSync(join(import.meta.dir, "..", "prompts", "graph.draft.md"), "utf8");
+    const example = prompt.match(/```dot\n([\s\S]*?)```/)?.[1];
+    if (example === undefined) throw new Error("the prompt has no ```dot example");
+    const stepFiles = [...example.matchAll(/prompt="([^"]+)"/g)].map((m) => m[1]!);
+    expect(stepFiles.length).toBeGreaterThan(0);
+    const files = { "graph.dot": example, ...Object.fromEntries(stepFiles.map((f) => [f, "---\n---\nDo the step.\n"])) };
+    const { spec: read } = compileGraphDot(files, { verdict: false });
+    expect(read.entry).toBe("work");
+    expect(read.edges).toContainEqual({ from: "review", to: "work", when: { op: "equals", key: "review_verdict", value: "reject" } });
+    expect(read.nodes.find((n) => n.id === "review")).toMatchObject({ kind: "agent", prompt: "task-with-review.review", readOnly: true });
+  });
+
+  test("the prompt names every graph attribute the format takes for agent defaults", () => {
+    const prompt = readFileSync(join(import.meta.dir, "..", "prompts", "graph.draft.md"), "utf8");
+    for (const attr of ["harness", "model", "effort", "permission_mode", "max_turns", "skills", "turn_timeout_ms", "stuck_detection", "context_cap", "tools_allow", "tools_deny", "diagnostics", "context_retries"])
+      expect(prompt).toContain(`\`${attr}\``);
   });
 });
 
@@ -119,6 +142,37 @@ describe("a draft that copies a built-in unchanged is one that would save (HOW-7
     expect(problems[0]).toContain("its instructions use `acceptance`, which the step does not list");
     expect(problems[0]).not.toContain("never use");
   });
+
+  /**
+   * HOW-136: the same unchanged copy AS THE DRAFTER NOW WRITES IT — graph.dot in the standard
+   * layout, every agent step's file its front matter alone, every one named in `copies`. Reads
+   * are derived from the copied text, as they are for every graph directory and at Save.
+   */
+  function copyOfBaseAsFiles(baseName: string, name = `${baseName}-copy`) {
+    const draft = copyOfBase(baseName, name);
+    const texts = materialise(draft.prompts);
+    if (!texts.ok) throw new Error(texts.error);
+    const derived = { ...draft.spec, nodes: draft.spec.nodes.map((n) => (n.kind === "agent" ? { ...n, reads: derivedReads(n, texts.texts[n.prompt]!) } : n)) };
+    const written = graphDotFiles(derived, texts.texts);
+    if (!written.ok) throw new Error(written.error);
+    const files: Record<string, string> = {};
+    const copies: Record<string, string> = {};
+    for (const [file, text] of Object.entries(written.files)) {
+      if (file === "graph.dot") { files[file] = text; continue; }
+      files[file] = text.slice(0, text.indexOf("\n---\n", 4) + 5); // the front matter, nothing under it
+      const id = promptIdFor(name, file.slice(0, -".md".length));
+      copies[file] = (draft.prompts[id] as { copyOf: string }).copyOf;
+    }
+    return { files, copies, based_on: baseName, notes: "An unchanged copy." };
+  }
+
+  for (const name of ["implement-ticket", "improve-codebase", "review-teammate-pr", "quick-task", "write-doc", "research"])
+    test(`HOW-136: an unchanged copy of ${name}, written as DOT plus Markdown, reads and passes checkGraphDraft`, () => {
+      const read = readDraftFiles(copyOfBaseAsFiles(name), { knownPrompts: catalog.graphs.flatMap((g) => g.promptIds), materialise });
+      if (!read.ok) throw new Error(read.problems.join("\n"));
+      expect(Object.values(read.draft.prompts).every((b) => typeof b === "object")).toBe(true); // still copies
+      expect(checkGraphDraft(read.draft, catalog, materialise)).toEqual([]);
+    });
 
   // A built-in this guard knows is broken in its OWN right is pinned word for word, so the day
   // it is fixed (or gets worse) this fails. None is, now: improve-codebase's local review used to

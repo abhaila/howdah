@@ -9,6 +9,11 @@
  * graph carries `drafted.run === <this run>`. A reload, a second tab or a second Save button
  * therefore cannot disagree about whether this draft is already a graph.
  *
+ * HOW-136: the drafter writes its draft as DOT plus Markdown, but what its step PUBLISHES — and so
+ * what this file reads — is still the parsed `{ spec, prompts, based_on, notes }`
+ * (core/graph-draft-dot.ts, in the outputs check), with any provenance the agent typed dropped.
+ * Nothing below changed for it; Save has written a graph directory since HOW-135.
+ *
  * PROVENANCE IS WRITTEN HERE AND NOWHERE ELSE. The card's Save builds `drafted` from the run
  * log; the builder's PUT never takes one from the client (`builderProvenance`): it derives it
  * from `fromRun`, keeps the one already in the file on an update, and otherwise strips it.

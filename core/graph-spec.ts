@@ -1865,7 +1865,21 @@ export type MaterialiseBodies = (
 ) => { ok: true; texts: Record<string, string> } | { ok: false; error: string };
 
 /**
- * Every BLOCKING problem with an agent's `graph.draft` — `{ spec, prompts, based_on, notes }` —
+ * The two keys of a draft that say where it came from and why — one place for their sentences,
+ * because the files form (HOW-136, core/graph-draft-dot.ts) reports them before it compiles and
+ * `checkGraphDraft` reports them over the parsed draft.
+ */
+export function draftMetaProblems(draft: Readonly<Record<string, unknown>>): string[] {
+  const out: string[] = [];
+  if (draft.based_on !== null && typeof draft.based_on !== "string")
+    out.push(`${GRAPH_DRAFT_KEY}.based_on must be the name of the catalog graph this draft starts from, or null.`);
+  if (typeof draft.notes !== "string") out.push(`${GRAPH_DRAFT_KEY}.notes must be a short text saying what the draft changes and why.`);
+  return out;
+}
+
+/**
+ * Every BLOCKING problem with a `graph.draft` as PUBLISHED — `{ spec, prompts, based_on, notes }`,
+ * which since HOW-136 is what core/graph-draft-dot.ts read out of the files the drafter wrote —
  * as the sentences the repair turn and the park quote (HOW-134: each problem's NEUTRAL sentence —
  * the drafter has no builder pane to open); empty means publish it. Never throws: the
  * value is untrusted model output.
@@ -1891,9 +1905,7 @@ export function checkGraphDraft(value: unknown, catalog: GraphsCatalog, material
   const shape: string[] = [];
   if (!("spec" in draft)) shape.push(`${GRAPH_DRAFT_KEY} has no "spec" — the GraphSpec of the drafted graph.`);
   if (!isObj(draft.prompts)) shape.push(`${GRAPH_DRAFT_KEY}.prompts must be an object of prompt id → instructions text, or { "copyOf": "<prompt id>" }.`);
-  if (draft.based_on !== null && typeof draft.based_on !== "string")
-    shape.push(`${GRAPH_DRAFT_KEY}.based_on must be the name of the catalog graph this draft starts from, or null.`);
-  if (typeof draft.notes !== "string") shape.push(`${GRAPH_DRAFT_KEY}.notes must be a short text saying what the draft changes and why.`);
+  shape.push(...draftMetaProblems(draft));
   const parsed = "spec" in draft ? parseGraphSpec(draft.spec) : null;
   if (parsed && !parsed.ok) shape.push(`${GRAPH_DRAFT_KEY}.spec is not a graph Howdah can read: ${parsed.error}`);
   let base: GraphSpec | undefined;
