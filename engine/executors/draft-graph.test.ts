@@ -66,6 +66,48 @@ describe("draft-graph: catalog → agent drafts → checked, repaired once, park
     expect(finished()).toEqual([expect.objectContaining({ status: "succeeded", writes: { "graph.draft": cleanDraft() } })]);
   }, 20_000);
 
+  // HOW-136: the drafter writes a graph directory — graph.dot plus one Markdown file per agent
+  // step, a copied step as an empty-bodied file named in `copies` — and what is PUBLISHED is still
+  // the parsed { spec, prompts, based_on, notes }, so the card, the review page and the diff read
+  // what they always read.
+  test("HOW-136: a draft written as DOT plus Markdown is published as the parsed spec, with no repair turn", async () => {
+    const written = {
+      files: {
+        "graph.dot": [
+          'digraph "quick-review" {',
+          '  description = "quick-task, then a read-only review of its summary"',
+          "  permission_mode = auto",
+          '  inputs = "goal"',
+          "",
+          '  "field:goal" [shape=note, kind=text, scope=sticky]',
+          '  "field:summary" [shape=note, kind=text, scope=sticky]',
+          '  "field:verdict" [shape=note, kind=text, scope=sticky]',
+          "",
+          "  start [shape=Mdiamond]",
+          "",
+          '  "quick-review.work" [prompt="work.md"]',
+          '  "quick-review.review" [prompt="review.md", read_only=true]',
+          "  done [shape=Msquare, outcome=success]",
+          "",
+          '  start -> "quick-review.work"',
+          '  "quick-review.work" -> "quick-review.review"',
+          '  "quick-review.review" -> done',
+          "}",
+          "",
+        ].join("\n"),
+        "work.md": "---\nid: quick-review.work\nwrites: [summary]\n---\n",
+        "review.md": "---\nid: quick-review.review\nwrites: [verdict]\n---\nCheck this summary and give a verdict: {{ context.summary }}\n",
+      },
+      copies: { "work.md": "quick-task.work" },
+      based_on: "quick-task",
+      notes: "Adds a read-only review after quick-task's work step.",
+    };
+    const { engine, turns, finished } = setup([written]);
+    expect(await engine().start({ intent: "like quick-task but with a review step" })).toEqual({ state: "finished", outcome: "success" });
+    expect(turns()).toHaveLength(1);
+    expect(finished()).toEqual([expect.objectContaining({ status: "succeeded", writes: { "graph.draft": cleanDraft() } })]);
+  }, 20_000);
+
   test("a refused draft is repaired in the same session: the repair names the problem, the fix is published", async () => {
     const { engine, turns, sessions, finished } = setup([renamed("quick-task")], cleanDraft());
     expect(await engine().start({ intent: "i" })).toEqual({ state: "finished", outcome: "success" });
