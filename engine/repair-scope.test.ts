@@ -229,7 +229,7 @@ describe("HOW-87: a rebase repair is briefed with only the repair's own changes"
     // the rebase is observed at render and logged: the target and both merge-bases, full shas
     const initSha = git(cwd, "rev-list", "--max-parents=0", "HEAD").trim();
     expect(scope.rebase).toEqual({ target: "origin/main", oldBase: initSha, newBase: git(cwd, "rev-parse", "origin/main").trim() });
-    expect(renders[1]!.suffix_version).toBe(13);
+    expect(renders[1]!.suffix_version).toBe(14);
     // reconstruction rebuilds the same briefing from the log
     const r = reconstructRender(dir, renders[1]!.rendered_hash)!;
     expect(r.verified).toBe(true);

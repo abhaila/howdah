@@ -46,9 +46,43 @@ describe("versioned suffix builders (system-map 0.1)", () => {
     expect(v1.outputContract([])).toBe(V1_SUMMARY_ONLY);
   });
 
-  test("the current version is 13 and buildOutputInstruction is its contract builder", () => {
-    expect(SUFFIX_VERSION).toBe(13);
+  test("the current version is 14 and buildOutputInstruction is its contract builder", () => {
+    expect(SUFFIX_VERSION).toBe(14);
     expect(buildOutputInstruction(["a", "b"])).toBe(V1_CONTRACT);
+  });
+
+  test("v14 (HOW-102) lists each typed write's kind and choices after v1's contract; untyped it is v13 byte for byte", () => {
+    const v13 = suffixBuilders(13)!;
+    const v14 = suffixBuilders(14)!;
+    const types = {
+      verdict: { kind: "choice" as const, choices: ["pass", "reject"] },
+      approved: { kind: "boolean" as const },
+      count: { kind: "number" as const },
+      summary: { kind: "text" as const },
+      label: { kind: "choice" as const },
+    };
+    const keys = ["verdict", "approved", "count", "summary", "label", "blob"];
+    // untyped, empty, or typing only keys the node does not write: exactly v13 (and v1)
+    expect(v14.outputContract(keys)).toBe(v13.outputContract(keys));
+    expect(v14.outputContract(keys, {})).toBe(v13.outputContract(keys));
+    expect(v14.outputContract(["a", "b"], { other: { kind: "number" } })).toBe(V1_CONTRACT);
+    expect(v14.outputContract([], types)).toBe(V1_SUMMARY_ONLY);
+    // v13 ignores types, so a pre-v14 render reconstructs unchanged
+    expect(v13.outputContract(keys, types)).toBe(v13.outputContract(keys));
+    expect(v14.outputContract(keys, types)).toBe(
+      v13.outputContract(keys) +
+        "\nEach value must have this type:\n" +
+        '- verdict: exactly one of "pass", "reject" (a JSON string, spelled exactly as shown)\n' +
+        "- approved: true or false (a JSON boolean, not a string)\n" +
+        "- count: a JSON number (not a string)\n" +
+        "- summary: text (not null)\n" +
+        "- label: a JSON string",
+    );
+    // the template line fake-claude and the repair turn read is unchanged
+    expect(v14.outputContract(keys, types)).toContain('{"outputs": {"verdict": <value>, "approved": <value>');
+    // assemblePrompt passes the types through
+    const assembled = assemblePrompt({ body: "B", skills: [], outputKeys: ["verdict"], outputTypes: { verdict: types.verdict }, suffixVersion: 14 });
+    expect(assembled).toBe("B" + v14.outputContract(["verdict"], { verdict: types.verdict }));
   });
 
   test("v8 (HOW-57) is v7 plus the STACKED briefing: everything else byte-identical, the briefing pinned literally", () => {

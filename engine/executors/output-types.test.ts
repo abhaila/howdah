@@ -14,6 +14,10 @@ import { Engine } from "../run";
 import { claudeExecutor } from "./claude";
 import { buildGraph, type GraphSpec } from "../../core/graph-spec";
 import { readLog } from "../../log/write";
+import { reconstructRender } from "../../prompts/library";
+import { checkWrites } from "./outputs";
+import { outputTypesFor } from "../../core/output-types";
+import { SUFFIX_VERSION } from "../../core/template";
 
 const FAKE = join(import.meta.dir, "fake-claude.ts");
 const ENV = ["FAKE_CLAUDE_SCRIPT", "FAKE_CLAUDE_REPAIR_OUTPUTS", "FAKE_CAPTURE", "FAKE_CLAUDE_ASK", "FAKE_CLAUDE_RATELIMIT"];
@@ -55,7 +59,7 @@ function run(first: unknown, repair?: unknown) {
     dir, promptsDir: prompts,
     executors: { agent: claudeExecutor({ attentionDir: join(dir, "a"), binary: FAKE, askPollMs: 20, notifiers: [] }) },
   });
-  return { engine, capture, path: join(dir, "run.jsonl") };
+  return { engine, capture, dir, path: join(dir, "run.jsonl") };
 }
 
 const entered = (path: string, node: string) =>
@@ -82,4 +86,34 @@ describe("HOW-102: an output that does not match its field's choices is repaired
     expect((res as { reason: string }).reason).toContain("output contract violation");
     expect(entered(path, "published")).toBe(false);
   }, 20_000);
+
+  test('"pass" the first time needs no repair turn and routes on it', async () => {
+    const { engine, capture, path } = run("pass");
+    const res = await engine.start({ goal: "the change" });
+    const turns = readFileSync(capture, "utf8").trim().split("\n");
+    expect(turns).toHaveLength(1);
+    expect(res).toEqual({ state: "finished", outcome: "success" });
+    expect(entered(path, "passed")).toBe(true);
+    expect(entered(path, "published")).toBe(false);
+  }, 20_000);
+
+  test("the contract the agent sees lists the field's choices, the render logs them, and it reconstructs VERIFIED", async () => {
+    const { engine, capture, dir, path } = run("pass");
+    await engine.start({ goal: "the change" });
+    const first = JSON.parse(readFileSync(capture, "utf8").trim().split("\n")[0]!) as string;
+    expect(first).toContain("Each value must have this type:");
+    expect(first).toContain('- verdict: exactly one of "pass", "reject" (a JSON string, spelled exactly as shown)');
+    const render = readLog(path).find((e) => e.type === "prompt-rendered");
+    expect(render).toMatchObject({ suffix_version: SUFFIX_VERSION, output_types: { verdict: { kind: "choice", choices: ["pass", "reject"] } } });
+    expect(render?.type === "prompt-rendered" && reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true, text: first });
+  }, 20_000);
+});
+
+describe("checkWrites (HOW-102): the type check runs first, through the existing refusal path", () => {
+  test("a mistyped write is refused before any domain rule, and only when types are given", () => {
+    const types = outputTypesFor(SPEC.fields, ["verdict"]);
+    expect(checkWrites({ verdict: "PASS" }, {}, { types })).toContain('verdict must be exactly one of "pass", "reject"');
+    expect(checkWrites({ verdict: "pass" }, {}, { types })).toBeNull();
+    expect(checkWrites({ verdict: "PASS" }, {})).toBeNull(); // no types (hand-written graph): today's behaviour
+  });
 });

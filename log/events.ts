@@ -326,6 +326,13 @@ export type RunEvent =
        * Absent when every live criterion passed or was waived, or the step does not disclose.
        */
       not_proven?: Array<{ id: string; text: string; reason: string }>;
+      /**
+       * HOW-102 (suffix v14): the kind and allowed values of each typed write this render's
+       * outputs contract listed (core/output-types.ts outputTypesFor over the graph's field
+       * registry) — a suffix input like `output_keys`, logged so reconstruction words the same
+       * types. Absent when no write was typed (a hand-written graph, json-only writes).
+       */
+      output_types?: Record<string, { kind: "text" | "choice" | "number" | "boolean" | "json"; choices?: string[] }>;
     }
   | {
       type: "chunk";

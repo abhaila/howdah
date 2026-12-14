@@ -19,6 +19,7 @@ import { REPRO_KEY, reproProblem } from "../../core/repro";
 import { asGraphsCatalog, GRAPH_DRAFT_KEY, GRAPHS_CATALOG_KEY } from "../../core/catalog";
 import { checkGraphDraft, type MaterialiseBodies } from "../../core/graph-spec";
 import { COPILOT_TURN_KEY, copilotTurnProblem } from "../../core/copilot";
+import { outputTypeProblem, type OutputTypes } from "../../core/output-types";
 
 /**
  * Asked as a follow-up turn when the final message arrived without the contract. Observed
@@ -58,6 +59,8 @@ export interface CheckDeps {
   materialise?: MaterialiseBodies;
   /** HOW-86: the shell commands this attempt ran, in full — a command row must match one */
   ranCommands?: readonly RanCommand[];
+  /** HOW-102: each typed write's kind and choices (core/output-types.ts) — the contract's types */
+  types?: OutputTypes;
 }
 
 /**
@@ -65,9 +68,13 @@ export interface CheckDeps {
  * (core/acceptance.ts) — the first list is all-failing, earlier rows survive, and a flip names
  * evidence that is real in this run, judged against what the node READ (its previous list, the
  * verify result, the captured screenshots). HOW-85: `repro` (core/repro.ts reproProblem). HOW-56 T5: `graph.draft` — see graphDraftProblem.
- * Null when every value may be accepted.
+ * HOW-102: FIRST, every typed write must fit its field's kind and choices ("PASS" for a
+ * pass/reject field is refused, never routed to an Otherwise edge) — the rules after it assume
+ * well-typed values. Null when every value may be accepted.
  */
 export function checkWrites(writes: Record<string, unknown>, reads: Record<string, unknown>, deps: CheckDeps = {}): string | null {
+  const mistyped = outputTypeProblem(writes, deps.types);
+  if (mistyped) return mistyped;
   const stacked = stackedPublicationProblem(writes, reads);
   if (stacked) return stacked;
   if (GRAPH_DRAFT_KEY in writes) return graphDraftProblem(writes[GRAPH_DRAFT_KEY], reads, deps);

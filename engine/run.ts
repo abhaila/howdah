@@ -73,6 +73,7 @@ import { basename } from "node:path";
 import { ContextStore } from "../core/context";
 import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
+import { outputTypesFor, type OutputTypes } from "../core/output-types";
 import { defaultHarness, fallbackWalk, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
 import { EventLog } from "../log/write";
 import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
@@ -136,6 +137,11 @@ export interface ExecArgs {
    * (already logged as prompt-rendered). Send it unchanged — never append (system-map 0.1).
    */
   renderedPrompt?: string;
+  /**
+   * agent nodes (HOW-102): each typed write's kind and choices, from the graph's field registry —
+   * the same types the rendered contract stated, so the outputs check refuses what does not fit
+   */
+  outputTypes?: OutputTypes;
   /** agent nodes: resolved execution config (run override → node → graph default) */
   agentConfig?: AgentConfig;
   effects: EffectsHandle;
@@ -1064,9 +1070,13 @@ export class Engine {
 
     let renderedPrompt: string | undefined;
     let agentConfig: AgentConfig | undefined;
+    let outputTypes: OutputTypes | undefined;
     if (def.kind === "agent") {
       agentConfig = this.resolveAgentConfig(def, nodeId);
-      renderedPrompt = this.renderPrompt(nodeId, def.prompt, visit, reads, Object.keys(def.writes ?? {}), agentConfig);
+      // HOW-102: the writes' types come from the spec's field registry, never from NodeDef.writes
+      // (shapeOf hashes those for the HOW-90 pin); a hand-written graph has none
+      outputTypes = outputTypesFor(this.graph.def.spec?.fields, Object.keys(def.writes ?? {}));
+      renderedPrompt = this.renderPrompt(nodeId, def.prompt, visit, reads, Object.keys(def.writes ?? {}), agentConfig, outputTypes);
     }
 
     const effects: EffectsHandle = {
@@ -1088,6 +1098,7 @@ export class Engine {
       runId: basename(this.opts.dir),
       log: this.log,
       reads, renderedPrompt, agentConfig, effects,
+      ...(outputTypes && Object.keys(outputTypes).length ? { outputTypes } : {}),
       ...(def.kind === "wait" && def.backoff?.length ? { waitStreak: waitStreak(this.log.read(), nodeId) } : {}),
       ...(def.kind === "agent" && this.graph.def.midTurnAsks === "refuse" ? { refuseAsks: true as const } : {}),
     });
@@ -1713,6 +1724,7 @@ export class Engine {
     reads: Record<string, unknown>,
     outputKeys: string[],
     config?: AgentConfig,
+    outputTypes?: OutputTypes,
   ): string {
     const raw = readFileSync(join(this.pinDir(), `${prompt}.md`), "utf8");
     const { frontmatter, body } = splitFrontMatter(raw);
@@ -1785,6 +1797,7 @@ export class Engine {
       stopResumeMessage: stopResume?.last_message,
       skills,
       outputKeys,
+      ...(outputTypes ? { outputTypes } : {}),
       suffixVersion: SUFFIX_VERSION,
     });
     const hash = renderedHash(finalRendered);
@@ -1817,6 +1830,7 @@ export class Engine {
       ...(stackedOn ? { stacked_on: stackedOn } : {}),
       ...(scope ? { repair_scope: scope } : {}),
       ...(unproven.length ? { not_proven: unproven } : {}),
+      ...(outputTypes && Object.keys(outputTypes).length ? { output_types: outputTypes } : {}),
     });
     return finalRendered;
   }

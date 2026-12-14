@@ -613,6 +613,8 @@ export function reconstructRender(runDir: string, renderedHashWanted: string): R
         ...(render.repair_scope ? { repairScope: render.repair_scope } : {}),
         // HOW-72: and the not-proven list the publish step was given
         ...(render.not_proven ? { notProven: render.not_proven } : {}),
+        // HOW-102 (v14): and the typed writes the contract listed (v1–v13 never logged any)
+        ...(render.output_types ? { outputTypes: render.output_types } : {}),
         skills: render.skills ?? [], outputKeys: render.output_keys ?? [], suffixVersion,
       });
     // [plain, ...jumps, ...replies] — never both: a jump clears any pending reply (replay.ts),
