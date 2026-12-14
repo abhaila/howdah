@@ -311,6 +311,30 @@ describe("workspace --verify", () => {
     expect(loadConfig(base).repos.api).toBeUndefined();
   });
 
+  test("HOW-15: `workspace setup` sets and clears the setup command, and refuses a Plain folder", async () => {
+    const base = mkdtempSync(join(tmpdir(), "howdah-cfg-"));
+    const dir = gitRepo();
+    expect((await cli(base, "workspace", "add", "api", dir)).code).toBe(0);
+    const set = await cli(base, "workspace", "setup", "api", "bun", "install", "--frozen-lockfile");
+    expect(set.code).toBe(0);
+    expect(set.stdout).toContain('setup command for "api": bun install --frozen-lockfile');
+    expect(loadConfig(base).repos.api).toEqual({ path: dir, setupCommand: "bun install --frozen-lockfile" });
+
+    const cleared = await cli(base, "workspace", "setup", "api");
+    expect(cleared.stdout).toContain('cleared the setup command for "api" — build steps will not be told one');
+    expect(loadConfig(base).repos.api).toEqual({ path: dir });
+
+    const plain = mkdtempSync(join(tmpdir(), "howdah-plain-"));
+    expect((await cli(base, "workspace", "add", "notes", plain)).code).toBe(0);
+    const refused = await cli(base, "workspace", "setup", "notes", "npm", "ci");
+    expect(refused.code).not.toBe(0);
+    expect(refused.stderr).toContain("has no worktree to set up");
+    expect(loadConfig(base).folders.notes).toEqual({ path: plain });
+
+    const usage = await cli(base, "workspace", "nonsense");
+    expect(usage.stderr).toContain("setup <name> [<cmd>]");
+  });
+
   test("splitVerifyFlag lifts the flag from anywhere", () => {
     expect(splitVerifyFlag(["add", "--verify", "make test", "api", "/p"])).toEqual({ rest: ["add", "api", "/p"], verify: "make test" });
     expect(splitVerifyFlag(["list"])).toEqual({ rest: ["list"] });

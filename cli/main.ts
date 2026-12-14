@@ -8,6 +8,7 @@
  *     --parent records which run launched this one (HOW-23) — lineage only, nothing routes on it
  *   howdah runs --json
  *   howdah reply <run-id> <text> [--kind skip|show-me|look-again]   (--kind: HOW-125, answers an asking step without words)
+ *   howdah reply <run-id>                       (HOW-28: no text, on a terminal: pick an AskUserQuestion's answer interactively)
  *   howdah resolve-effect <run-id> <effect> happened|not-happened [--node <node>]
  *   howdah graphs --json
  *
@@ -45,7 +46,7 @@ import { graphCatalog } from "../graphs/index";
 import { loadRegistry, catalogOf } from "../graphs/registry";
 import { materialiseBodies } from "../graphs/builder";
 import { promptSearchPath } from "../graphs/local";
-import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
+import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, setupCommandFor, setSetupCommand, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
 import { loadTuning } from "../config/tuning";
 import { normalizeRunName } from "../core/run-name";
 import { newRunId } from "../core/run-id";
@@ -54,7 +55,7 @@ import {
   readControl, writeControl, clearControl, interruptRunner, markPaused, abortRun, resolveReply, runnerAlive, supervisorShouldResume, jumpMissingReads, jumpRefusal, forceReleaseRunner,
   runnerHolder, raiseRunnerLock, raiseCorruptLog,
   approve, sendFeedback, pinComment, redesign, afterDecision, clearAsks, type DecisionResult,
-  resolveEffect, EFFECT_VERDICTS, type EffectVerdict,
+  resolveEffect, EFFECT_VERDICTS, type EffectVerdict, type ReplyResult,
 } from "../engine/control";
 
 const base = howdahHome();
@@ -88,6 +89,8 @@ function executors() {
         stuck: stuckThresholds(loadConfig(base)),
         // HOW-52: likewise the preview `evidence:screenshot` starts
         previewFor: (repoPath) => previewFor(loadConfig(base), repoPath),
+        // HOW-15: the setup command the build steps are told, read lazily like verify
+        setupCommandFor: (repoPath) => setupCommandFor(loadConfig(base), repoPath),
         // HOW-55: read per attempt, so an opt-in applies to the next agent, not the next runner
         inheritsUserSettings: (path) => inheritsUserSettings(loadConfig(base), path),
         // HOW-80: read per attempt, like HOW-55's opt-in
@@ -634,12 +637,42 @@ export async function replyCommand(runId: string, text: string, kind?: string): 
   const runDir = join(runsDir, runId);
   // HOW-125: `--kind` makes the reply a structured answer; the text (possibly empty) is its typed part
   const input = kind === undefined ? text : { text, answer: { kind, typed: text, drawn: "" } };
-  const result = resolveReply(runDir, input, { graphs: (await loadRegistry(base, ROOT)).graphs });
+  afterReply(runId, runDir, resolveReply(runDir, input, { graphs: (await loadRegistry(base, ROOT)).graphs }));
+}
+
+/** what follows an accepted reply, whichever way it was typed: clear the ring, wake the run */
+function afterReply(runId: string, runDir: string, result: ReplyResult): void {
   if (!result.ok) throw new Error(result.message);
   new AttentionCenter(join(base, "attention"), []).resolve(`${runId}:${result.node}:${result.visit}`);
   // if the runner died while parked, kick a resume so the answer takes effect
   if (!runnerAlive(runDir)) spawnResume(runId);
   console.log(result.rendered ? "replied — the retry will carry your reply" : "replied");
+}
+
+/**
+ * HOW-28: `reply <run>` with no text, on a terminal, while the run is asking an
+ * AskUserQuestion — pick the answer interactively (cli/ask-tui.ts). Returns false when the
+ * interactive path does not apply, so the caller takes the unchanged text path. Exits 130
+ * on a cancel, with nothing appended.
+ */
+export async function interactiveReplyCommand(runId: string): Promise<boolean> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+  const runDir = join(runsDir, runId);
+  const { interactiveReply, standingQuestions } = await import("./ask-tui");
+  if (!standingQuestions(runDir)) return false;
+  const r = await interactiveReply(runDir, (await loadRegistry(base, ROOT)).graphs, {
+    input: process.stdin,
+    write: (s) => process.stdout.write(s),
+    columns: process.stdout.columns || 80, // a pty with no size reports 0
+  });
+  if (r.kind === "not-a-question") return false;
+  if (r.kind === "cancelled") {
+    console.log("cancelled — nothing sent");
+    process.exit(130);
+  }
+  if (r.result.ok) console.log(r.summary);
+  afterReply(runId, runDir, r.result);
+  return true;
 }
 
 /**
@@ -768,7 +801,10 @@ if (import.meta.main) {
     } else if (verb === "reply") {
       // HOW-125: --kind answers an asking step's question without words (skip, show-me, look-again)
       const { value: kind, rest: args } = takeFlag(rest, "--kind");
-      await replyCommand(args[0] ?? "", args.slice(1).join(" "), kind);
+      // HOW-28: no text and no --kind on a terminal answers a question park interactively;
+      // text, --kind, a pipe or any other park is the unchanged text path
+      const interactive = args.length === 1 && kind === undefined && (await interactiveReplyCommand(args[0]!));
+      if (!interactive) await replyCommand(args[0] ?? "", args.slice(1).join(" "), kind);
     }
     else if (verb === "resolve-effect") {
       const { value: node, rest: args } = takeFlag(rest, "--node");
@@ -878,6 +914,13 @@ if (import.meta.main) {
         saveConfig(config, base);
         const now = config.repos[name]?.verifyCommand;
         console.log(now ? `verify command for "${name}": ${now}` : `cleared the verify command for "${name}" — verify:run will report not-checked`);
+      } else if (action === "setup" && name) {
+        // HOW-15: set (or, with no command, clear) the command that sets a fresh worktree up
+        // (install deps) — the build steps are told it; Howdah does not run it
+        setSetupCommand(config, name, positional.slice(2).join(" "));
+        saveConfig(config, base);
+        const now = config.repos[name]?.setupCommand;
+        console.log(now ? `setup command for "${name}": ${now}` : `cleared the setup command for "${name}" — build steps will not be told one`);
       } else if (action === "package-check" && name) {
         // HOW-57 (G10): set (or, with no command, clear) what `until: "package"` waits on
         setPackageCheck(config, name, positional.slice(2).join(" "));
@@ -929,7 +972,7 @@ if (import.meta.main) {
         console.log(`removed "${name}"`);
       } else if (action === "list" || action === undefined) {
         console.log(JSON.stringify({ repos: config.repos, folders: config.folders }, null, 2));
-      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>" --qa-ready-timeout <ms>] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
+      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | setup <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>" --qa-ready-timeout <ms>] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
     }
     else if (verb === "feature") {
       // HOW-114 (FC-1, R16): a Feature is born here or from the viewer's New feature, through

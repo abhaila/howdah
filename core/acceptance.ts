@@ -70,7 +70,9 @@
  * attempt made, and its output must appear in what that call printed — the executor records both
  * in full from the harness's own events (engine/executors/ran-commands.ts). An evaluator could
  * otherwise cite a command it never ran and an output it invented; with no record the row fails
- * closed. And the criteria are opened from the TICKET, before the author's plan exists
+ * closed. HOW-128: one leading `cd <this attempt's own cwd> &&` is dropped on either side too —
+ * a reviewer cited `cd <its worktree> && grep …` for the `grep …` it ran and was refused twice —
+ * and nothing else is; a refusal quotes the closest command the step did run. And the criteria are opened from the TICKET, before the author's plan exists
  * (implement-ticket `implementation.criteria`), so the contract is not the plan grading itself.
  *
  * Node-free: the viewer's Acceptance card reads rows through `asAcceptance`.
@@ -145,6 +147,12 @@ export interface AcceptanceContext {
    * closed, because "could not check" is not "checked".
    */
   commands?: readonly RanCommand[];
+  /**
+   * HOW-128: the directory this attempt's harness was spawned in. Only with it may a command
+   * row's leading `cd <this directory> &&` be read as the same command; absent, nothing is
+   * stripped (fail-closed).
+   */
+  cwd?: string;
 }
 
 /** HOW-86: one shell command an agent ran in this attempt, and everything it printed */
@@ -167,12 +175,61 @@ export function normaliseCommand(command: string): string {
   return squash(inner !== undefined ? inner : c);
 }
 
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * HOW-128: an already-normalised command without ONE leading `cd <cwd> && `, where `<cwd>` is
+ * this attempt's own working directory — literally, or in one matching pair of quotes, with at
+ * most one trailing slash. Nothing else is stripped: no other directory, no subdirectory, no `;`
+ * or `||`, no second `cd`, no `~` or realpath, no fuzzy matching. Unchanged with no cwd.
+ *
+ * Claude's Bash tool can carry a `cd` across calls, so the prefix is not strictly a no-op had the
+ * agent moved elsewhere — but the cited output is still checked against what the MATCHED command
+ * printed, so the evidence cannot be invented through it.
+ */
+export function stripOwnCd(command: string, cwd: string | undefined): string {
+  if (!cwd) return command;
+  const path = escapeRegExp(cwd.replace(/\/+$/, ""));
+  const re = new RegExp(`^cd (?:${path}/?|'${path}/?'|"${path}/?") && (?=\\S)`);
+  return command.replace(re, "");
+}
+
+/** edit distance — used ONLY to word a refusal, never to accept */
+function levenshtein(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++)
+      cur[j] = Math.min((prev[j] ?? 0) + 1, (cur[j - 1] ?? 0) + 1, (prev[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length] ?? 0;
+}
+
+/** HOW-128: the ran command nearest the cited one (first-run order breaks ties), for the refusal */
+function closestRan(cited: string, ran: readonly RanCommand[], cwd: string | undefined): string | undefined {
+  const target = cited.slice(0, 300);
+  let best: { command: string; d: number } | undefined;
+  for (const r of ran) {
+    const d = levenshtein(target, stripOwnCd(normaliseCommand(r.command), cwd).slice(0, 300));
+    if (!best || d < best.d) best = { command: r.command, d };
+  }
+  return best?.command;
+}
+
 /** HOW-86: why a cited command and output are not what this attempt actually ran, or null */
-function commandEvidenceProblem(where: string, command: string, output: string, ran: readonly RanCommand[] | undefined): string | null {
+function commandEvidenceProblem(where: string, command: string, output: string, ran: readonly RanCommand[] | undefined, cwd: string | undefined): string | null {
   if (!ran) return `${where} cites a command, which cannot be checked: this step's tool calls were not available — leave it false`;
-  const cmd = normaliseCommand(command);
-  const same = ran.filter((r) => normaliseCommand(r.command) === cmd);
-  if (same.length === 0) return `${where} cites command "${clip(command)}", which you did not run in this step — run it, then cite it exactly as you ran it`;
+  const comparable = (c: string): string => stripOwnCd(normaliseCommand(c), cwd);
+  const cmd = comparable(command);
+  const same = ran.filter((r) => comparable(r.command) === cmd);
+  if (same.length === 0) {
+    // HOW-128: name what WAS run, so the same-session repair turn can cite it instead of repeating the error
+    const closest = closestRan(cmd, ran, cwd);
+    return closest === undefined
+      ? `${where} cites command "${clip(command)}", which you did not run in this step — you ran no shell commands in this step; run it, then cite it exactly as you ran it`
+      : `${where} cites command "${clip(command)}", which you did not run in this step — the closest command you ran in this step is "${clip(closest)}"; cite exactly a command you ran (or run it first)`;
+  }
   const out = squash(output);
   if (!same.some((r) => squash(r.output).includes(out)))
     return `${where} cites output that is not in what "${clip(command)}" printed — quote it verbatim from the tool result`;
@@ -203,7 +260,7 @@ function evidenceProblem(row: AcceptanceRow, ctx: AcceptanceContext): string | n
     case "command": {
       if (typeof ev.command !== "string" || !ev.command.trim() || typeof ev.output !== "string" || !ev.output.trim())
         return `${where} cites a command without both the command and the output it gave`;
-      return commandEvidenceProblem(where, ev.command, ev.output, ctx.commands);
+      return commandEvidenceProblem(where, ev.command, ev.output, ctx.commands, ctx.cwd);
     }
     default:
       return `${where} cites evidence of an unknown kind "${String((ev as { kind?: unknown }).kind)}" — use verify.result, screenshot or command`;

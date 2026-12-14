@@ -1,0 +1,2874 @@
+{
+  "implement-slice": {
+    "name": "implement-slice",
+    "description": "Design a vertical slice on the code map, get it approved, build it and verify it against the design",
+    "defaults": {
+      "permissionMode": "auto"
+    },
+    "entry": "create_worktree",
+    "inputs": [
+      "goal",
+      "work"
+    ],
+    "nodes": {
+      "cleanup_closed": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_merged": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_pending": {
+        "kind": "terminal",
+        "outcome": "failed",
+        "label": "Worktree retained to preserve local work",
+        "writes": {}
+      },
+      "closed": {
+        "kind": "terminal",
+        "outcome": "aborted",
+        "writes": {}
+      },
+      "complete": {
+        "kind": "terminal",
+        "outcome": "success",
+        "writes": {}
+      },
+      "complete_ticket": {
+        "kind": "agent",
+        "prompt": "complete_ticket",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary"
+        ],
+        "writes": {
+          "completion_summary": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "create_worktree": {
+        "kind": "worktree",
+        "action": "create",
+        "writes": {
+          "worktree.preview_command": {
+            "scope": "sticky"
+          },
+          "worktree.setup_command": {
+            "scope": "sticky"
+          },
+          "worktree.verify_command": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "delivery.address_reviews": {
+        "kind": "agent",
+        "prompt": "slice.address_reviews",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings",
+          "slice.ghosts",
+          "slice.drift",
+          "pr.review_activity"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {},
+        "class": "delivery"
+      },
+      "delivery.drift": {
+        "kind": "command",
+        "run": "map:drift --since delivery.publish",
+        "reads": [
+          "slice.ghosts",
+          "map.base",
+          "map.after"
+        ],
+        "writes": {
+          "slice.drift": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.drift_revision": {
+        "kind": "command",
+        "run": "map:drift --since delivery.publish",
+        "reads": [
+          "slice.ghosts",
+          "map.base",
+          "map.after"
+        ],
+        "writes": {
+          "slice.drift": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.fix_ci": {
+        "kind": "agent",
+        "prompt": "slice.fix_ci",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings",
+          "slice.ghosts",
+          "slice.drift"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.probe_pr": {
+        "kind": "command",
+        "run": "probe:pr",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {
+          "pr.review_activity": {
+            "scope": "per-visit"
+          },
+          "pr.state": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.publish": {
+        "kind": "agent",
+        "prompt": "delivery.publish",
+        "reads": [
+          "goal",
+          "work",
+          "verify.result"
+        ],
+        "writes": {
+          "publication_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "delivery",
+        "maxVisits": 5,
+        "changesFiles": false
+      },
+      "delivery.reextract": {
+        "kind": "command",
+        "run": "map:reextract",
+        "reads": [
+          "map.base"
+        ],
+        "writes": {
+          "map.after": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.reextract_revision": {
+        "kind": "command",
+        "run": "map:reextract",
+        "reads": [
+          "map.base"
+        ],
+        "writes": {
+          "map.after": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.repair_check": {
+        "kind": "command",
+        "run": "repair:changed",
+        "reads": [
+          "repair_summary"
+        ],
+        "writes": {
+          "repair.changed": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.resolve_conflicts": {
+        "kind": "agent",
+        "prompt": "slice.resolve_conflicts",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "slice.ghosts",
+          "slice.drift"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.review_repairs": {
+        "kind": "agent",
+        "prompt": "slice.review_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "verify.result",
+          "slice.ghosts",
+          "slice.drift"
+        ],
+        "writes": {
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "reviewsWorkOf": [
+          "delivery.resolve_conflicts",
+          "delivery.fix_ci",
+          "delivery.address_reviews",
+          "delivery.revise_repairs"
+        ],
+        "class": "delivery"
+      },
+      "delivery.revise_repairs": {
+        "kind": "agent",
+        "prompt": "slice.revise_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "review_verdict",
+          "review_findings",
+          "slice.ghosts",
+          "slice.drift"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "delivery",
+        "maxVisits": 3
+      },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.wait": {
+        "kind": "wait",
+        "duration": "5m",
+        "class": "delivery",
+        "writes": {}
+      },
+      "implementation.implement": {
+        "kind": "agent",
+        "prompt": "slice.implement",
+        "requires": {
+          "approvalOf": "slice.approve"
+        },
+        "reads": [
+          "goal",
+          "work",
+          "slice.ghosts",
+          "slice.approval",
+          "slice.drift",
+          "review_findings",
+          "worktree.verify_command",
+          "worktree.setup_command",
+          "worktree.preview_command"
+        ],
+        "writes": {
+          "implementation_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "class": "implementation"
+      },
+      "implementation.local_review": {
+        "kind": "agent",
+        "prompt": "slice.local_review",
+        "reads": [
+          "goal",
+          "work",
+          "slice.ghosts",
+          "implementation_summary",
+          "slice.drift",
+          "verify.result"
+        ],
+        "writes": {
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "map.drift": {
+        "kind": "command",
+        "run": "map:drift",
+        "reads": [
+          "slice.ghosts",
+          "map.base",
+          "map.after"
+        ],
+        "writes": {
+          "slice.drift": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "map"
+      },
+      "map.extract": {
+        "kind": "command",
+        "run": "map:extract",
+        "reads": [
+          "goal",
+          "work"
+        ],
+        "writes": {
+          "map.base": {
+            "scope": "sticky"
+          },
+          "map.neighbourhood": {
+            "scope": "sticky"
+          },
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "slice.drift": {
+            "scope": "per-visit"
+          }
+        },
+        "maxVisits": 5,
+        "class": "map"
+      },
+      "map.reextract": {
+        "kind": "command",
+        "run": "map:reextract",
+        "reads": [
+          "map.base"
+        ],
+        "writes": {
+          "map.after": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "map"
+      },
+      "slice.approve": {
+        "kind": "approval",
+        "proposal": "slice.ghosts",
+        "base": "map.base",
+        "decision": "slice.approval",
+        "feedback": "slice.feedback",
+        "redesignTo": "map.extract",
+        "class": "slice",
+        "writes": {}
+      },
+      "slice.propose": {
+        "kind": "agent",
+        "prompt": "slice.propose",
+        "readOnly": true,
+        "reads": [
+          "goal",
+          "work",
+          "map.base",
+          "map.neighbourhood",
+          "slice.feedback"
+        ],
+        "writes": {
+          "slice.ghosts": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "slice"
+      },
+      "verify.run": {
+        "kind": "command",
+        "run": "verify:run",
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
+      }
+    },
+    "edges": [
+      {
+        "from": "create_worktree",
+        "to": "map.extract"
+      },
+      {
+        "from": "map.extract",
+        "to": "slice.propose"
+      },
+      {
+        "from": "slice.propose",
+        "to": "slice.approve"
+      },
+      {
+        "from": "slice.approve",
+        "to": "implementation.implement",
+        "label": "slice.approval == 'approved'",
+        "reads": [
+          "slice.approval"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "slice.approve",
+        "to": "slice.propose",
+        "label": "slice.approval == 'feedback'",
+        "reads": [
+          "slice.approval"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "slice.approve",
+        "to": "map.extract",
+        "label": "slice.approval == 'stale'",
+        "reads": [
+          "slice.approval"
+        ],
+        "rank": 2,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.implement",
+        "to": "map.reextract"
+      },
+      {
+        "from": "map.reextract",
+        "to": "map.drift"
+      },
+      {
+        "from": "map.drift",
+        "to": "verify.run"
+      },
+      {
+        "from": "verify.run",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "implementation.implement",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "delivery.publish",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
+        "from": "delivery.auto_merge",
+        "to": "delivery.probe_pr"
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "complete_ticket",
+        "label": "pr.state == 'MERGED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "cleanup_closed",
+        "label": "pr.state == 'CLOSED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.resolve_conflicts",
+        "label": "pr.state == 'CONFLICTS'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 2,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.address_reviews",
+        "label": "pr.state == 'CHANGES_REQUIRED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 3,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.fix_ci",
+        "label": "pr.state == 'CI_FAILED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 4,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.wait"
+      },
+      {
+        "from": "delivery.address_reviews",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.fix_ci",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.resolve_conflicts",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.wait",
+        "label": "repair.changed == false",
+        "reads": [
+          "repair.changed"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.revise_repairs",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.publish",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.wait",
+        "to": "delivery.probe_pr"
+      },
+      {
+        "from": "complete_ticket",
+        "to": "cleanup_merged"
+      },
+      {
+        "from": "cleanup_merged",
+        "to": "complete",
+        "label": "worktree.clean == true",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup_merged",
+        "to": "cleanup_pending"
+      },
+      {
+        "from": "cleanup_closed",
+        "to": "closed",
+        "label": "worktree.clean == true",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup_closed",
+        "to": "cleanup_pending"
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
+        "to": "delivery.reextract"
+      },
+      {
+        "from": "delivery.reextract",
+        "to": "delivery.drift"
+      },
+      {
+        "from": "delivery.drift",
+        "to": "delivery.revise_repairs",
+        "label": "slice.drift has new problems (missing / changed-unexpectedly / still-present / unchanged)",
+        "reads": [
+          "slice.drift"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.drift",
+        "to": "delivery.review_repairs"
+      },
+      {
+        "from": "delivery.revise_repairs",
+        "to": "delivery.reextract_revision"
+      },
+      {
+        "from": "delivery.reextract_revision",
+        "to": "delivery.drift_revision"
+      },
+      {
+        "from": "delivery.drift_revision",
+        "to": "delivery.revise_repairs",
+        "label": "slice.drift has new problems (missing / changed-unexpectedly / still-present / unchanged)",
+        "reads": [
+          "slice.drift"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.drift_revision",
+        "to": "delivery.publish"
+      }
+    ]
+  },
+  "implement-stacked": {
+    "name": "implement-stacked",
+    "description": "Deliver one ticket stacked on the slices it depends on: wait for them, branch from the base, restack as it moves",
+    "defaults": {
+      "permissionMode": "auto"
+    },
+    "entry": "deps.await",
+    "inputs": [
+      "deps",
+      "goal",
+      "work"
+    ],
+    "optionalInputs": {
+      "feature": "",
+      "qa_case": ""
+    },
+    "nodes": {
+      "cleanup_closed": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_merged": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_pending": {
+        "kind": "terminal",
+        "outcome": "failed",
+        "label": "Worktree retained to preserve local work",
+        "writes": {}
+      },
+      "closed": {
+        "kind": "terminal",
+        "outcome": "aborted",
+        "writes": {}
+      },
+      "complete": {
+        "kind": "terminal",
+        "outcome": "success",
+        "writes": {}
+      },
+      "complete_ticket": {
+        "kind": "agent",
+        "prompt": "complete_ticket",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary"
+        ],
+        "writes": {
+          "completion_summary": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "create_worktree": {
+        "kind": "worktree",
+        "action": "create",
+        "reads": [
+          "deps.base",
+          "deps.base_tip"
+        ],
+        "writes": {
+          "worktree.preview_command": {
+            "scope": "sticky"
+          },
+          "worktree.preview_paths": {
+            "scope": "sticky"
+          },
+          "worktree.setup_command": {
+            "scope": "sticky"
+          },
+          "worktree.verify_command": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "delivery.address_reviews": {
+        "kind": "agent",
+        "prompt": "delivery.address_reviews",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings",
+          "pr.review_activity"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary",
+          "deps.prs"
+        ],
+        "writes": {},
+        "class": "delivery"
+      },
+      "delivery.fix_ci": {
+        "kind": "agent",
+        "prompt": "delivery.fix_ci",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.probe_pr": {
+        "kind": "command",
+        "run": "probe:pr",
+        "reads": [
+          "publication_summary",
+          "deps.prs"
+        ],
+        "writes": {
+          "pr.approved": {
+            "scope": "per-visit"
+          },
+          "pr.review_activity": {
+            "scope": "per-visit"
+          },
+          "pr.state": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.publish": {
+        "kind": "agent",
+        "prompt": "stacked.publish_qa",
+        "reads": [
+          "goal",
+          "work",
+          "acceptance",
+          "verify.result",
+          "qa_case",
+          "qa.result",
+          "deps.base",
+          "deps.prs"
+        ],
+        "writes": {
+          "publication_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 5,
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.repair_check": {
+        "kind": "command",
+        "run": "repair:changed",
+        "reads": [
+          "repair_summary"
+        ],
+        "writes": {
+          "repair.changed": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.resolve_conflicts": {
+        "kind": "agent",
+        "prompt": "delivery.resolve_conflicts",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.resolve_restack": {
+        "kind": "agent",
+        "prompt": "stacked.resolve_restack",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "restack.conflict"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "class": "delivery"
+      },
+      "delivery.restack": {
+        "kind": "command",
+        "run": "git:restack",
+        "reads": [
+          "deps.base",
+          "deps.base_merged",
+          "pr.approved",
+          "publication_summary"
+        ],
+        "writes": {
+          "deps.base": {
+            "scope": "sticky",
+            "description": "the branch this run is stacked on (\"\" when it is not)"
+          },
+          "deps.base_tip": {
+            "scope": "sticky",
+            "description": "the commit this run's work starts after"
+          },
+          "restack.conflict": {
+            "scope": "per-visit",
+            "description": "the exact git rebase --onto command, when a restack conflicted"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.review_repairs": {
+        "kind": "agent",
+        "prompt": "delivery.review_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "verify.result"
+        ],
+        "writes": {
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "reviewsWorkOf": [
+          "delivery.resolve_conflicts",
+          "delivery.fix_ci",
+          "delivery.address_reviews",
+          "delivery.revise_repairs"
+        ],
+        "class": "delivery"
+      },
+      "delivery.revise_repairs": {
+        "kind": "agent",
+        "prompt": "delivery.revise_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "class": "delivery"
+      },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.wait": {
+        "kind": "wait",
+        "duration": "5m",
+        "class": "delivery",
+        "writes": {}
+      },
+      "deps.await": {
+        "kind": "command",
+        "run": "runs:await",
+        "reads": [
+          "deps"
+        ],
+        "writes": {
+          "deps.base": {
+            "scope": "sticky",
+            "description": "the branch this run is stacked on (\"\" when it is not)"
+          },
+          "deps.base_tip": {
+            "scope": "sticky",
+            "description": "the commit this run's work starts after"
+          },
+          "deps.prs": {
+            "scope": "sticky",
+            "description": "every PR of the slices this one depends on — never this run's"
+          },
+          "deps.ready": {
+            "scope": "per-visit"
+          },
+          "deps.waiting": {
+            "scope": "per-visit",
+            "description": "what this run is waiting on, in words"
+          }
+        },
+        "class": "deps"
+      },
+      "deps.probe": {
+        "kind": "command",
+        "run": "runs:await",
+        "reads": [
+          "deps",
+          "deps.base",
+          "publication_summary"
+        ],
+        "writes": {
+          "deps.base_merged": {
+            "scope": "per-visit"
+          },
+          "deps.base_moved": {
+            "scope": "per-visit"
+          },
+          "deps.restack": {
+            "scope": "per-visit",
+            "description": "the base merged, or moved while this PR is unapproved"
+          }
+        },
+        "class": "delivery"
+      },
+      "deps.wait": {
+        "kind": "wait",
+        "duration": "5m",
+        "backoff": [
+          "15m",
+          "30m"
+        ],
+        "class": "deps",
+        "writes": {}
+      },
+      "implementation.criteria": {
+        "kind": "agent",
+        "prompt": "ticket.criteria",
+        "reads": [
+          "goal",
+          "work",
+          "worktree.verify_command",
+          "worktree.preview_paths"
+        ],
+        "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.evidence": {
+        "kind": "command",
+        "run": "evidence:screenshot",
+        "reads": [],
+        "writes": {
+          "evidence.items": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.implement": {
+        "kind": "agent",
+        "prompt": "implementation.implement",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command",
+          "worktree.setup_command",
+          "worktree.preview_command"
+        ],
+        "writes": {
+          "implementation_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.implement_review": {
+        "kind": "agent",
+        "prompt": "implementation.implement_review",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "implementation_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.local_review": {
+        "kind": "agent",
+        "prompt": "ticket.local_review_qa",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "verify.result",
+          "evidence.items",
+          "acceptance",
+          "qa_case",
+          "qa.result"
+        ],
+        "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          },
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.plan": {
+        "kind": "agent",
+        "prompt": "implementation.plan",
+        "reads": [
+          "goal",
+          "work"
+        ],
+        "writes": {
+          "implementation_plan": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.plan_review": {
+        "kind": "agent",
+        "prompt": "implementation.plan_review",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "implementation_plan": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "changesFiles": false,
+        "class": "implementation"
+      },
+      "implementation.report": {
+        "kind": "agent",
+        "prompt": "implementation.report",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "feature"
+        ],
+        "writes": {
+          "change_map": {
+            "scope": "sticky"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.reproduce": {
+        "kind": "agent",
+        "prompt": "implementation.reproduce",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command"
+        ],
+        "writes": {
+          "repro": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "qa.replay": {
+        "kind": "command",
+        "run": "qa:replay",
+        "reads": [
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "qa.run": {
+        "kind": "agent",
+        "prompt": "qa.run",
+        "reads": [
+          "goal",
+          "work",
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "browser": true,
+        "class": "implementation"
+      },
+      "verify.run": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [
+          "repro"
+        ],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
+      }
+    },
+    "edges": [
+      {
+        "from": "deps.await",
+        "to": "create_worktree",
+        "label": "deps.ready == true",
+        "reads": [
+          "deps.ready"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "deps.await",
+        "to": "deps.wait"
+      },
+      {
+        "from": "deps.wait",
+        "to": "deps.await"
+      },
+      {
+        "from": "create_worktree",
+        "to": "implementation.criteria"
+      },
+      {
+        "from": "implementation.criteria",
+        "to": "implementation.plan"
+      },
+      {
+        "from": "implementation.plan",
+        "to": "implementation.reproduce"
+      },
+      {
+        "from": "implementation.reproduce",
+        "to": "implementation.implement"
+      },
+      {
+        "from": "implementation.implement",
+        "to": "verify.run"
+      },
+      {
+        "from": "verify.run",
+        "to": "implementation.evidence"
+      },
+      {
+        "from": "implementation.evidence",
+        "to": "qa.replay"
+      },
+      {
+        "from": "qa.replay",
+        "to": "qa.run",
+        "label": "qa.result.status == 'pending'",
+        "reads": [
+          "qa.result"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "qa.replay",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "qa.run",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "implementation.plan_review",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "implementation.report",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.report",
+        "to": "delivery.publish"
+      },
+      {
+        "from": "implementation.plan_review",
+        "to": "implementation.implement_review"
+      },
+      {
+        "from": "implementation.implement_review",
+        "to": "verify.run"
+      },
+      {
+        "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.restack",
+        "label": "deps.restack == true",
+        "reads": [
+          "deps.restack"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "complete_ticket",
+        "label": "pr.state == 'MERGED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "cleanup_closed",
+        "label": "pr.state == 'CLOSED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 2,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.resolve_conflicts",
+        "label": "pr.state == 'CONFLICTS'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 3,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.address_reviews",
+        "label": "pr.state == 'CHANGES_REQUIRED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 4,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.fix_ci",
+        "label": "pr.state == 'CI_FAILED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 5,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.wait"
+      },
+      {
+        "from": "delivery.address_reviews",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.fix_ci",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.resolve_conflicts",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.wait",
+        "label": "repair.changed == false",
+        "reads": [
+          "repair.changed"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
+        "to": "delivery.review_repairs"
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.revise_repairs",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.publish",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.revise_repairs",
+        "to": "delivery.publish"
+      },
+      {
+        "from": "complete_ticket",
+        "to": "cleanup_merged"
+      },
+      {
+        "from": "cleanup_merged",
+        "to": "complete",
+        "label": "worktree.clean == true",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup_merged",
+        "to": "cleanup_pending"
+      },
+      {
+        "from": "cleanup_closed",
+        "to": "closed",
+        "label": "worktree.clean == true",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup_closed",
+        "to": "cleanup_pending"
+      },
+      {
+        "from": "delivery.auto_merge",
+        "to": "deps.probe"
+      },
+      {
+        "from": "delivery.wait",
+        "to": "deps.probe"
+      },
+      {
+        "from": "deps.probe",
+        "to": "delivery.probe_pr"
+      },
+      {
+        "from": "delivery.restack",
+        "to": "delivery.resolve_restack",
+        "label": "restack.conflict is set",
+        "reads": [
+          "restack.conflict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.restack",
+        "to": "delivery.wait"
+      },
+      {
+        "from": "delivery.resolve_restack",
+        "to": "delivery.verify"
+      }
+    ]
+  },
+  "implement-ticket": {
+    "name": "implement-ticket",
+    "description": "Deliver one ticket through reviewed implementation and a merged PR",
+    "defaults": {
+      "permissionMode": "auto"
+    },
+    "entry": "create_worktree",
+    "inputs": [
+      "goal",
+      "work"
+    ],
+    "optionalInputs": {
+      "feature": "",
+      "qa_case": ""
+    },
+    "nodes": {
+      "cleanup_closed": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_merged": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_pending": {
+        "kind": "terminal",
+        "outcome": "failed",
+        "label": "Worktree retained to preserve local work",
+        "writes": {}
+      },
+      "closed": {
+        "kind": "terminal",
+        "outcome": "aborted",
+        "writes": {}
+      },
+      "complete": {
+        "kind": "terminal",
+        "outcome": "success",
+        "writes": {}
+      },
+      "complete_ticket": {
+        "kind": "agent",
+        "prompt": "complete_ticket",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary"
+        ],
+        "writes": {
+          "completion_summary": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "create_worktree": {
+        "kind": "worktree",
+        "action": "create",
+        "writes": {
+          "worktree.preview_command": {
+            "scope": "sticky"
+          },
+          "worktree.preview_paths": {
+            "scope": "sticky"
+          },
+          "worktree.setup_command": {
+            "scope": "sticky"
+          },
+          "worktree.verify_command": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "delivery.address_reviews": {
+        "kind": "agent",
+        "prompt": "delivery.address_reviews",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings",
+          "pr.review_activity"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {},
+        "class": "delivery"
+      },
+      "delivery.fix_ci": {
+        "kind": "agent",
+        "prompt": "delivery.fix_ci",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.probe_pr": {
+        "kind": "command",
+        "run": "probe:pr",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {
+          "pr.review_activity": {
+            "scope": "per-visit"
+          },
+          "pr.state": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.publish": {
+        "kind": "agent",
+        "prompt": "delivery.publish_qa",
+        "reads": [
+          "goal",
+          "work",
+          "acceptance",
+          "verify.result",
+          "qa_case",
+          "qa.result"
+        ],
+        "writes": {
+          "publication_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 5,
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.repair_check": {
+        "kind": "command",
+        "run": "repair:changed",
+        "reads": [
+          "repair_summary"
+        ],
+        "writes": {
+          "repair.changed": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.resolve_conflicts": {
+        "kind": "agent",
+        "prompt": "delivery.resolve_conflicts",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.review_repairs": {
+        "kind": "agent",
+        "prompt": "delivery.review_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "verify.result"
+        ],
+        "writes": {
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "reviewsWorkOf": [
+          "delivery.resolve_conflicts",
+          "delivery.fix_ci",
+          "delivery.address_reviews",
+          "delivery.revise_repairs"
+        ],
+        "class": "delivery"
+      },
+      "delivery.revise_repairs": {
+        "kind": "agent",
+        "prompt": "delivery.revise_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "class": "delivery"
+      },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.wait": {
+        "kind": "wait",
+        "duration": "5m",
+        "class": "delivery",
+        "writes": {}
+      },
+      "implementation.criteria": {
+        "kind": "agent",
+        "prompt": "ticket.criteria",
+        "reads": [
+          "goal",
+          "work",
+          "worktree.verify_command",
+          "worktree.preview_paths"
+        ],
+        "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.evidence": {
+        "kind": "command",
+        "run": "evidence:screenshot",
+        "reads": [],
+        "writes": {
+          "evidence.items": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.implement": {
+        "kind": "agent",
+        "prompt": "implementation.implement",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command",
+          "worktree.setup_command",
+          "worktree.preview_command"
+        ],
+        "writes": {
+          "implementation_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.implement_review": {
+        "kind": "agent",
+        "prompt": "implementation.implement_review",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "implementation_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.local_review": {
+        "kind": "agent",
+        "prompt": "ticket.local_review_qa",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "verify.result",
+          "evidence.items",
+          "acceptance",
+          "qa_case",
+          "qa.result"
+        ],
+        "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          },
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.plan": {
+        "kind": "agent",
+        "prompt": "implementation.plan",
+        "reads": [
+          "goal",
+          "work"
+        ],
+        "writes": {
+          "implementation_plan": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.plan_review": {
+        "kind": "agent",
+        "prompt": "implementation.plan_review",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "implementation_plan": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "changesFiles": false,
+        "class": "implementation"
+      },
+      "implementation.report": {
+        "kind": "agent",
+        "prompt": "implementation.report",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "feature"
+        ],
+        "writes": {
+          "change_map": {
+            "scope": "sticky"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.reproduce": {
+        "kind": "agent",
+        "prompt": "implementation.reproduce",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command"
+        ],
+        "writes": {
+          "repro": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "qa.replay": {
+        "kind": "command",
+        "run": "qa:replay",
+        "reads": [
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "qa.run": {
+        "kind": "agent",
+        "prompt": "qa.run",
+        "reads": [
+          "goal",
+          "work",
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "browser": true,
+        "class": "implementation"
+      },
+      "verify.run": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [
+          "repro"
+        ],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
+      }
+    },
+    "edges": [
+      {
+        "from": "create_worktree",
+        "to": "implementation.criteria"
+      },
+      {
+        "from": "implementation.criteria",
+        "to": "implementation.plan"
+      },
+      {
+        "from": "implementation.plan",
+        "to": "implementation.reproduce"
+      },
+      {
+        "from": "implementation.reproduce",
+        "to": "implementation.implement"
+      },
+      {
+        "from": "implementation.implement",
+        "to": "verify.run"
+      },
+      {
+        "from": "verify.run",
+        "to": "implementation.evidence"
+      },
+      {
+        "from": "implementation.evidence",
+        "to": "qa.replay"
+      },
+      {
+        "from": "qa.replay",
+        "to": "qa.run",
+        "label": "qa.result.status == 'pending'",
+        "reads": [
+          "qa.result"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "qa.replay",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "qa.run",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "implementation.plan_review",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "implementation.report",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.report",
+        "to": "delivery.publish"
+      },
+      {
+        "from": "implementation.plan_review",
+        "to": "implementation.implement_review"
+      },
+      {
+        "from": "implementation.implement_review",
+        "to": "verify.run"
+      },
+      {
+        "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
+        "from": "delivery.auto_merge",
+        "to": "delivery.probe_pr"
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "complete_ticket",
+        "label": "pr.state == 'MERGED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "cleanup_closed",
+        "label": "pr.state == 'CLOSED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.resolve_conflicts",
+        "label": "pr.state == 'CONFLICTS'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 2,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.address_reviews",
+        "label": "pr.state == 'CHANGES_REQUIRED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 3,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.fix_ci",
+        "label": "pr.state == 'CI_FAILED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 4,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.wait"
+      },
+      {
+        "from": "delivery.address_reviews",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.fix_ci",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.resolve_conflicts",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.wait",
+        "label": "repair.changed == false",
+        "reads": [
+          "repair.changed"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
+        "to": "delivery.review_repairs"
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.revise_repairs",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.publish",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.revise_repairs",
+        "to": "delivery.publish"
+      },
+      {
+        "from": "delivery.wait",
+        "to": "delivery.probe_pr"
+      },
+      {
+        "from": "complete_ticket",
+        "to": "cleanup_merged"
+      },
+      {
+        "from": "cleanup_merged",
+        "to": "complete",
+        "label": "worktree.clean == true",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup_merged",
+        "to": "cleanup_pending"
+      },
+      {
+        "from": "cleanup_closed",
+        "to": "closed",
+        "label": "worktree.clean == true",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup_closed",
+        "to": "cleanup_pending"
+      }
+    ]
+  },
+  "improve-codebase": {
+    "name": "improve-codebase",
+    "description": "Continuously discover and deliver one worthwhile codebase improvement at a time",
+    "defaults": {
+      "permissionMode": "auto"
+    },
+    "entry": "discover",
+    "inputs": [
+      "goal"
+    ],
+    "cycleStart": "discover",
+    "nodes": {
+      "cleanup": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "outcome": {
+            "scope": "per-visit"
+          },
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_wait": {
+        "kind": "wait",
+        "duration": "5m",
+        "writes": {}
+      },
+      "create_worktree": {
+        "kind": "worktree",
+        "action": "create",
+        "writes": {
+          "worktree.preview_command": {
+            "scope": "sticky"
+          },
+          "worktree.preview_paths": {
+            "scope": "sticky"
+          },
+          "worktree.setup_command": {
+            "scope": "sticky"
+          },
+          "worktree.verify_command": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "delivery.address_reviews": {
+        "kind": "agent",
+        "prompt": "delivery.address_reviews",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings",
+          "pr.review_activity"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.auto_merge": {
+        "kind": "command",
+        "run": "pr:auto-merge",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {},
+        "class": "delivery"
+      },
+      "delivery.fix_ci": {
+        "kind": "agent",
+        "prompt": "delivery.fix_ci",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.probe_pr": {
+        "kind": "command",
+        "run": "probe:pr",
+        "reads": [
+          "publication_summary"
+        ],
+        "writes": {
+          "pr.review_activity": {
+            "scope": "per-visit"
+          },
+          "pr.state": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.publish": {
+        "kind": "agent",
+        "prompt": "delivery.publish",
+        "reads": [
+          "goal",
+          "work",
+          "acceptance",
+          "verify.result"
+        ],
+        "writes": {
+          "publication_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 5,
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.repair_check": {
+        "kind": "command",
+        "run": "repair:changed",
+        "reads": [
+          "repair_summary"
+        ],
+        "writes": {
+          "repair.changed": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.resolve_conflicts": {
+        "kind": "agent",
+        "prompt": "delivery.resolve_conflicts",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "class": "delivery"
+      },
+      "delivery.review_repairs": {
+        "kind": "agent",
+        "prompt": "delivery.review_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "verify.result"
+        ],
+        "writes": {
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "reviewsWorkOf": [
+          "delivery.resolve_conflicts",
+          "delivery.fix_ci",
+          "delivery.address_reviews",
+          "delivery.revise_repairs"
+        ],
+        "class": "delivery"
+      },
+      "delivery.revise_repairs": {
+        "kind": "agent",
+        "prompt": "delivery.revise_repairs",
+        "reads": [
+          "goal",
+          "work",
+          "publication_summary",
+          "repair_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "repair_summary": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "class": "delivery"
+      },
+      "delivery.verify": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "delivery"
+      },
+      "delivery.wait": {
+        "kind": "wait",
+        "duration": "5m",
+        "class": "delivery",
+        "writes": {}
+      },
+      "discover": {
+        "kind": "agent",
+        "prompt": "discover",
+        "reads": [
+          "goal"
+        ],
+        "writes": {
+          "discovery": {
+            "scope": "per-visit"
+          },
+          "work": {
+            "scope": "sticky"
+          }
+        }
+      },
+      "idle_wait": {
+        "kind": "wait",
+        "duration": "30m",
+        "writes": {}
+      },
+      "implementation.criteria": {
+        "kind": "agent",
+        "prompt": "ticket.acceptance",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command",
+          "worktree.preview_paths"
+        ],
+        "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.evidence": {
+        "kind": "command",
+        "run": "evidence:screenshot",
+        "reads": [],
+        "writes": {
+          "evidence.items": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.implement": {
+        "kind": "agent",
+        "prompt": "implementation.implement",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "worktree.verify_command",
+          "worktree.setup_command",
+          "worktree.preview_command"
+        ],
+        "writes": {
+          "implementation_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.implement_review": {
+        "kind": "agent",
+        "prompt": "implementation.implement_review",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "implementation_summary": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.local_review": {
+        "kind": "agent",
+        "prompt": "ticket.local_review",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "verify.result",
+          "evidence.items",
+          "acceptance"
+        ],
+        "writes": {
+          "acceptance": {
+            "scope": "sticky"
+          },
+          "review_findings": {
+            "scope": "cleared"
+          },
+          "review_verdict": {
+            "scope": "cleared"
+          }
+        },
+        "readOnly": true,
+        "class": "implementation"
+      },
+      "implementation.plan": {
+        "kind": "agent",
+        "prompt": "implementation.plan",
+        "reads": [
+          "goal",
+          "work"
+        ],
+        "writes": {
+          "implementation_plan": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "implementation.plan_review": {
+        "kind": "agent",
+        "prompt": "implementation.plan_review",
+        "reads": [
+          "goal",
+          "work",
+          "implementation_plan",
+          "implementation_summary",
+          "review_verdict",
+          "review_findings"
+        ],
+        "writes": {
+          "implementation_plan": {
+            "scope": "sticky"
+          }
+        },
+        "maxVisits": 3,
+        "changesFiles": false,
+        "class": "implementation"
+      },
+      "verify.run": {
+        "kind": "command",
+        "run": "verify:run",
+        "reads": [],
+        "writes": {
+          "verify.result": {
+            "scope": "per-visit"
+          }
+        },
+        "class": "implementation"
+      }
+    },
+    "edges": [
+      {
+        "from": "discover",
+        "to": "create_worktree",
+        "label": "discovery == 'candidate'",
+        "reads": [
+          "discovery"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "discover",
+        "to": "idle_wait",
+        "label": "discovery == 'idle'",
+        "reads": [
+          "discovery"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "idle_wait",
+        "to": "discover"
+      },
+      {
+        "from": "create_worktree",
+        "to": "implementation.plan"
+      },
+      {
+        "from": "implementation.plan",
+        "to": "implementation.criteria"
+      },
+      {
+        "from": "implementation.criteria",
+        "to": "implementation.implement"
+      },
+      {
+        "from": "implementation.implement",
+        "to": "verify.run"
+      },
+      {
+        "from": "verify.run",
+        "to": "implementation.evidence"
+      },
+      {
+        "from": "implementation.evidence",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "implementation.plan_review",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.local_review",
+        "to": "delivery.publish",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "implementation.plan_review",
+        "to": "implementation.implement_review"
+      },
+      {
+        "from": "implementation.implement_review",
+        "to": "verify.run"
+      },
+      {
+        "from": "delivery.publish",
+        "to": "delivery.auto_merge"
+      },
+      {
+        "from": "delivery.auto_merge",
+        "to": "delivery.probe_pr"
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "cleanup",
+        "label": "pr.state == 'MERGED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "cleanup",
+        "label": "pr.state == 'CLOSED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.resolve_conflicts",
+        "label": "pr.state == 'CONFLICTS'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 2,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.address_reviews",
+        "label": "pr.state == 'CHANGES_REQUIRED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 3,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.fix_ci",
+        "label": "pr.state == 'CI_FAILED'",
+        "reads": [
+          "pr.state"
+        ],
+        "rank": 4,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.probe_pr",
+        "to": "delivery.wait"
+      },
+      {
+        "from": "delivery.address_reviews",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.fix_ci",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.resolve_conflicts",
+        "to": "delivery.repair_check"
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.wait",
+        "label": "repair.changed == false",
+        "reads": [
+          "repair.changed"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.repair_check",
+        "to": "delivery.verify"
+      },
+      {
+        "from": "delivery.verify",
+        "to": "delivery.review_repairs"
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.revise_repairs",
+        "label": "review_verdict == 'reject'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.review_repairs",
+        "to": "delivery.publish",
+        "label": "review_verdict == 'pass'",
+        "reads": [
+          "review_verdict"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "delivery.revise_repairs",
+        "to": "delivery.publish"
+      },
+      {
+        "from": "delivery.wait",
+        "to": "delivery.probe_pr"
+      },
+      {
+        "from": "cleanup",
+        "to": "cleanup_wait",
+        "label": "outcome == 'failed'",
+        "reads": [
+          "outcome"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup",
+        "to": "discover",
+        "label": "worktree.clean == true",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 1,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup",
+        "to": "cleanup_wait"
+      },
+      {
+        "from": "cleanup_wait",
+        "to": "cleanup"
+      }
+    ]
+  }
+}

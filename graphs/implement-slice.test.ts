@@ -18,6 +18,7 @@ import { implementSlice, validateSliceProposal } from "./implement-slice";
 import { CODE_CHANGING_REPAIRS, deliveryGraph, type PrState } from "./delivery";
 import { shapeOf } from "./spec-shape";
 import { stripFeatureAdditions } from "./feature-additions";
+import { stripEnvironmentAdditions } from "./environment-additions";
 import { GRAPHS } from "./index";
 import { Engine, resolveAgentConfig, type AttemptResult, type Executor } from "../engine/run";
 import { approvalExecutor } from "../engine/executors/approval";
@@ -141,7 +142,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //           implementation.report reading `feature`) are declared in graphs/feature-additions.ts
     //           and taken away before hashing, so the value below still pins the pre-feature graph
     //           and any change the declaration does not name still fails here
-    const s = JSON.stringify(sortDeep(stripFeatureAdditions("implement-ticket", shapeOf(implementTicket))));
+    //   HOW-15  did NOT move it either: the environment contract's additions (create_worktree's
+    //           two new writes, implementation.implement's two new reads) are declared in
+    //           graphs/environment-additions.ts and taken away too
+    const s = JSON.stringify(sortDeep(stripFeatureAdditions("implement-ticket", stripEnvironmentAdditions("implement-ticket", shapeOf(implementTicket)))));
     expect(createHash("sha256").update(s).digest("hex")).toBe("6fd95c99adce0f601fd38c8025a67e421c25c248c32bd86aa5ca0c93c954e347");
   });
 ;
@@ -261,7 +265,7 @@ function sliceRun(script: Script) {
   });
   const worktree: Executor = async ({ nodeId }) => {
     if (nodeId === "create_worktree") script.onCreate?.(repo);
-    return ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": script.verifyCommand ?? "" });
+    return ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": script.verifyCommand ?? "", "worktree.setup_command": "", "worktree.preview_command": "" });
   };
   const engine = (): Engine => {
     const e: Engine = new Engine(implementSlice, {

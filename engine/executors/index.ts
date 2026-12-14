@@ -92,6 +92,8 @@ export interface LiveExecutorDeps {
   defaultBranchFor?: (repoPath: string) => string | undefined;
   /** HOW-57 (G10): the workspace's package check for a repo path — what `until: package` waits on */
   packageCheckFor?: (repoPath: string) => string | undefined;
+  /** HOW-15: the workspace's setup command for a repo path — what the build steps are told to run first */
+  setupCommandFor?: (repoPath: string) => string | undefined;
   /** HOW-52: the workspace's preview contract for a repo path — what `evidence:screenshot` starts */
   previewFor?: (repoPath: string) => PreviewContract | undefined;
   /** HOW-55: does the workspace at this path load the operator's user-level settings? */
@@ -167,6 +169,10 @@ export function liveExecutors(deps: LiveExecutorDeps): EngineOpts["executors"] {
       // HOW-59: a preview counts only when it has a command AND paths — what evidence:screenshot needs
       ...(deps.previewFor ? { previewPathsFor: (repo: string) => { const p = deps.previewFor!(repo); return p?.command?.trim() ? p.paths : undefined; } } : {}),
       ...(deps.defaultBranchFor ? { defaultBranchFor: deps.defaultBranchFor } : {}),
+      // HOW-15: the environment contract the build steps are told — the preview command under
+      // the same command-AND-paths rule as its paths, so the two can never disagree
+      ...(deps.setupCommandFor ? { setupCommandFor: deps.setupCommandFor } : {}),
+      ...(deps.previewFor ? { previewCommandFor: (repo: string) => { const p = deps.previewFor!(repo); return p?.command?.trim() && p.paths?.length ? p.command.trim() : undefined; } } : {}),
     }),
   };
 }

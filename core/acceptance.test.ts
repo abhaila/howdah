@@ -74,6 +74,46 @@ describe("a flip (the evaluator)", () => {
       expect(flip({ kind: "command", command: "grep -n foo x.ts", output: "7: bar" }, codex)).toMatch(/not in what/);
     });
   });
+  describe("HOW-128: a leading `cd <this attempt's own cwd> &&` is not a different command", () => {
+    // The real case: run implement-ticket-mxmghp9v, implementation.local_review visits 2 and 3.
+    const CWD = "/Users/x/.howdah/repos/howdah/worktrees/implement-ticket-mxmghp9v";
+    const GREP = `grep -n "QA run by this PR" prompts/delivery.publish_qa.md prompts/stacked.publish_qa.md`;
+    const OUT = "prompts/delivery.publish_qa.md:12: QA run by this PR\nprompts/stacked.publish_qa.md:14: QA run by this PR";
+    const reviewer = { ...ctx, cwd: CWD, commands: [{ command: GREP, output: OUT }] };
+    const cite = (command: string, c: object = reviewer) => flip({ kind: "command", command, output: "prompts/delivery.publish_qa.md:12: QA run by this PR" }, c);
+
+    test("the reviewer ran `grep -n …` and cited `cd <its cwd> && grep -n …`: accepted", () => {
+      expect(cite(`cd ${CWD} && ${GREP}`)).toBeNull();
+    });
+    test("still fail-closed: no cwd, another dir, another separator, or a never-run command is refused", () => {
+      expect(cite(`cd ${CWD} && ${GREP}`, { ...reviewer, cwd: undefined })).toMatch(/which you did not run/);
+      expect(cite(`cd /some/other/dir && ${GREP}`)).toMatch(/which you did not run/);
+      expect(cite(`cd ${CWD}/prompts && ${GREP}`)).toMatch(/which you did not run/);
+      expect(cite(`cd ${CWD}; ${GREP}`)).toMatch(/which you did not run/);
+      expect(cite(`cd ${CWD} || ${GREP}`)).toMatch(/which you did not run/);
+      expect(cite(`cd ${CWD} && grep -n other prompts/x.md`)).toMatch(/which you did not run/);
+      expect(cite(`cd ${CWD} && ${GREP}`, { ...reviewer, commands: undefined })).toMatch(/cannot be checked/);
+    });
+    test("the same path quoted, with a trailing slash, or the prefix on the RAN side is accepted", () => {
+      expect(cite(`cd '${CWD}' && ${GREP}`)).toBeNull();
+      expect(cite(`cd "${CWD}" && ${GREP}`)).toBeNull();
+      expect(cite(`cd ${CWD}/ && ${GREP}`)).toBeNull();
+      expect(cite(GREP, { ...reviewer, commands: [{ command: `cd ${CWD} && ${GREP}`, output: OUT }] })).toBeNull();
+    });
+    test("combined with codex's `zsh -lc` wrapper", () => {
+      expect(cite(`cd ${CWD} && ${GREP}`, { ...reviewer, commands: [{ command: `/bin/zsh -lc '${GREP}'`, output: OUT }] })).toBeNull();
+    });
+    test("only ONE leading prefix is stripped, and the output must still come from the matched command", () => {
+      expect(cite(`cd ${CWD} && cd ${CWD} && ${GREP}`)).toMatch(/which you did not run/);
+      expect(cite(`cd '${CWD}" && ${GREP}`)).toMatch(/which you did not run/);
+      expect(flip({ kind: "command", command: `cd ${CWD} && ${GREP}`, output: "prompts/x.md:1: invented" }, reviewer)).toMatch(/not in what/);
+    });
+    test("a refusal quotes the closest command this step ran, so the repair turn can cite it exactly", () => {
+      const ctx2 = { ...reviewer, commands: [{ command: "ls prompts", output: "a.md" }, { command: GREP, output: OUT }] };
+      expect(cite(`cd /other && ${GREP}`, ctx2)).toContain(`the closest command you ran in this step is "${GREP}"`);
+      expect(cite(`cd /other && ${GREP}`, { ...reviewer, commands: [] })).toMatch(/you ran no shell commands in this step/);
+    });
+  });
   test("on an unknown kind of evidence is refused", () => {
     expect(flip({ kind: "vibes" } as never)).toMatch(/unknown kind "vibes"/);
   });

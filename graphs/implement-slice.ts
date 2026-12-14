@@ -60,6 +60,10 @@ import type { VerifyResult } from "../core/verify";
 export interface ImplementSliceCtx extends VerifiedDeliveryCtx {
   /** HOW-44: the workspace's verify command ("" when none), published by create_worktree */
   "worktree.verify_command": string;
+  /** HOW-15: the workspace's setup command ("" when none), published by create_worktree */
+  "worktree.setup_command": string;
+  /** HOW-15: the workspace's preview (start-the-app) command ("" when none), published by create_worktree */
+  "worktree.preview_command": string;
   "map.neighbourhood": string;
   "slice.feedback": FeedbackItem[];
   "slice.approval": ApprovalDecision;
@@ -107,7 +111,7 @@ export const implementSlice = defineGraph<ImplementSliceCtx>({
   validateProposal: (proposal, _approval, run) => validateSliceProposal(proposal, run),
   nodes: {
     // HOW-44: publishes the verify command so a build prompt can say the harness verifies after it
-    create_worktree: { kind: "worktree", action: "create", writes: { "worktree.verify_command": sticky } },
+    create_worktree: { kind: "worktree", action: "create", writes: { "worktree.verify_command": sticky, "worktree.setup_command": sticky, "worktree.preview_command": sticky } },
 
     "map.extract": {
       kind: "command",
@@ -143,7 +147,7 @@ export const implementSlice = defineGraph<ImplementSliceCtx>({
       kind: "agent",
       prompt: "slice.implement",
       requires: { approvalOf: "slice.approve" },
-      reads: ["goal", "work", "slice.ghosts", "slice.approval", "slice.drift", "review_findings", "worktree.verify_command"],
+      reads: ["goal", "work", "slice.ghosts", "slice.approval", "slice.drift", "review_findings", "worktree.verify_command", "worktree.setup_command", "worktree.preview_command"],
       writes: { implementation_summary: sticky },
       maxVisits: 3,
       class: "implementation",

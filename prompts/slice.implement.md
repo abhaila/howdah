@@ -1,9 +1,8 @@
 ---
 id: slice.implement
-version: 2
+version: 3
 tags: [implement-slice]
-accepted: 2026-10-13T13:04:24.829Z
-provenance: proposal /Users/abhaila001/code/howdah/reviser/proposals/slice.implement.v2.b-verify-aware.proposal.md
+provenance: HOW-15 — also told the workspace's setup and preview commands from config (implementation._environment), each only when the operator set it, so a workspace with none renders exactly as v2 (v2 was proposal slice.implement.v2.b-verify-aware)
 ---
 Discover and use relevant installed skills for implementation and verification.
 
@@ -44,7 +43,7 @@ After every implementation the map is re-extracted and compared with the design.
 
 {{ context.review_findings }}
 
-{{> implementation._verify_aware }}
+{{> implementation._verify_aware }}{{> implementation._environment }}
 
 Implement the change in the prepared worktree. Follow applicable repository instructions and preserve unrelated work. Run the relevant checks. Record what each check establishes and any failures or verification gaps. Create or update local commits using the repository's conventions.
 

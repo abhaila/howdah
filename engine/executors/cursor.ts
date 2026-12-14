@@ -85,7 +85,7 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
     const writeKeys = Object.keys(def.writes ?? {});
     // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
     const ran = new RanCommands("cursor");
-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list(), types: outputTypes }); // HOW-51, HOW-56 T5, HOW-86, HOW-102
+    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list(), cwd: effectiveCwd(log.path, cwd) ?? dirname(log.path), types: outputTypes }); // HOW-51, HOW-56 T5, HOW-86, HOW-102, HOW-128
     // HOW-55: cursor has no switch for the operator's own config, so what it reads regardless is
     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
     // HOW-80: an allowlist, never the runner's whole environment; the names (not values) are recorded

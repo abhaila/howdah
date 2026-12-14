@@ -1,9 +1,8 @@
 ---
 id: implementation.implement
-version: 2
+version: 3
 tags: [implement-ticket]
-accepted: 2026-10-13T13:04:25.763Z
-provenance: proposal /Users/abhaila001/code/howdah/reviser/proposals/implementation.implement.v2.c-plan-first.proposal.md
+provenance: HOW-15 — the build step is told the workspace's environment contract (setup, verify and preview commands) from config; each block renders only when the operator set that command, so a workspace with none renders exactly as v2 (v2 was proposal implementation.implement.v2.c-plan-first)
 ---
 Discover and use relevant installed skills for implementation and verification.
 
@@ -19,7 +18,8 @@ Implementation plan:
 
 {{ context.implementation_plan }}
 
-{{> implementation._plan_first }}
+{{> implementation._plan_first }}{{#if context.worktree.verify_command}}
+{{/if}}{{> implementation._verify_aware }}{{> implementation._environment }}
 
 Implement the planned change in the prepared worktree. Follow applicable repository instructions and preserve unrelated work.
 

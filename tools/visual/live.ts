@@ -45,7 +45,7 @@ const engine = new Engine(implementTicket, {
       git(API, "worktree", "add", "-q", "-b", `howdah/${ID}`, wt);
       writeFileSync(join(dir, "worktree.json"), JSON.stringify({ path: wt, branch: `howdah/${ID}`, repo: API, base: "HEAD", base_sha: git(API, "rev-parse", "HEAD") }) + "\n");
       a.log.append({ type: "reconciled", node: a.nodeId, git: { repo: true, branch: `howdah/${ID}`, head: git(API, "rev-parse", "HEAD").slice(0, 12), uncommitted: 0, unpushed: 0 }, disagreements: [] });
-      return ok({ "worktree.verify_command": "./gradlew test && bun test", "worktree.preview_paths": "/" });
+      return ok({ "worktree.verify_command": "./gradlew test && bun test", "worktree.preview_paths": "/", "worktree.setup_command": "", "worktree.preview_command": "" });
     },
     command: async () => ok({}),
     wait: async () => ok(),
