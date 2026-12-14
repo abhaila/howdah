@@ -22,6 +22,13 @@
  *   The diff carries a sign as well as a colour (screens/prompts.tsx `Diff`), and neither it
  *   nor the proposed template is a scroller inside the scroller.
  *
+ * HOW-99: Accept is held by the EVAL. A pending proposal with no real A/B stamped on it, a dry
+ * run, or a revision that did worse than the current prompt carries `eval.gate_problem` (the
+ * server's `evalGateProblem`, the same verdict the accept route enforces), and then there is no
+ * plain Accept: a notice says why, and "Accept over the eval…" opens a dialog whose reason is
+ * required — it is recorded on the proposal and in the prompt's provenance. The dialog follows
+ * Reject's contract: it closes before the POST, and the reason survives a refusal.
+ *
  * The audit's "unexplained 502 in the console on /proposals" was not this screen and not a
  * proposals route: every request this screen makes was traced and answers 200. See the report
  * of this change for what it was.
@@ -69,6 +76,8 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
+  const [overriding, setOverriding] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
   const { toast } = useToast();
   const [failed, setFailed] = useState(false);
   const load = useCallback(() => { setFailed(false); return getJSON<ProposalView[]>("/api/proposals").then(setList).catch(() => setFailed(true)); }, []);
@@ -92,6 +101,7 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
       return;
     }
     if (verb === "accept") {
+      setOverrideReason("");
       setNotice(`accepted — the prompt is now v${payload.version}. New runs pin it; runs in flight keep what they started with.`);
       toast(`Accepted — now v${payload.version}, for new runs only`);
     }
@@ -137,6 +147,9 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
 
   const current = list.find((p) => p.file === selected) ?? list[0]!;
   const reject = () => { setRejecting(false); act(current.file, "reject", { reason }); };
+  const acceptOver = () => { setOverriding(false); act(current.file, "accept", { override_eval: overrideReason }); };
+  const acceptable = !current.stale && current.current_version !== null;
+  const held = acceptable ? current.eval.gate_problem : null;
   return (
     <SplitScreen
       {...frame}
@@ -190,6 +203,9 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
           {current.current_version === null && (
             <Notice tone="error" slot="proposal-orphaned">Orphaned: {current.id} no longer exists in <code className={CODE}>prompts/</code>, so there is nothing to apply this to. Reject it to close it.</Notice>
           )}
+          {current.status === "pending" && held && (
+            <Notice slot="proposal-eval-held">Accept is held by the eval: {held}.</Notice>
+          )}
           {error && <Notice tone="error" slot="proposal-error">{error}</Notice>}
           {notice && <Notice slot="proposal-notice">{notice}</Notice>}
 
@@ -197,9 +213,14 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
               and one with no feedback to re-draft from was a dead end nothing on screen could close */}
           {current.status === "pending" && (
             <div data-slot="proposal-actions" className="flex flex-wrap items-center gap-2">
-              {!current.stale && current.current_version !== null && (
+              {acceptable && !held && (
                 <Button disabled={busy !== null} loading={busy === "accept"} onClick={() => act(current.file, "accept")}>
                   {busy !== "accept" && <ThumbsUp />}{busy === "accept" ? "Accepting" : `Accept as v${current.proposed_version}`}
+                </Button>
+              )}
+              {held && (
+                <Button variant="outline" disabled={busy !== null} loading={busy === "accept"} onClick={() => setOverriding(true)}>
+                  {busy === "accept" ? "Accepting" : "Accept over the eval…"}
                 </Button>
               )}
               <Button variant="destructive-outline" disabled={busy !== null} loading={busy === "reject"} onClick={() => setRejecting(true)}>{busy !== "reject" && <X />}Reject</Button>
@@ -234,11 +255,38 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
             </div>
           </Dialog>
 
+          <Dialog
+            alert
+            open={overriding}
+            onClose={() => setOverriding(false)}
+            title={`Accept the ${current.id} revision over its eval?`}
+            description={`The eval does not support this revision (the note above says why), but new runs will use v${current.proposed_version} anyway. Your reason is recorded on the proposal and in the prompt's history.`}
+          >
+            <Label>
+              Why accept it anyway?
+              <Input
+                autoFocus
+                aria-label="why this revision is accepted over its eval"
+                placeholder="What makes this safe without a passing A/B"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && overrideReason.trim()) acceptOver(); }}
+              />
+            </Label>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setOverriding(false)}>Cancel</Button>
+              <Button size="sm" disabled={!overrideReason.trim() || busy !== null} onClick={acceptOver}>Accept over the eval</Button>
+            </div>
+          </Dialog>
+
           {current.status === "rejected" && current.rejection_reason && (
             <Hint>Rejected {fmtWhen(current.rejected_at)}: “{current.rejection_reason}”. The reviser reads this as feedback.</Hint>
           )}
           {current.status === "accepted" && (
             <Hint>Accepted {fmtWhen(current.accepted_at)}. It applies to new runs only; a run in flight keeps the prompt it started with.</Hint>
+          )}
+          {current.status === "accepted" && current.eval.override_reason && (
+            <Hint>Accepted over its eval: “{current.eval.override_reason}”.</Hint>
           )}
 
           <Section title="Eval">

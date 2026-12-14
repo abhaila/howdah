@@ -116,7 +116,7 @@ describe("library: composite versions, consumers and evidence through includes",
 describe("proposals and accept through includes", () => {
   const proposal = (r: ReturnType<typeof repo>, id: string, fm: string, body: string) => {
     const file = `${id}.v2.proposal.md`;
-    writeFileSync(join(r.root, "reviser", "proposals", file), `---\nid: ${id}\nbase_version: 1\n${fm}proposed_version: 2\nstatus: pending\ncreated: 2026-09-19T00:00:00Z\n---\n${body}`);
+    writeFileSync(join(r.root, "reviser", "proposals", file), `---\nid: ${id}\nbase_version: 1\n${fm}proposed_version: 2\nstatus: pending\ncreated: 2026-09-19T00:00:00Z\neval_gate: {"dry_run":false,"a":{"pass":1,"judged":2},"b":{"pass":2,"judged":2}}\n---\n${body}`);
     return { file, path: join(r.root, "reviser", "proposals", file) };
   };
   const view = (r: ReturnType<typeof repo>, file: string) => viewProposal(join(r.root, "reviser", "proposals"), file, r.store, r.root, [graph]);

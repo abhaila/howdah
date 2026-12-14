@@ -27,6 +27,14 @@
  *     one part. (Aggregating every includer's feedback was rejected: feedback on unrelated parts
  *     of each includer would drown the part the partial owns.)
  *
+ * Rejections are negative evidence (HOW-99): every proposal for the same prompt id that a human
+ * REJECTED (`status: rejected` under the output dir) goes into the reflection with its diff and
+ * the human's reason, as an example of what not to propose again — the newest few, each diff
+ * capped. A prompt with no rejections reads exactly as before. And a decided proposal is never
+ * overwritten: when `<id>.v<N>.proposal.md` is already accepted or rejected, the new draft is
+ * written as `<id>.v<N>.r<k>` (sidecars follow), because the rejection the next round must
+ * read is that very file. A PENDING draft of the same base is still replaced, as before.
+ *
  * Behavioural evidence (HOW-35): every run under $HOWDAH_HOME/runs that rendered the evidence
  * prompt contributes its node@visit trajectory profile (log/trajectory.ts) — derived by rule,
  * not judged — and the reflection gets a `BEHAVIOURAL EVIDENCE` block summarising them ("in 7
@@ -38,7 +46,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, dirname } from "node:path";
-import { expandIncludes, isPartialId, splitFrontMatter } from "../core/template";
+import { expandIncludes, frontMatterField, isPartialId, splitFrontMatter } from "../core/template";
 import { readLog } from "../log/write";
 import { deriveProfile, type TrajectoryProfile, type TrajectoryData } from "../log/trajectory";
 import { howdahHome } from "../config/config";
@@ -67,6 +75,69 @@ export function loadFeedback(id: string, root = ROOT): Array<Record<string, unkn
     .split("\n")
     .filter((l) => l.trim())
     .map((l) => JSON.parse(l));
+}
+
+/** A proposal a human rejected — the reviser's negative example (HOW-99). */
+export interface RejectedProposal {
+  file: string;
+  base_version: string | null;
+  proposed_version: string | null;
+  reason: string;
+  rejected_at: string;
+  diff: string;
+}
+
+/** how many past rejections a reflection carries, and how much of each diff */
+export const MAX_REJECTIONS = 5;
+export const MAX_REJECTION_DIFF = 6000;
+
+/**
+ * Every rejected proposal for `id` in `dir`, newest first (by `rejected_at`), at most
+ * MAX_REJECTIONS. Read with the template module's front-matter helpers rather than
+ * prompts/proposals.ts, which pulls in the whole graph registry. A malformed file is skipped.
+ */
+export function loadRejections(id: string, dir: string): RejectedProposal[] {
+  if (!existsSync(dir)) return [];
+  const out: RejectedProposal[] = [];
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith(".proposal.md")) continue;
+    let fm: string | null;
+    try {
+      fm = splitFrontMatter(readFileSync(join(dir, file), "utf8")).frontmatter;
+    } catch {
+      continue;
+    }
+    if (frontMatterField(fm, "id") !== id || frontMatterField(fm, "status") !== "rejected") continue;
+    const diffPath = join(dir, file.replace(/\.proposal\.md$/, ".diff"));
+    let diff = existsSync(diffPath) ? readFileSync(diffPath, "utf8").trimEnd() : "(no diff recorded)";
+    if (diff.length > MAX_REJECTION_DIFF) diff = `${diff.slice(0, MAX_REJECTION_DIFF)}\n… (diff cut at ${MAX_REJECTION_DIFF} characters)`;
+    out.push({
+      file,
+      base_version: frontMatterField(fm, "base_version"),
+      proposed_version: frontMatterField(fm, "proposed_version"),
+      reason: frontMatterField(fm, "rejection_reason") ?? "(no reason recorded)",
+      rejected_at: frontMatterField(fm, "rejected_at") ?? "",
+      diff,
+    });
+  }
+  return out.sort((a, b) => b.rejected_at.localeCompare(a.rejected_at) || a.file.localeCompare(b.file)).slice(0, MAX_REJECTIONS);
+}
+
+/**
+ * The file stem a new proposal is written under: `<id>.v<N>`, unless that proposal exists and
+ * is already decided — then `<id>.v<N>.r<k>` for the smallest free k ≥ 2, so the decision (and
+ * the rejection reason the next round reads) is never overwritten.
+ */
+export function proposalStem(id: string, proposedVersion: number, dir: string): string {
+  const base = `${id}.v${proposedVersion}`;
+  const decided = (stem: string) => {
+    const p = join(dir, `${stem}.proposal.md`);
+    if (!existsSync(p)) return false;
+    const status = frontMatterField(splitFrontMatter(readFileSync(p, "utf8")).frontmatter, "status");
+    return status !== "pending";
+  };
+  if (!decided(base)) return base;
+  for (let k = 2; ; k++) if (!decided(`${base}.r${k}`)) return `${base}.r${k}`;
 }
 
 /** A prompt this one includes: its id, current version and (expanded) text. */
@@ -163,7 +234,7 @@ export function buildReflection(
   version: number,
   body: string,
   feedback: Array<Record<string, unknown>>,
-  opts: { instances?: string; included?: IncludedPrompt[]; evidenceFrom?: string; behaviour?: string } = {},
+  opts: { instances?: string; included?: IncludedPrompt[]; evidenceFrom?: string; behaviour?: string; rejected?: RejectedProposal[] } = {},
 ): string {
   const fb = feedback
     .map((f, i) => `FEEDBACK ${i + 1} (run ${f.run}, node ${f.node}@${f.visit}, verdict: ${f.verdict}):\n${f.note}`)
@@ -181,13 +252,19 @@ ${included.map((p) => `<<<INCLUDED ${p.id} v${p.version}\n${p.text}\nINCLUDED ${
     opts.evidenceFrom && opts.evidenceFrom !== id
       ? `\nNOTE: ${id} is a partial — it is only ever rendered inside other prompts. The feedback below judged renders of ${opts.evidenceFrom}, which includes it: act only on the parts of that feedback that concern the text ${id} owns.\n`
       : "";
+  const rejected = opts.rejected ?? [];
+  const rejectedSection = rejected.length
+    ? `\nPREVIOUSLY REJECTED REVISIONS of this prompt (negative examples — a human read each diff and rejected it for the reason given; do not propose these changes again, and make sure your revision does not reintroduce what each reason objects to):
+${rejected.map((r) => `<<<REJECTED v${r.base_version ?? "?"}→v${r.proposed_version ?? "?"} (reason: ${r.reason})\n${r.diff}\nREJECTED>>>`).join("\n")}
+`
+    : "";
   return `You are a prompt engineer improving one prompt in an agent workflow, using the GEPA method: reflect on what the current prompt produced, what the human's feedback says went wrong, and propose ONE revised prompt.
 
 RULES:
 - Preserve every existing constraint and behaviour of the current prompt that the feedback does not ask to change. Do not drop instructions, do not reorder sections without cause, do not change the declared outputs.
 - Apply the feedback precisely: encode what the human asked for as durable instructions, not as one-off patches.
 - Keep the prompt's voice and format consistent with the original.
-- Change as little as possible while fully satisfying the feedback.${included.length ? "\n- Keep every `{{> id }}` include line exactly (see INCLUDED PROMPTS)." : ""}
+- Change as little as possible while fully satisfying the feedback.${included.length ? "\n- Keep every `{{> id }}` include line exactly (see INCLUDED PROMPTS)." : ""}${rejected.length ? "\n- Do not repeat a change a human already rejected (see PREVIOUSLY REJECTED REVISIONS)." : ""}
 
 CURRENT PROMPT (id: ${id}, version: ${version}):
 <<<PROMPT
@@ -196,7 +273,7 @@ PROMPT>>>
 ${includesSection}${evidenceNote}
 HUMAN FEEDBACK:
 ${fb}
-${opts.instances ? `\nRENDERED INSTANCES AND OUTCOMES (evidence):\n${opts.instances}\n` : ""}${opts.behaviour ? `\nBEHAVIOURAL EVIDENCE (derived by rule from the tool calls of past runs of this prompt — what the agent DID, not what it said; weigh it alongside the feedback, and do not invent a change it does not support):\n${opts.behaviour}\n` : ""}
+${rejectedSection}${opts.instances ? `\nRENDERED INSTANCES AND OUTCOMES (evidence):\n${opts.instances}\n` : ""}${opts.behaviour ? `\nBEHAVIOURAL EVIDENCE (derived by rule from the tool calls of past runs of this prompt — what the agent DID, not what it said; weigh it alongside the feedback, and do not invent a change it does not support):\n${opts.behaviour}\n` : ""}
 FIRST: in 3-5 bullet lines, reflect on exactly what the feedback demands and where in the prompt it belongs (this is your reasoning, shown to the human).
 THEN: output the complete revised prompt between the markers <<<REVISED and REVISED>>> with nothing else inside them.`;
 }
@@ -263,9 +340,12 @@ if (import.meta.main) {
   }
   const instancesText = instances ? readFileSync(instances, "utf8") : undefined;
 
-  console.error(`revising ${id} v${version} from ${feedback.length} feedback entr${feedback.length === 1 ? "y" : "ies"}${source !== id ? ` on ${source}` : ""}…`);
+  const rejected = loadRejections(id, out);
+  console.error(
+    `revising ${id} v${version} from ${feedback.length} feedback entr${feedback.length === 1 ? "y" : "ies"}${source !== id ? ` on ${source}` : ""}${rejected.length ? ` and ${rejected.length} rejected proposal${rejected.length === 1 ? "" : "s"}` : ""}…`,
+  );
   const behaviour = summariseProfiles(loadProfiles(source));
-  const reflectionPrompt = buildReflection(id, version, body, feedback, { instances: instancesText, included, evidenceFrom: source, behaviour });
+  const reflectionPrompt = buildReflection(id, version, body, feedback, { instances: instancesText, included, evidenceFrom: source, behaviour, rejected });
   if (process.env.HOWDAH_STUB) {
     // no tokens: show what the model WOULD have been asked, and stop
     mkdirSync(out, { recursive: true });
@@ -285,13 +365,14 @@ if (import.meta.main) {
   const reflection = answer.slice(0, answer.indexOf("<<<REVISED")).trim();
 
   mkdirSync(out, { recursive: true });
-  const proposalPath = join(out, `${id}.v${version + 1}.proposal.md`);
+  const stem = proposalStem(id, version + 1, out);
+  const proposalPath = join(out, `${stem}.proposal.md`);
   writeFileSync(proposalPath, proposalFile(id, version, included, revised));
   const diff = unifiedDiff(body, revised, proposalPath);
-  writeFileSync(join(out, `${id}.v${version + 1}.diff`), diff);
+  writeFileSync(join(out, `${stem}.diff`), diff);
   // the reflection is the model's stated reason for the change — the evidence a human judges
   // the diff against, so it is persisted next to the proposal instead of only printed
-  writeFileSync(join(out, `${id}.v${version + 1}.reflection.md`), reflection + "\n");
+  writeFileSync(join(out, `${stem}.reflection.md`), reflection + "\n");
 
   console.log(`REFLECTION:\n${reflection}\n`);
   console.log(`DIFF (current v${version} → proposed v${version + 1}):\n${diff}`);

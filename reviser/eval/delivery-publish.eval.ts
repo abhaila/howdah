@@ -10,8 +10,14 @@
  *   FEEDBACK CAPTURED — does the proposal encode each element the hand edit added?
  *   NOTHING LOST      — does the proposal preserve the stock prompt's constraints?
  * The human diff-read remains the final gate (shaping R2); this prints the evidence.
+ *
+ * Which proposal (HOW-99): the one the reviser just wrote (its `proposal: <path>` line) when
+ * this script ran it, else the newest PENDING delivery.publish proposal — never a hard-coded
+ * version, which went stale the moment the prompt moved past v1. A checklist stamp carries no
+ * A/B gate, so it never unlocks accept on its own (prompts/proposals.ts evalGateProblem).
  */
 import { readFileSync } from "node:fs";
+import { latestPendingProposal, proposalsDir } from "../../prompts/proposals";
 import { spawnSync } from "node:child_process";
 import { join, dirname } from "node:path";
 
@@ -19,6 +25,7 @@ const HERE = dirname(new URL(import.meta.url).pathname);
 const ROOT = join(HERE, "..", "..");
 
 // 1. Run the reviser (skippable with --score-only to re-score an existing proposal).
+let proposalPath: string | null = null;
 if (!process.argv.includes("--score-only")) {
   const run = spawnSync("bun", [join(ROOT, "reviser", "revise.ts"), "delivery.publish"], {
     encoding: "utf8",
@@ -30,9 +37,16 @@ if (!process.argv.includes("--score-only")) {
     process.exit(1);
   }
   console.log(run.stdout);
+  proposalPath = run.stdout.match(/^proposal: (.+)$/m)?.[1]?.trim() ?? null;
 }
+proposalPath ??= latestPendingProposal("delivery.publish", proposalsDir(ROOT));
+if (proposalPath === null) {
+  console.error("no pending delivery.publish proposal to score — run without --score-only to draft one");
+  process.exit(1);
+}
+console.log(`scoring ${proposalPath}`);
 
-const proposal = readFileSync(join(ROOT, "reviser", "proposals", "delivery.publish.v2.proposal.md"), "utf8");
+const proposal = readFileSync(proposalPath, "utf8");
 const groundTruth = readFileSync(join(HERE, "ground-truth.md"), "utf8");
 const stock = readFileSync(join(ROOT, "prompts", "delivery.publish.md"), "utf8");
 
@@ -96,10 +110,9 @@ console.log(`VERDICT: ${verdict}`);
 // instead of an empty field (A3.3). Only a PENDING proposal can be stamped.
 if (process.argv.includes("--stamp")) {
   const { stampEval } = await import("../../prompts/proposals");
-  const path = join(ROOT, "reviser", "proposals", "delivery.publish.v2.proposal.md");
   try {
-    stampEval(path, `${total}/${max}`, verdict);
-    console.log(`stamped eval result onto ${path}`);
+    stampEval(proposalPath, `${total}/${max}`, verdict);
+    console.log(`stamped eval result onto ${proposalPath}`);
   } catch (err) {
     console.error(`could not stamp: ${err instanceof Error ? err.message : String(err)}`);
   }

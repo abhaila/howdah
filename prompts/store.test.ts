@@ -130,7 +130,7 @@ describe("proposal files", () => {
     const promptDir = mkTmp(join(tmpdir(), "howdah-prop-"));
     wf(join(promptDir, "discover.md"), `---\nid: discover\nversion: 3\n---\nOld {{ context.goal }}\n`);
     const path = join(promptDir, "discover.v4.proposal.md");
-    wf(path, `---\nid: discover\nbase_version: ${base}\nproposed_version: 4\nstatus: ${status}\n---\nNew {{ context.goal }}\n`);
+    wf(path, `---\nid: discover\nbase_version: ${base}\nproposed_version: 4\nstatus: ${status}\neval_gate: {"dry_run":false,"a":{"pass":1,"judged":2},"b":{"pass":2,"judged":2}}\n---\nNew {{ context.goal }}\n`);
     return { store: new PromptStore(promptDir), path };
   }
 

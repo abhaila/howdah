@@ -151,7 +151,10 @@ bun cli/main.ts metrics [--json]             # implement-slice vs implement-tick
 bun cli/main.ts report <run-id> [--out f.html]   # HOW-78: the run report, one self-contained HTML page
 bun reviser/revise.ts <prompt-id>            # GEPA-style revision proposal → reviser/proposals/
 bun reviser/revise.ts <_partial> --evidence-from <includer>      # partials need an includer's evidence
-bun prompts/proposals.ts accept|reject <path> [reason]   # same guards the UI uses
+bun prompts/proposals.ts accept <path> [--override-eval "<reason>"] | reject <path> <reason>
+                                             # same guards the UI uses; HOW-99: accept is held until a REAL A/B
+                                             # (ab.ts --stamp, not HOWDAH_STUB) shows B no worse than A — the
+                                             # override is recorded on the proposal and in the prompt's provenance
 bun reviser/eval/delivery-publish.eval.ts --score-only --stamp   # stamp an eval score onto the proposal
 bun reviser/eval/slice-propose.eval.ts --score-only              # proposer eval (spends tokens; no baseline yet)
 bun reviser/eval/ab.ts --cases reviser/eval/cases/implement-ticket --a <variant> --b <variant> [--stamp <proposal>]

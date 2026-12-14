@@ -43,22 +43,24 @@ const PROPOSAL: ProposalView = {
   stale: false,
   stale_reason: null,
   indirect_consumers: [],
-  eval: { case: null, score: null, verdict: null, report: null },
+  eval: { case: null, score: null, verdict: null, report: null, gate_problem: null, override_reason: null },
   feedback: [],
 };
 
 /** GET answers with the one pending proposal; every write answers with `write` */
 function serve(write: { status: number; body: unknown }, proposal: ProposalView = PROPOSAL) {
   const posts: string[] = [];
+  const bodies: unknown[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if ((init?.method ?? "GET") !== "GET") {
       posts.push(url);
+      bodies.push(init?.body === undefined ? undefined : JSON.parse(String(init.body)));
       return new Response(JSON.stringify(write.body), { status: write.status, headers: { "content-type": "application/json" } });
     }
     return new Response(JSON.stringify([proposal]), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
-  return { posts };
+  return { posts, bodies };
 }
 
 /**
@@ -152,5 +154,41 @@ describe("a stale proposal can still be closed", () => {
     expect(button(el, "Reject")).toBeDefined();
     expect([...el.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Accept"))).toBe(false);
     expect([...el.querySelectorAll("button")].some((b) => b.textContent?.includes("Re-draft"))).toBe(true);
+  });
+});
+
+// HOW-99: accept is held by the eval — no plain Accept, and the override needs a reason
+describe("a proposal held by its eval", () => {
+  const HELD: ProposalView = { ...PROPOSAL, eval: { ...PROPOSAL.eval, score: "DRY RUN (HOWDAH_STUB, no agent ran) — A 0/0 vs B 0/0 passed", verdict: "dry run only", gate_problem: "the stamped A/B is a DRY RUN (HOWDAH_STUB): no agent ran" } };
+
+  test("offers no plain Accept; says why; the override cannot be sent without a reason", async () => {
+    serve({ status: 200, body: { ok: true, version: 3 } }, HELD);
+    const el = await render();
+    expect([...el.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Accept as"))).toBe(false);
+    expect(el.querySelector('[data-slot="proposal-eval-held"]')!.textContent).toContain("Accept is held by the eval: the stamped A/B is a DRY RUN");
+    await act(async () => button(el, "Accept over the eval…")!.click());
+    expect(el.querySelector("dialog")!.textContent).toContain("over its eval");
+    expect(button(el, "Accept over the eval")!.disabled).toBe(true);
+  });
+
+  test("confirming with a reason posts it as override_eval", async () => {
+    const { posts, bodies } = serve({ status: 200, body: { ok: true, version: 3 } }, HELD);
+    const el = await render();
+    await act(async () => button(el, "Accept over the eval…")!.click());
+    const input = reasonInput(el);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "read the diff by hand");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(el, "Accept over the eval")!.click());
+    expect(el.querySelectorAll("dialog").length).toBe(0);
+    expect(posts).toEqual(["/api/proposals/delivery.publish-v3.md/accept"]);
+    expect(bodies).toEqual([{ override_eval: "read the diff by hand" }]);
+  });
+
+  test("an accepted override is shown with its reason", async () => {
+    serve({ status: 200, body: {} }, { ...PROPOSAL, status: "accepted", eval: { ...PROPOSAL.eval, override_reason: "read the diff by hand" } });
+    const el = await render();
+    expect(el.textContent).toContain("Accepted over its eval: “read the diff by hand”.");
   });
 });

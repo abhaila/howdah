@@ -104,7 +104,7 @@ import {
   appendFeedback, promptDetail, promptSummaries, reconstructRender, repoRoot,
   type LibraryPaths,
 } from "../prompts/library";
-import { acceptProposal, listProposals, proposalsDir, rejectProposal, viewProposal } from "../prompts/proposals";
+import { acceptProposal, EvalGateError, listProposals, proposalsDir, rejectProposal, viewProposal } from "../prompts/proposals";
 import { evidenceSource, loadFeedback } from "../reviser/revise";
 import { isPartialId } from "../core/template";
 import { normalizeRunName } from "../core/run-name";
@@ -741,8 +741,19 @@ export function createHowdahServer(opts: ServerOpts) {
         const path = join(dir, file);
         try {
           if (prm[2] === "accept") {
-            const version = acceptProposal(path, Object.values(GRAPHS), promptStore);
-            return json({ ok: true, version });
+            // HOW-99: accepting over the eval gate is an explicit, reasoned act — the same
+            // acceptProposal guard the CLI's --override-eval goes through
+            const body = (await req.json().catch(() => ({}))) as { override_eval?: unknown } | null;
+            const override = body?.override_eval;
+            if (override !== undefined && (typeof override !== "string" || !override.trim()))
+              return json({ error: "an eval override needs a reason" }, 400);
+            try {
+              const version = acceptProposal(path, Object.values(GRAPHS), promptStore, override === undefined ? {} : { overrideEval: override });
+              return json({ ok: true, version });
+            } catch (err) {
+              if (err instanceof EvalGateError) return json({ error: err.message, code: "eval-gate" }, 409);
+              throw err;
+            }
           }
           if (prm[2] === "reject") {
             const body = (await req.json().catch(() => ({}))) as { reason?: string };
