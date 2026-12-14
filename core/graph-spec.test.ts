@@ -485,8 +485,13 @@ describe("builtinReads — the other half of a built-in's contract", () => {
     expect(missingBuiltinReads(step(["feature"]))).toEqual([]);
   });
 
+  // HOW-117: qa:replay reads the slice's qa_case BY NAME
+  test("qa:replay names its read too", () => {
+    expect(builtinReads({ id: "c", kind: "command", run: "qa:replay", reads: [], writes: [] })).toEqual(["qa_case"]);
+  });
+
   test("every other built-in works from its cwd, so its reads are the operator's own business", () => {
-    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge", "feature:check-claim", "feature:scene"].includes(x.run)))
+    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge", "feature:check-claim", "feature:scene", "qa:replay"].includes(x.run)))
       expect(builtinReads({ id: "c", kind: "command", run: b.run, reads: [], writes: [] }), b.run).toBeUndefined();
     expect(builtinReads({ id: "c", kind: "command", run: "./ci.sh", reads: [], writes: [] })).toBeUndefined();
     expect(builtinReads({ id: "a", kind: "agent", prompt: "x.a", reads: [], writes: [] })).toBeUndefined();

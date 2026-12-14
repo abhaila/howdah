@@ -120,9 +120,12 @@ describe("HOW-117: --base keeps the agent on the app under test", () => {
     expect(resolveNavigation("https://example.com", undefined)).toBe("https://example.com");
     expect(() => resolveNavigation("/runs", undefined)).toThrow(/http\(s\) URL/);
   });
-  test.skipIf(!BROWSER)("over stdio: navigate by path with --base, refused off it", async () => {
+  // The origin check runs BEFORE the browser is opened, so the refusal is proved over real stdio
+  // on every machine; with no browser the path navigate gets past it and fails only for want of one.
+  test("over stdio: navigate by path with --base, refused off it", async () => {
     const out = mkdtempSync(join(tmpdir(), "howdah-qa-mcp-base-"));
-    const proc = Bun.spawn(["bun", join(import.meta.dir, "qa-browser-mcp.ts"), "--out", out, "--base", `http://127.0.0.1:${page.port}`, "--browser", BROWSER!], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    const argv = ["bun", join(import.meta.dir, "qa-browser-mcp.ts"), "--out", out, "--base", `http://127.0.0.1:${page.port}`, ...(BROWSER ? ["--browser", BROWSER] : [])];
+    const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
     const lines: any[] = [];
     const reader = (async () => {
       const dec = new TextDecoder();
@@ -142,8 +145,15 @@ describe("HOW-117: --base keeps the agent on the app under test", () => {
     await proc.exited;
     await reader;
     const byId = (id: number) => lines.find((l) => l.id === id);
-    expect(byId(1).result.isError).toBeUndefined();
-    expect(byId(1).result.content[0].text).toContain("QA fixture");
     expect(byId(2).result.isError).toBe(true);
+    expect(byId(2).result.content[0].text).toMatch(/only opens the app under test/);
+    const home = byId(1).result.content[0].text as string;
+    expect(home).not.toMatch(/only opens the app under test/);
+    if (BROWSER) {
+      expect(byId(1).result.isError).toBeUndefined();
+      expect(home).toContain("QA fixture");
+    } else {
+      expect(home).toMatch(/no headless browser/);
+    }
   }, 40_000);
 });
