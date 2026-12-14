@@ -1,0 +1,35 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-90: Pin the graph at run start and park graph-changed on resume",
+    "work": "Linear ticket HOW-90: Pin the graph at run start and park graph-changed on resume (https://linear.app/<workspace>/issue/how-90). Put \"HOW-90\" in the PR title and link the ticket in the PR body.\n\n## Problem\n\nA run pins its prompts at start, but not its graph. `run-started` records only the graph's name. Resume loads the current graph by name and pushes the logged writes through its declarations.\n\n## Risk\n\n* Renaming a node or a context key in a graph makes every parked run of that graph impossible to resume. It throws \"unknown node\" or a ContextError.\n* A smaller edit changes routing or scopes without warning. The validator proved a different graph from the one applied to the old state.\n\n## Fix\n\n1. Record a `shapeOf()` hash in `run-started`. Better: copy the `GraphSpec` into the run dir, the way prompts are pinned. The built-ins are now mostly data, so this is cheap.\n2. On resume, compare the hashes. On a mismatch, park `graph-changed` with a diff instead of throwing.\n3. Let the operator continue on the pinned graph or migrate with an explicit command. This is the equivalent of Temporal's versioning.\n\n## Done when\n\n* A test edits a graph while a run is parked. The resume parks `graph-changed` and does not throw.\n* Runs whose `run-started` has no hash (logs written before this change) still resume as today.\n\n## Agent notes\n\n* `log/events.ts`: `run-started` holds no graph hash.\n* `cli/main.ts`: resume looks up the graph by name. `engine/run.ts` throws \"unknown node\".\n* `core/context.ts` throws on an undeclared key or a changed writer.\n* `graphs/spec-shape.ts` `shapeOf()` already exists.\n* Line numbers from the original ticket have moved; search by name."
+  },
+  "repo": {
+    "sha": "6fc6de4e3dcab56bf2e3c021f82b9bbdcb5b8fd5",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./cli/resume-graph.test.ts ./engine/graph-pin.test.ts ./engine/late-pin.test.ts ./graphs/implement-ticket.test.ts ./web/web.test.ts",
+    "fromCommit": {
+      "sha": "88f0a1437dcbe74dd041890e29a5b502890456d1",
+      "paths": [
+        "cli/resume-graph.test.ts",
+        "engine/graph-pin.test.ts",
+        "engine/late-pin.test.ts",
+        "graphs/implement-ticket.test.ts",
+        "web/web.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxlkkwbz",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #56, commit 88f0a1437dcb), run against the agent's tree",
+  "split": "heldout"
+}

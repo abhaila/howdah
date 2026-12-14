@@ -1,0 +1,1618 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 377936a..fb0b4eb 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -476,6 +476,23 @@ Break one of these and the design stops working, so check them before changing t
+   declares one — Claude always runs in `auto`, Codex in a full-access sandbox, cursor with
+   `--force`. `readOnly: true` is applied last and beats everything, the fallback included:
+   `plan` for Claude, a read-only sandbox for Codex, no auto-approve flag for cursor.
++- **No agent merges a pull request; the harness enables auto-merge (HOW-82).** Every claude-binary
++  agent (claude, opencode) is spawned with `core/harnesses.ts` `MERGE_DENY` in
++  `--disallowedTools` — `gh pr merge` in any form, `gh api` on the REST merge endpoint, and the
++  `mergePullRequest` / `enablePullRequestAutoMerge` GraphQL mutations — whatever the node's own
++  `tools` say, read-only nodes included. It is applied where the argv is built
++  (`claudeToolFlags`, engine/executors/claude.ts), never folded into the resolved config, or
++  `toolsGate` would read every node as restricted and park every codex step `tools-unsupported`.
++  Codex and cursor have no tool flag, so they keep only the prompt and suffix v10. Auto-merge
++  itself is the `pr:auto-merge` step after every publish (`delivery.auto_merge`): the forge's own
++  auto-merge, only on an open PR whose base is the default branch, never a direct merge, and a
++  refusal leaves the PR for a human. It is enabled through the `enablePullRequestAutoMerge`
++  mutation, never `gh pr merge --auto`, which merges a PR that is mergeable now; a PR whose merge
++  state says it would merge at once is skipped and left for a human. It is a step after publish,
++  not part of `probe:pr`, because the five-minute poll would re-enable an auto-merge a human
++  switched off, and turn it on for a stacked PR the moment `git:restack` retargets it; for the
++  same reason a later visit leaves alone a PR this run already turned it on for (read from the
++  log's `side-effect-done` proofs — a refusal or a skip is not final).
+ - **A parent launches children exactly-once; it never supervises them (HOW-23).** The
+   `runs:launch` built-in fans a `plan-feature` decomposition out into one run per approved
+   slice — ALL at once — and then the parent FINISHES. A child is an ordinary independent run
+@@ -710,7 +727,9 @@ from decision events; agent nodes may declare `requires: { approvalOf }` (a pre-
+ that also re-checks the live worktree fingerprint) and `readOnly: true` (plan mode that no
+ override can raise). Command built-ins beside `probe:pr`: `map:extract`, `map:reextract`,
+ `map:drift` (`engine/executors/map.ts`), `runs:launch` (`engine/executors/launch.ts`),
+-`runs:await` and `git:restack` (HOW-57, `engine/executors/await.ts` / `restack.ts`) and
++`runs:await` and `git:restack` (HOW-57, `engine/executors/await.ts` / `restack.ts`),
++`pr:auto-merge` (HOW-82, `engine/executors/auto-merge.ts`: the forge's auto-merge on a
++default-branch PR, retried like `probe:pr` when the forge is unreachable) and
+ `verify:run` (HOW-12, `engine/executors/verify.ts`), which runs the repo workspace's
+ `verifyCommand` (config.json; `workspace add … --verify "<cmd>"` / `workspace verify <name>
+ <cmd>`) in the worktree and publishes `verify.result` — `pass`, `fail` (the attempt still
+diff --git a/core/auto-merge.ts b/core/auto-merge.ts
+new file mode 100644
+index 0000000..0114d15
+--- /dev/null
++++ b/core/auto-merge.ts
+@@ -0,0 +1,76 @@
++/**
++ * HOW-82: the `pr:auto-merge` built-in's contract — node-free, because core/graph-spec.ts lists
++ * it in COMMAND_BUILTINS for the builder, and the decision is pure so it is tested without gh.
++ *
++ * Enabling auto-merge used to be a sentence in delivery.publish ("enable auto-merge only on a PR
++ * whose base is the repository's default branch"), so an agent ran `gh pr merge --auto` — and an
++ * agent that can run that can run `gh pr merge`. Worse, `gh pr merge --auto` on a PR that is
++ * mergeable NOW (nothing on its base holds it for checks or approval) merges it at once: that is
++ * how a stacked PR collapsed into its unprotected base twice (suffix v10's incidents,
++ * #14969/#14971 and #15104/#15102). Now no agent may run `gh pr merge` at all
++ * (core/harnesses.ts MERGE_DENY), and this step does the one thing the prompt asked for, by rule:
++ * QUEUE the forge's own auto-merge on an open PR whose base is the default branch, and nothing
++ * else.
++ *
++ * Two guards keep "queue" from ever becoming "merge", so neither alone has to be right:
++ *  - this rule refuses a PR whose `mergeStateStatus` says it would merge at once (MERGE_NOW), and
++ *  - the executor never shells to `gh pr merge`; it calls the `enablePullRequestAutoMerge`
++ *    mutation, which only ever queues and refuses a mergeable-now PR ("clean status").
++ */
++
++export const AUTO_MERGE_BUILTIN = "pr:auto-merge";
++export const AUTO_MERGE_NODE = "delivery.auto_merge";
++/** the publish's summary names the PRs; it publishes nothing (what it did is in the transcript) */
++export const AUTO_MERGE_READS = ["publication_summary"] as const;
++export const AUTO_MERGE_PRODUCES = [] as const;
++
++/** what the step needs to know about one PR, as `gh pr view` reports it */
++export interface AutoMergePr {
++  /** the GraphQL node id the mutation addresses */
++  id: string;
++  url: string;
++  state: "OPEN" | "MERGED" | "CLOSED";
++  baseRefName: string;
++  /** the forge already has an auto-merge request on it */
++  autoMerge: boolean;
++  /** `mergeStateStatus`: CLEAN, BLOCKED, BEHIND, … — "" when the forge did not say */
++  mergeState: string;
++}
++
++/**
++ * Merge states in which the PR could be merged right now, so queueing auto-merge would merge it
++ * at once. A state not listed (BLOCKED, BEHIND, UNKNOWN, DIRTY, a future value) is NOT treated as
++ * mergeable-now; the mutation is still the second guard.
++ */
++export const MERGE_NOW_STATES: readonly string[] = ["CLEAN", "HAS_HOOKS", "UNSTABLE"];
++
++export type AutoMergeDecision = { enable: true } | { enable: false; why: string };
++
++/**
++ * Enable auto-merge on this PR? Only an open PR, based on the default branch, that does not have
++ * it already and that would not merge the moment it is asked. A PR on another PR's branch is a
++ * stack: merging it is a human decision, always.
++ */
++export function decideAutoMerge(pr: AutoMergePr, defaultBranch: string): AutoMergeDecision {
++  if (pr.state !== "OPEN") return { enable: false, why: `${pr.url} is ${pr.state.toLowerCase()} — nothing to enable` };
++  if (pr.baseRefName !== defaultBranch)
++    return { enable: false, why: `${pr.url} is based on ${pr.baseRefName}, not ${defaultBranch} — a stacked PR; merging it is a human decision` };
++  if (pr.autoMerge) return { enable: false, why: `${pr.url} already has auto-merge enabled` };
++  if (MERGE_NOW_STATES.includes(pr.mergeState.toUpperCase()))
++    return {
++      enable: false,
++      why: `${pr.url} could merge right now (${pr.mergeState.toUpperCase()}): nothing on ${defaultBranch} holds it for checks or approval, so turning on auto-merge would merge it. Left for a human.`,
++    };
++  return { enable: true };
++}
++
++export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
++
++/** the mutation's `PullRequestMergeMethod`: the repository's own default merge method, else squash */
++export function mergeMethodEnum(method: string | undefined): MergeMethod {
++  switch ((method ?? "").toUpperCase()) {
++    case "MERGE": return "MERGE";
++    case "REBASE": return "REBASE";
++    default: return "SQUASH";
++  }
++}
+diff --git a/core/graph-spec.test.ts b/core/graph-spec.test.ts
+index f1bf889..3dc8c06 100644
+--- a/core/graph-spec.test.ts
++++ b/core/graph-spec.test.ts
+@@ -431,8 +431,13 @@ describe("builtinReads — the other half of a built-in's contract", () => {
+     expect(builtinReads({ id: "c", kind: "command", run: "git:restack", reads: [], writes: [] })).toEqual(["deps.base", "deps.base_merged", "pr.approved"]);
+   });
+ 
++  // HOW-82: pr:auto-merge reads the publish's summary BY NAME to find this run's PRs
++  test("pr:auto-merge names its read too", () => {
++    expect(builtinReads({ id: "c", kind: "command", run: "pr:auto-merge", reads: [], writes: [] })).toEqual(["publication_summary"]);
++  });
++
+   test("every other built-in works from its cwd, so its reads are the operator's own business", () => {
+-    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed"].includes(x.run)))
++    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge"].includes(x.run)))
+       expect(builtinReads({ id: "c", kind: "command", run: b.run, reads: [], writes: [] }), b.run).toBeUndefined();
+     expect(builtinReads({ id: "c", kind: "command", run: "./ci.sh", reads: [], writes: [] })).toBeUndefined();
+     expect(builtinReads({ id: "a", kind: "agent", prompt: "x.a", reads: [], writes: [] })).toBeUndefined();
+diff --git a/core/graph-spec.ts b/core/graph-spec.ts
+index 9829d80..af2e4ce 100644
+--- a/core/graph-spec.ts
++++ b/core/graph-spec.ts
+@@ -54,6 +54,7 @@ import { EVIDENCE_BUILTIN, EVIDENCE_PRODUCES } from "./evidence";
+ import { GRAPH_DRAFT_KEY, GRAPHS_CATALOG_BUILTIN, GRAPHS_CATALOG_PRODUCES, type GraphsCatalog } from "./catalog";
+ import { includeRefs, templateReads } from "./template-refs";
+ import { REPAIR_CHECK_BUILTIN, REPAIR_CHECK_PRODUCES, REPAIR_CHECK_READS } from "./repair-stall";
++import { AUTO_MERGE_BUILTIN, AUTO_MERGE_PRODUCES, AUTO_MERGE_READS } from "./auto-merge";
+ import { ACCEPTANCE_KEY } from "./acceptance";
+ 
+ export const SPEC_VERSION = 1;
+@@ -345,6 +346,8 @@ export const COMMAND_BUILTINS: Array<{ run: string; label: string; produces: str
+   { run: GRAPHS_CATALOG_BUILTIN, label: "List the graphs and built-ins a drafter may use", produces: [...GRAPHS_CATALOG_PRODUCES] },
+   // HOW-75: did the repair that just ran change anything? false = nothing to review or push, wait
+   { run: REPAIR_CHECK_BUILTIN, label: "Check whether the repair changed anything", produces: [...REPAIR_CHECK_PRODUCES], reads: [...REPAIR_CHECK_READS] },
++  // HOW-82: the forge's own auto-merge on default-branch PRs — what the publish agent used to do
++  { run: AUTO_MERGE_BUILTIN, label: "Turn on the forge's auto-merge", produces: [...AUTO_MERGE_PRODUCES], reads: [...AUTO_MERGE_READS] },
+ ];
+ 
+ /** A worktree CLEAN-UP step emits these two facts and no others (engine/executors/worktree.ts). */
+diff --git a/core/graph.test.ts b/core/graph.test.ts
+index 1e4cd49..9190622 100644
+--- a/core/graph.test.ts
++++ b/core/graph.test.ts
+@@ -173,7 +173,9 @@ describe("delivery repair routing", () => {
+     for (const graph of [implementTicket, improveCodebase]) {
+       const reviseEdges = graph.def.edges.filter((edge) => edge.from === "delivery.revise_repairs");
+       expect(reviseEdges).toEqual([{ from: "delivery.revise_repairs", to: "delivery.publish" }]);
+-      expect(graph.def.edges).toContainEqual({ from: "delivery.publish", to: "delivery.probe_pr" });
++      // HOW-82: publish → auto_merge (pr:auto-merge) → probe_pr
++      expect(graph.def.edges).toContainEqual({ from: "delivery.publish", to: "delivery.auto_merge" });
++      expect(graph.def.edges).toContainEqual({ from: "delivery.auto_merge", to: "delivery.probe_pr" });
+     }
+   });
+ });
+diff --git a/core/harnesses.test.ts b/core/harnesses.test.ts
+index e0be891..882f210 100644
+--- a/core/harnesses.test.ts
++++ b/core/harnesses.test.ts
+@@ -12,12 +12,14 @@ import {
+   BUILT_IN_DEFAULT_HARNESS,
+   DEFAULT_FALLBACK_CHAIN,
+   defaultHarness,
++  effectiveDeny,
+   effortFor,
+   fallbackChain,
+   harnessNames,
+   harnessSpec,
+   harnessSpecForCommand,
+   isHarness,
++  MERGE_DENY,
+   resolveFallbackChain,
+ } from "./harnesses";
+ import { modelFitsHarness, resolveAgentConfigLayers } from "./graph";
+@@ -220,3 +222,22 @@ describe("HOW-47: the steer channel is a per-harness fact", () => {
+     expect(harnessSpec("cursor").steer).toBeNull();
+   });
+ });
++
++// HOW-82: the always-deny lives in the harness table, and only where a tool flag can carry it
++describe("effectiveDeny", () => {
++  test("claude and opencode carry the merge rules; codex and cursor have no flag to carry them", () => {
++    expect(effectiveDeny("claude")).toEqual([...MERGE_DENY]);
++    expect(effectiveDeny("opencode")).toEqual([...MERGE_DENY]);
++    expect(effectiveDeny("codex", { deny: ["x"] })).toEqual([]);
++    expect(effectiveDeny("cursor")).toEqual([]);
++  });
++  test("the node's deny follows, de-duplicated, and the allow list is not touched", () => {
++    expect(effectiveDeny("claude", { allow: ["Read"], deny: ["WebFetch", "Bash(gh pr merge:*)"] })).toEqual([...MERGE_DENY, "WebFetch"]);
++  });
++  test("every harness that declares alwaysDeny also has the flag to pass it", () => {
++    for (const name of harnessNames()) {
++      const spec = harnessSpec(name);
++      if (spec.alwaysDeny?.length) expect(spec.toolFlags).not.toBeNull();
++    }
++  });
++});
+diff --git a/core/harnesses.ts b/core/harnesses.ts
+index 3a83aba..2949cd7 100644
+--- a/core/harnesses.ts
++++ b/core/harnesses.ts
+@@ -17,7 +17,7 @@
+  * harness Select), exactly like core/clock-time.ts. Anything this file imported would ship
+  * to the browser with it, so `PermissionMode` comes in as a type only.
+  */
+-import type { Effort, PermissionMode } from "./graph";
++import type { AgentTools, Effort, PermissionMode } from "./graph";
+ 
+ /**
+  * Every harness, in preference order. This IS the order the viewer offers, doctor checks,
+@@ -121,9 +121,38 @@ export interface HarnessSpec {
+    * `~` is the operator's home.
+    */
+   userConfig: readonly string[];
++  /**
++   * HOW-82: tool rules this harness ALWAYS denies, whatever the node's own `tools` says, in the
++   * harness's own rule syntax (so it only exists where `toolFlags` does). Applied where the argv
++   * is built (effectiveDeny), never folded into the resolved `tools` config — that would make
++   * every node look restricted and park `tools-unsupported` on a harness with no flag.
++   */
++  alwaysDeny?: readonly string[];
+   status: HarnessStatus;
+ }
+ 
++/**
++ * HOW-82: merging is never an agent's to do. Only prompt text used to stop it: suffix v10's
++ * never-merge sentence was added after a stacked PR's `gh pr merge --auto` merged into its
++ * unprotected base at once, twice (#14969/#14971, then #15104 into #15102), and a builder agent
++ * on a repo whose protection asks for no approval could land a change one model wrote and
++ * reviewed on green CI alone. Enabling auto-merge is now a deterministic step
++ * (`pr:auto-merge`, engine/executors/auto-merge.ts), so no agent needs any of these.
++ *
++ * Claude permission-rule syntax, probed against claude 2.1.346 with `--disallowedTools`: each
++ * of these refused the command (`gh pr merge` with any flag, `cd x && gh pr merge`, the REST
++ * merge endpoint with `-X PUT` before or after the path, both GraphQL mutations) while
++ * `gh pr view` and `gh api repos/o/r/pulls/3` still ran. What a pattern cannot see — a token
++ * handed to curl, a script file that runs gh — is not covered; codex and cursor have no tool
++ * flag at all and keep only the prompt and suffix v10.
++ */
++export const MERGE_DENY: readonly string[] = [
++  "Bash(gh pr merge:*)",
++  "Bash(gh api *pulls/*/merge*)",
++  "Bash(gh api graphql*mergePullRequest*)",
++  "Bash(gh api graphql*enablePullRequestAutoMerge*)",
++];
++
+ /** claude 2.1.296's built-in tools (`claude --help` / the tool list its init event reports) */
+ const CLAUDE_TOOLS = [
+   "Bash", "BashOutput", "Edit", "ExitPlanMode", "Glob", "Grep", "KillShell", "LS", "MultiEdit", "NotebookEdit",
+@@ -149,6 +178,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
+     settingSources: { flag: "--setting-sources", isolated: "project,local", withUser: "user,project,local" },
+     // controlled by the flag above; listed so an opt-in run hashes what it inherited
+     userConfig: ["~/.claude/settings.json", "~/.claude/CLAUDE.md"],
++    alwaysDeny: MERGE_DENY,
+     status: "core",
+   },
+   codex: {
+@@ -210,6 +240,7 @@ const SPECS: Record<HarnessName, HarnessSpec> = {
+     steer: "stdin", // the claude executor and the claude binary: the same channel
+     settingSources: { flag: "--setting-sources", isolated: "project,local", withUser: "user,project,local" },
+     userConfig: ["~/.claude/settings.json", "~/.claude/CLAUDE.md"],
++    alwaysDeny: MERGE_DENY, // the claude binary: the same rules, the same syntax
+     status: "internal",
+   },
+ };
+@@ -266,6 +297,18 @@ export function toolBaseName(tool: string): string {
+   return (i < 0 ? tool : tool.slice(0, i)).trim();
+ }
+ 
++/**
++ * HOW-82: the deny list an agent of this harness is spawned with — the harness's `alwaysDeny`
++ * first, then the node's own `tools.deny`, de-duplicated. Empty for a harness with no tool flag
++ * (there is nothing to pass it to). A read-only node gets it too: plan mode refuses edits, not
++ * shell commands the classifier lets through.
++ */
++export function effectiveDeny(harness: string, tools?: AgentTools): string[] {
++  const spec = isHarness(harness) ? SPECS[harness] : undefined;
++  if (spec && spec.toolFlags === null) return [];
++  return [...new Set([...(spec?.alwaysDeny ?? []), ...(tools?.deny ?? [])])];
++}
++
+ /** the built-in default, used when neither the environment nor config.json names one */
+ export const BUILT_IN_DEFAULT_HARNESS: HarnessName = "claude";
+ 
+diff --git a/engine/executors/auto-merge.test.ts b/engine/executors/auto-merge.test.ts
+new file mode 100644
+index 0000000..6863a0c
+--- /dev/null
++++ b/engine/executors/auto-merge.test.ts
+@@ -0,0 +1,269 @@
++/**
++ * HOW-82 — `pr:auto-merge`: the harness, not an agent, turns on the forge's own auto-merge, and
++ * only on an open PR whose base is the default branch. Never a direct merge (no `gh pr merge` at
++ * all, and a mergeable-now PR is skipped), never on a stacked PR, never re-enabled after a human
++ * switched it off, and a refusal leaves the PR for a human rather than failing the run.
++ */
++import { describe, expect, test } from "bun:test";
++import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { autoMergeBuiltinExecutor, isAutoMergeBuiltin, type AutoMergeBuiltinOpts } from "./auto-merge";
++import { decideAutoMerge, mergeMethodEnum, type AutoMergePr } from "../../core/auto-merge";
++import { ForgeUnreachableError } from "./git";
++import { EventLog } from "../../log/write";
++import type { EffectsHandle } from "../run";
++
++const def = { kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: {} } as any;
++const PR1 = "https://github.com/o/r/pull/1";
++const PR2 = "https://github.com/o/r/pull/2";
++const pr = (over: Partial<AutoMergePr> = {}): AutoMergePr => ({ id: "PR_1", url: PR1, state: "OPEN", baseRefName: "main", autoMerge: false, mergeState: "BLOCKED", ...over });
++
++function harness(prs: Record<string, AutoMergePr | null>, opts: { refuse?: string; repoView?: AutoMergeBuiltinOpts["repoView"] } = {}) {
++  const enabled: Array<{ id: string; method: string }> = [];
++  const effects: Array<[string, string, unknown?]> = [];
++  const done = new Set<string>();
++  const log = new EventLog(join(mkdtempSync(join(tmpdir(), "howdah-am-")), "run.jsonl"));
++  let visitNow = 1;
++  // what the engine's handle does (engine/run.ts execute): the proof goes into the log
++  const handle: EffectsHandle = {
++    claim: (e) => { effects.push(["claim", e]); return done.has(e); },
++    done: (e, r) => {
++      effects.push(["done", e, r]);
++      done.add(e);
++      log.append({ type: "side-effect-done", node: "delivery.auto_merge", visit: visitNow, attempt_id: `delivery.auto_merge#${visitNow}`, effect: e, result: r });
++    },
++  };
++  const exec = autoMergeBuiltinExecutor({
++    repoView: opts.repoView ?? (() => ({ defaultBranch: "main", mergeMethod: "SQUASH" })),
++    prView: (_cwd, ref) => {
++      if (!(ref in prs)) throw new Error(`unexpected ref ${ref}`);
++      return prs[ref]!;
++    },
++    enable: (_cwd, id, method) => { enabled.push({ id, method }); return opts.refuse ?? null; },
++  });
++  const run = (reads: Record<string, unknown>, d = def, visit = 1) =>
++    (visitNow = visit, exec)({ nodeId: "delivery.auto_merge", def: d, visit, attemptId: `delivery.auto_merge#${visit}`, cwd: "/repo", runId: "r", log, reads, effects: handle });
++  const thread = () => log.read().filter((e) => e.type === "chunk").map((e) => (e.type === "chunk" ? e.content : "")).join("");
++  return { run, enabled, effects, thread, prs };
++}
++
++describe("decideAutoMerge", () => {
++  test("open, on the default branch, not yet requested → enable", () => {
++    expect(decideAutoMerge(pr(), "main")).toEqual({ enable: true });
++  });
++  test("a stacked PR, a closed or merged one, or one already requested → not", () => {
++    expect(decideAutoMerge(pr({ baseRefName: "howdah/other" }), "main")).toMatchObject({ enable: false, why: expect.stringContaining("human decision") });
++    expect(decideAutoMerge(pr({ state: "MERGED" }), "main").enable).toBe(false);
++    expect(decideAutoMerge(pr({ state: "CLOSED" }), "main").enable).toBe(false);
++    expect(decideAutoMerge(pr({ autoMerge: true }), "main")).toMatchObject({ enable: false, why: expect.stringContaining("already") });
++  });
++  test("the repo's default merge method, squash when it says none", () => {
++    expect(mergeMethodEnum("MERGE")).toBe("MERGE");
++    expect(mergeMethodEnum("rebase")).toBe("REBASE");
++    expect(mergeMethodEnum("SQUASH")).toBe("SQUASH");
++    expect(mergeMethodEnum(undefined)).toBe("SQUASH");
++  });
++  test("a PR that could merge right now is never asked — queueing would merge it at once", () => {
++    for (const mergeState of ["CLEAN", "HAS_HOOKS", "UNSTABLE", "clean"])
++      expect(decideAutoMerge(pr({ mergeState }), "main")).toMatchObject({ enable: false, why: expect.stringContaining("could merge right now") });
++    for (const mergeState of ["BLOCKED", "BEHIND", "UNKNOWN", "DIRTY", "", "SOME_FUTURE_STATE"])
++      expect(decideAutoMerge(pr({ mergeState }), "main")).toEqual({ enable: true });
++    // a stacked base is skipped first, whatever its merge state
++    expect(decideAutoMerge(pr({ baseRefName: "howdah/x", mergeState: "CLEAN" }), "main")).toMatchObject({ why: expect.stringContaining("human decision") });
++  });
++  test("dispatch matches the exact built-in only", () => {
++    expect(isAutoMergeBuiltin("pr:auto-merge")).toBe(true);
++    expect(isAutoMergeBuiltin("pr:auto-merge-now")).toBe(false);
++  });
++});
++
++describe("pr:auto-merge", () => {
++  test("base == default, BLOCKED, no request → the mutation once, claimed and proven", async () => {
++    const h = harness({ [PR1]: pr() });
++    expect(await h.run({ publication_summary: `Opened ${PR1}` })).toEqual({ status: "succeeded", writes: {} });
++    expect(h.enabled).toEqual([{ id: "PR_1", method: "SQUASH" }]);
++    expect(h.effects).toEqual([["claim", `auto-merge:${PR1}:1`], ["done", `auto-merge:${PR1}:1`, { enabled: true }]]);
++    expect(h.thread()).toContain("auto-merge enabled");
++  });
++
++  test("the repository's merge method is used", async () => {
++    const h = harness({ [PR1]: pr() }, { repoView: () => ({ defaultBranch: "main", mergeMethod: "REBASE" }) });
++    await h.run({ publication_summary: PR1 });
++    expect(h.enabled).toEqual([{ id: "PR_1", method: "REBASE" }]);
++  });
++
++  test("base is another branch (stacked) → nothing enabled, and the thread says why", async () => {
++    const h = harness({ [PR1]: pr({ baseRefName: "howdah/base-slice" }) });
++    expect((await h.run({ publication_summary: PR1 })).status).toBe("succeeded");
++    expect(h.enabled).toEqual([]);
++    expect(h.effects).toEqual([]);
++    expect(h.thread()).toContain("merging it is a human decision");
++  });
++
++  test("auto-merge already requested → not called again", async () => {
++    const h = harness({ [PR1]: pr({ autoMerge: true }) });
++    await h.run({ publication_summary: PR1 });
++    expect(h.enabled).toEqual([]);
++  });
++
++  test("the PR is not open → not called", async () => {
++    for (const state of ["MERGED", "CLOSED"] as const) {
++      const h = harness({ [PR1]: pr({ state }) });
++      await h.run({ publication_summary: PR1 });
++      expect(h.enabled).toEqual([]);
++    }
++  });
++
++  test("the forge refuses → the step SUCCEEDS, nothing is merged, the refusal is on the record", async () => {
++    const h = harness({ [PR1]: pr() }, { refuse: "Pull request is in clean status" });
++    expect(await h.run({ publication_summary: PR1 })).toEqual({ status: "succeeded", writes: {} });
++    // one call, and it was the queueing mutation — no second attempt of any kind
++    expect(h.enabled).toEqual([{ id: "PR_1", method: "SQUASH" }]);
++    expect(h.effects.at(-1)).toEqual(["done", `auto-merge:${PR1}:1`, { enabled: false, reason: "Pull request is in clean status" }]);
++    expect(h.thread()).toContain("left for a human, never merged directly: Pull request is in clean status");
++  });
++
++  test("an unreachable forge THROWS ForgeUnreachableError before anything is claimed", async () => {
++    const h = harness({ [PR1]: pr() }, { repoView: () => { throw new ForgeUnreachableError("timeout"); } });
++    await expect(h.run({ publication_summary: PR1 })).rejects.toBeInstanceOf(ForgeUnreachableError);
++    expect(h.effects).toEqual([]);
++    expect(h.enabled).toEqual([]);
++  });
++
++  test("PRs in deps.prs are never touched (a stacked run's dependencies)", async () => {
++    const h = harness({ [PR2]: pr({ id: "PR_2", url: PR2 }) });
++    const d = { ...def, reads: ["publication_summary", "deps.prs"] };
++    await h.run({ publication_summary: { pr_urls: [PR1, PR2], primary_pr_url: PR2 }, "deps.prs": [PR1] }, d);
++    expect(h.enabled).toEqual([{ id: "PR_2", method: "SQUASH" }]);
++    expect(h.thread()).toContain("ignoring 1 dependency PR");
++  });
++
++  test("a stack of PRs: only the one whose base is the default branch is enabled", async () => {
++    const h = harness({ [PR1]: pr(), [PR2]: pr({ url: PR2, baseRefName: "howdah/bottom" }) });
++    await h.run({ publication_summary: { pr_urls: [PR1, PR2], primary_pr_url: PR2 } });
++    expect(h.enabled).toEqual([{ id: "PR_1", method: "SQUASH" }]);
++  });
++
++  test("a re-visit after a proven enable is a no-op by the effect record", async () => {
++    const h = harness({ [PR1]: pr() });
++    await h.run({ publication_summary: PR1 });
++    await h.run({ publication_summary: PR1 }); // same visit retried: the claim answers "done"
++    expect(h.enabled).toHaveLength(1);
++  });
++
++  test("refused before the forge is touched: a missing read, or a write it cannot produce", async () => {
++    const h = harness({ [PR1]: pr() });
++    expect(await h.run({ publication_summary: PR1 }, { ...def, reads: [] })).toMatchObject({ status: "failed", reason: expect.stringContaining('reads "publication_summary"') });
++    expect(await h.run({ publication_summary: PR1 }, { ...def, writes: { "pr.state": { scope: "per-visit" } } })).toMatchObject({ status: "failed", reason: expect.stringContaining("publishes nothing") });
++    expect(h.enabled).toEqual([]);
++  });
++  test("a clean default-branch PR → no enable call, nothing claimed, the step succeeds and says why", async () => {
++    const h = harness({ [PR1]: pr({ mergeState: "CLEAN" }) });
++    expect(await h.run({ publication_summary: PR1 })).toEqual({ status: "succeeded", writes: {} });
++    expect(h.enabled).toEqual([]);
++    expect(h.effects).toEqual([]);
++    expect(h.thread()).toContain("could merge right now (CLEAN)");
++    expect(h.thread()).toContain("Left for a human");
++  });
++
++  test("a human switched auto-merge off after visit 1 enabled it → visit 2 leaves it off", async () => {
++    const h = harness({ [PR1]: pr() });
++    await h.run({ publication_summary: PR1 }, def, 1);
++    expect(h.enabled).toHaveLength(1);
++    // the forge now says auto-merge is off (a human disabled it); the repair cycle re-publishes
++    await h.run({ publication_summary: PR1 }, def, 2);
++    expect(h.enabled).toHaveLength(1);
++    expect(h.thread()).toContain("already turned on once for");
++    expect(h.thread()).toContain("left as it is");
++  });
++
++  test("visit 1 refused or skipped → visit 2 on a BLOCKED PR still enables, exactly once", async () => {
++    // refused on visit 1 (proof recorded as enabled:false) → visit 2 asks again
++    let refuse: string | null = "Auto merge is not allowed for this repository";
++    const calls: string[] = [];
++    const exec2 = autoMergeBuiltinExecutor({
++      repoView: () => ({ defaultBranch: "main" }),
++      prView: () => pr(),
++      enable: (_c, id) => { calls.push(id); return refuse; },
++    });
++    const log = new EventLog(join(mkdtempSync(join(tmpdir(), "howdah-am-")), "run.jsonl"));
++    const handle: EffectsHandle = {
++      claim: () => false,
++      done: (e, res) => log.append({ type: "side-effect-done", node: "delivery.auto_merge", visit: 1, attempt_id: "x", effect: e, result: res }),
++    };
++    const go = (visit: number) => exec2({ nodeId: "delivery.auto_merge", def, visit, attemptId: `a#${visit}`, cwd: "/repo", runId: "r", log, reads: { publication_summary: PR1 }, effects: handle });
++    await go(1);
++    refuse = null;
++    await go(2);
++    expect(calls).toEqual(["PR_1", "PR_1"]);
++
++    // skipped on visit 1 (clean) → visit 2, now BLOCKED, enables exactly once
++    const h = harness({ [PR1]: pr({ mergeState: "CLEAN" }) });
++    await h.run({ publication_summary: PR1 }, def, 1);
++    expect(h.enabled).toEqual([]);
++    h.prs[PR1] = pr({ mergeState: "BLOCKED" });
++    await h.run({ publication_summary: PR1 }, def, 2);
++    expect(h.enabled).toEqual([{ id: "PR_1", method: "SQUASH" }]);
++  });
++});
++
++describe("pr:auto-merge through a real gh binary (fake gh on PATH)", () => {
++  function fakeGh(mergeState: string) {
++    const root = mkdtempSync(join(tmpdir(), "howdah-amgh-"));
++    const bin = join(root, "bin");
++    mkdirSync(bin);
++    const argvLog = join(root, "argv.log");
++    const pr = JSON.stringify({ id: "PR_kw1", url: PR1, state: "OPEN", baseRefName: "main", autoMergeRequest: null, mergeStateStatus: mergeState });
++    writeFileSync(join(bin, "gh"), `#!/bin/sh
++printf '%s\n' "$*" >> '${argvLog}'
++case "$1 $2" in
++  "repo view") echo '{"defaultBranchRef":{"name":"main"},"viewerDefaultMergeMethod":"SQUASH"}' ;;
++  "pr view") echo '${pr}' ;;
++  "api graphql") echo '{"data":{"enablePullRequestAutoMerge":{"pullRequest":{"autoMergeRequest":{"enabledAt":"2026-12-13T00:00:00Z"}}}}}' ;;
++  *) echo "unexpected gh $*" >&2; exit 2 ;;
++esac
++`);
++    chmodSync(join(bin, "gh"), 0o755);
++    const log = new EventLog(join(root, "run.jsonl"));
++    const done: Array<[string, unknown]> = [];
++    const effects: EffectsHandle = { claim: () => false, done: (e, r) => { done.push([e, r]); } };
++    const run = async () => {
++      const prior = process.env.PATH;
++      process.env.PATH = `${bin}:${prior ?? ""}`;
++      try {
++        return await autoMergeBuiltinExecutor()({
++          nodeId: "delivery.auto_merge", def, visit: 1, attemptId: "delivery.auto_merge#1", cwd: root, runId: "r", log,
++          reads: { publication_summary: PR1 }, effects,
++        });
++      } finally {
++        process.env.PATH = prior;
++      }
++    };
++    const calls = () => readFileSync(argvLog, "utf8").trim().split("\n");
++    return { run, calls, done };
++  }
++
++  test("BLOCKED: the only write is `gh api graphql` with enablePullRequestAutoMerge; `pr merge` never runs", async () => {
++    const g = fakeGh("BLOCKED");
++    expect(await g.run()).toEqual({ status: "succeeded", writes: {} });
++    const calls = g.calls();
++    expect(calls.some((c) => /\bpr merge\b/.test(c))).toBe(false);
++    const writes = calls.filter((c) => !c.startsWith("repo view") && !c.startsWith("pr view"));
++    expect(writes).toHaveLength(1);
++    expect(writes[0]).toStartWith("api graphql");
++    expect(writes[0]).toContain("enablePullRequestAutoMerge");
++    expect(writes[0]).toContain("id=PR_kw1");
++    expect(writes[0]).toContain("m=SQUASH");
++    expect(g.done).toEqual([[`auto-merge:${PR1}:1`, { enabled: true }]]);
++  });
++
++  test("CLEAN: no `api graphql` call at all, and still no `pr merge`", async () => {
++    const g = fakeGh("CLEAN");
++    expect(await g.run()).toEqual({ status: "succeeded", writes: {} });
++    const calls = g.calls();
++    expect(calls.some((c) => c.startsWith("api graphql"))).toBe(false);
++    expect(calls.some((c) => /\bpr merge\b/.test(c))).toBe(false);
++    expect(g.done).toEqual([]);
++  });
++});
+diff --git a/engine/executors/auto-merge.ts b/engine/executors/auto-merge.ts
+new file mode 100644
+index 0000000..f1507ba
+--- /dev/null
++++ b/engine/executors/auto-merge.ts
+@@ -0,0 +1,222 @@
++/**
++ * `pr:auto-merge` — HOW-82's deterministic step: after every publish, QUEUE the FORGE'S OWN
++ * auto-merge (which waits for required checks, approvals and the merge queue) on each PR of this
++ * run whose base is the repository's default branch. The rule is core/auto-merge.ts
++ * decideAutoMerge; this file is the gh half.
++ *
++ * Why a step after publish, and not part of `probe:pr`: the probe polls every five minutes, so it
++ * would re-enable an auto-merge a human switched off, and it would enable it on a stacked PR the
++ * moment `git:restack` retargets it onto the default branch — turning a human decision into an
++ * automatic one. After publish is exactly where the publish agent used to do it. For the same
++ * reason a repair cycle (re-publish → this step again) does not re-enable it either: once this
++ * run has turned auto-merge ON for a PR — read from the log, never a sidecar — a later visit
++ * leaves that PR alone. A refusal or a skip is not final, so a repository that gains branch
++ * protection mid-run is still served on the next publish.
++ *
++ * What it never does: merge. `gh pr merge --auto` is forbidden here as it is to every agent
++ * (core/harnesses.ts MERGE_DENY): on a PR that is mergeable NOW it merges at once — suffix v10's
++ * incidents, a stacked PR collapsing into an unprotected base. So there are two guards:
++ *  1. decideAutoMerge skips a PR whose `mergeStateStatus` is CLEAN / HAS_HOOKS / UNSTABLE — it
++ *     would merge the moment it was asked — and leaves it for a human;
++ *  2. the write is the GraphQL `enablePullRequestAutoMerge` mutation, never `gh pr merge`: the
++ *     API only ever queues, and answers a mergeable-now PR (a race after the read) with an error.
++ * A forge that refuses (auto-merge disabled on the repo, "clean status") is noted and the step
++ * SUCCEEDS with the PR left for a human. Publication already happened; a PR waiting on a person
++ * is the safe failure.
++ *
++ * Exactly-once: the observed `autoMergeRequest` makes a re-visit a no-op, and the write is
++ * wrapped in `effects.claim/done` keyed by PR and visit, with its outcome — enabled or refused —
++ * always recorded as done, so only a death mid-call is ambiguous (and parks for resolve-effect).
++ * The reads before the claim throw `ForgeUnreachableError`, which the engine retries (HOW-69,
++ * engine/run.ts FORGE_READ_BUILTINS): nothing has been written yet, so a retry is safe.
++ */
++import { dirname } from "node:path";
++import type { AttemptResult, Executor, ExecArgs } from "../run";
++import { readWorktreeRecord } from "./worktree-record";
++import { ForgeUnreachableError, sh } from "./git";
++import { publicationPrRefs } from "./worktree";
++import {
++  AUTO_MERGE_BUILTIN, AUTO_MERGE_PRODUCES, AUTO_MERGE_READS, decideAutoMerge, mergeMethodEnum, type AutoMergePr, type MergeMethod,
++} from "../../core/auto-merge";
++
++export { AUTO_MERGE_BUILTIN } from "../../core/auto-merge";
++
++export function isAutoMergeBuiltin(run: string): boolean {
++  return run.trim() === AUTO_MERGE_BUILTIN;
++}
++
++/** the repository's default branch and the viewer's default merge method; unreachable THROWS */
++export type RepoMergeView = (cwd: string) => { defaultBranch: string; mergeMethod?: string };
++/** one PR as the rule needs it; null = no such PR; unreachable THROWS */
++export type AutoMergePrView = (cwd: string, ref: string) => AutoMergePr | null;
++/** the `enablePullRequestAutoMerge` mutation on a PR node id; the forge's refusal text, or null when it was enabled */
++export type EnableAutoMerge = (cwd: string, prNodeId: string, method: MergeMethod) => string | null;
++
++/** the one write: queue auto-merge. The API never merges here — it refuses a mergeable-now PR. */
++export const ENABLE_AUTO_MERGE_MUTATION =
++  "mutation($id:ID!,$m:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m}){pullRequest{autoMergeRequest{enabledAt}}}}";
++
++const unreachable = (r: { code: number; stderr: string }, what: string) =>
++  new ForgeUnreachableError(r.stderr.trim().slice(0, 200) || `${what} exited ${r.code}`);
++
++export const ghRepoMergeView: RepoMergeView = (cwd) => {
++  const r = sh(["gh", "repo", "view", "--json", "defaultBranchRef,viewerDefaultMergeMethod"], cwd, 60_000);
++  if (r.code !== 0) throw unreachable(r, "gh repo view");
++  let j: { defaultBranchRef?: { name?: string }; viewerDefaultMergeMethod?: string };
++  try {
++    j = JSON.parse(r.stdout);
++  } catch {
++    throw new ForgeUnreachableError(`gh repo view answered something that is not JSON: ${r.stdout.trim().slice(0, 120)}`);
++  }
++  const defaultBranch = j.defaultBranchRef?.name ?? "";
++  if (!defaultBranch) throw new ForgeUnreachableError("gh repo view reported no default branch");
++  return { defaultBranch, ...(j.viewerDefaultMergeMethod ? { mergeMethod: j.viewerDefaultMergeMethod } : {}) };
++};
++
++export const ghAutoMergePrView: AutoMergePrView = (cwd, ref) => {
++  const r = sh(["gh", "pr", "view", ref, "--json", "id,url,state,baseRefName,autoMergeRequest,mergeStateStatus"], cwd, 60_000);
++  if (r.code !== 0) {
++    if (/no pull requests? found/i.test(r.stderr + r.stdout)) return null;
++    throw unreachable(r, "gh pr view");
++  }
++  let j: { id?: string; url: string; state: string; baseRefName: string; autoMergeRequest?: unknown; mergeStateStatus?: string };
++  try {
++    j = JSON.parse(r.stdout);
++  } catch {
++    throw new ForgeUnreachableError(`gh pr view answered something that is not JSON: ${r.stdout.trim().slice(0, 120)}`);
++  }
++  const state = j.state === "MERGED" || j.state === "CLOSED" ? j.state : "OPEN";
++  return {
++    id: j.id ?? "",
++    url: j.url,
++    state,
++    baseRefName: j.baseRefName,
++    autoMerge: j.autoMergeRequest !== null && j.autoMergeRequest !== undefined,
++    mergeState: j.mergeStateStatus ?? "",
++  };
++};
++
++export const ghEnableAutoMerge: EnableAutoMerge = (cwd, prNodeId, method) => {
++  // never `gh pr merge --auto`: on a mergeable-now PR that merges at once (see the header)
++  const r = sh(["gh", "api", "graphql", "-f", `query=${ENABLE_AUTO_MERGE_MUTATION}`, "-F", `id=${prNodeId}`, "-F", `m=${method}`], cwd, 60_000);
++  if (r.code !== 0) return (r.stderr.trim() || r.stdout.trim() || `gh exited ${r.code}`).slice(0, 300);
++  try {
++    const j = JSON.parse(r.stdout) as {
++      data?: { enablePullRequestAutoMerge?: { pullRequest?: { autoMergeRequest?: unknown } } };
++      errors?: Array<{ message?: string }>;
++    };
++    if (j.data?.enablePullRequestAutoMerge?.pullRequest?.autoMergeRequest) return null;
++    const why = (j.errors ?? []).map((e) => e.message).filter(Boolean).join("; ");
++    return (why || `the forge answered without an auto-merge request: ${r.stdout.trim()}`).slice(0, 300);
++  } catch {
++    return `the forge answered something that is not JSON: ${r.stdout.trim().slice(0, 200)}`;
++  }
++};
++
++/**
++ * Has this run already turned auto-merge ON for `url`, on any earlier visit of this node? Derived
++ * from the log's `side-effect-done` proofs — only an `enabled: true` outcome counts, so a refusal
++ * or a skip never blocks a later visit.
++ */
++export function enabledBefore(log: ExecArgs["log"], nodeId: string, url: string): boolean {
++  const prefix = `auto-merge:${url}:`;
++  return log.read().some((e) =>
++    e.type === "side-effect-done" && e.node === nodeId && e.effect.startsWith(prefix) &&
++    typeof e.result === "object" && e.result !== null && (e.result as { enabled?: unknown }).enabled === true);
++}
++
++export interface AutoMergeBuiltinOpts {
++  repoView?: RepoMergeView;
++  prView?: AutoMergePrView;
++  enable?: EnableAutoMerge;
++}
++
++type Failed = AttemptResult & { status: "failed" };
++const failed = (reason: string): Failed => ({ status: "failed", writes: {}, reason });
++
++export function autoMergeBuiltinExecutor(opts: AutoMergeBuiltinOpts = {}): Executor {
++  return async (args) => {
++    const { def, nodeId, visit, log, reads, effects, cwd } = args;
++    if (def.kind !== "command") throw new Error(`${AUTO_MERGE_BUILTIN} on a non-command node`);
++    const refused = precheck(def);
++    if (refused) return refused;
++
++    let index = 0;
++    const chunk = (kind: "tool_call" | "tool_result" | "text", content: string) =>
++      log.append({ type: "chunk", node: nodeId, visit, turn: 1, index: index++, kind, content: `${content}\n` });
++    const record = readWorktreeRecord(dirname(log.path));
++    const repo = record?.repo ?? cwd;
++    if (!repo) return failed(`${AUTO_MERGE_BUILTIN} needs a repository to work in, and this run has none`);
++
++    // the same rule as probe:pr: a stacked run's summary may cite the PRs it is stacked on —
++    // those are its dependencies', never this run's to touch
++    const foreign = new Set(Array.isArray(reads["deps.prs"]) ? (reads["deps.prs"] as unknown[]).filter((u): u is string => typeof u === "string") : []);
++    const refs = publicationPrRefs(reads.publication_summary).filter((r) => !foreign.has(r));
++    if (foreign.size) chunk("text", `ignoring ${foreign.size} dependency PR${foreign.size === 1 ? "" : "s"} (deps.prs)`);
++    const prRefs = refs.length > 0 ? refs : record?.branch ? [record.branch] : [];
++    if (prRefs.length === 0) {
++      chunk("text", "the publish named no PR and this run has no branch — nothing to enable auto-merge on");
++      return { status: "succeeded", writes: {} };
++    }
++
++    // every read first, so an unreachable forge throws before anything is claimed or written
++    chunk("tool_call", "gh repo view --json defaultBranchRef,viewerDefaultMergeMethod");
++    const { defaultBranch, mergeMethod } = (opts.repoView ?? ghRepoMergeView)(repo);
++    const method = mergeMethodEnum(mergeMethod);
++    chunk("tool_result", `default branch ${defaultBranch}; merge method ${method.toLowerCase()}`);
++    const prs: AutoMergePr[] = [];
++    for (const ref of prRefs) {
++      chunk("tool_call", `gh pr view ${ref}`);
++      const pr = (opts.prView ?? ghAutoMergePrView)(repo, ref);
++      if (pr === null) {
++        chunk("tool_result", `no PR for "${ref}" — nothing to enable`);
++        continue;
++      }
++      chunk("tool_result", `${pr.state} ${pr.url} → ${pr.baseRefName}${pr.mergeState ? ` [${pr.mergeState}]` : ""}${pr.autoMerge ? " (auto-merge on)" : ""}`);
++      prs.push(pr);
++    }
++
++    for (const pr of prs) {
++      if (enabledBefore(log, nodeId, pr.url)) {
++        chunk("text", `auto-merge was already turned on once for ${pr.url} in this run; a human may have switched it off since, so it is left as it is`);
++        continue;
++      }
++      const decision = decideAutoMerge(pr, defaultBranch);
++      if (!decision.enable) {
++        chunk("text", decision.why);
++        continue;
++      }
++      if (!pr.id) {
++        chunk("text", `the forge reported no node id for ${pr.url}, so auto-merge cannot be queued — left for a human`);
++        continue;
++      }
++      const effect = `auto-merge:${pr.url}:${visit}`;
++      if (effects.claim(effect)) {
++        chunk("text", `auto-merge was already enabled on ${pr.url} (${effect})`);
++        continue;
++      }
++      chunk("tool_call", `enablePullRequestAutoMerge ${pr.url} (${method.toLowerCase()})`);
++      const error = (opts.enable ?? ghEnableAutoMerge)(repo, pr.id, method);
++      effects.done(effect, error === null ? { enabled: true } : { enabled: false, reason: error });
++      chunk(
++        "tool_result",
++        error === null
++          ? `auto-merge enabled on ${pr.url}: the forge merges it once its required checks, approvals and merge queue allow`
++          : `the forge refused auto-merge on ${pr.url} — left for a human, never merged directly: ${error}`,
++      );
++    }
++    return { status: "succeeded", writes: {} };
++  };
++}
++
++/** The node's declaration, checked before the forge is touched. */
++function precheck(def: Extract<ExecArgs["def"], { kind: "command" }>): Failed | null {
++  const declared = (def.reads ?? []) as readonly string[];
++  for (const key of AUTO_MERGE_READS)
++    if (!declared.includes(key))
++      return failed(`${AUTO_MERGE_BUILTIN} reads "${key}", which this node does not declare (it declares: ${declared.join(", ") || "nothing"})`);
++  const producible = AUTO_MERGE_PRODUCES as readonly string[];
++  const wrong = Object.keys(def.writes ?? {}).filter((k) => !producible.includes(k));
++  if (wrong.length) return failed(`${AUTO_MERGE_BUILTIN} publishes nothing — it cannot produce ${wrong.join(", ")}`);
++  return null;
++}
+diff --git a/engine/executors/claude.ts b/engine/executors/claude.ts
+index 4e993dd..e84f2b1 100644
+--- a/engine/executors/claude.ts
++++ b/engine/executors/claude.ts
+@@ -52,6 +52,7 @@ import { JsonlChunkParser } from "../../adapter/parse";
+ import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, claudeArgs } from "../../adapter/claude";
+ import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
+ import type { MaterialiseBodies } from "../../core/graph-spec";
++import type { AgentConfig } from "../../core/graph";
+ import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
+ import { AttentionCenter, osNotifier, type Notifier } from "../attention";
+ import { readLog } from "../../log/write";
+@@ -61,7 +62,7 @@ import { diagnosticsSettings } from "../hooks/diagnostics";
+ import { ToolWatch, TurnCeiling, stuckReason, turnTimeoutReason, type StuckThresholds } from "./stuck";
+ import { readWorktreeRecord } from "./worktree-record";
+ import { environmentFiles, injectedRecord } from "./agent-env";
+-import { harnessSpec, isHarness } from "../../core/harnesses";
++import { effectiveDeny, harnessSpec, isHarness } from "../../core/harnesses";
+ import { isAllowReply } from "./reply";
+ import { READ_ONLY_REFUSAL, STOP_GRACE_TOOL_CALLS, STOP_MESSAGE, steerTurnText, stopTurnText } from "../../core/steer";
+ import {
+@@ -109,6 +110,22 @@ export function turnShare(cumulative: number, before: number): number {
+   return cumulative >= before ? Math.round((cumulative - before) * 1e9) / 1e9 : cumulative;
+ }
+ 
++/**
++ * The tool flags a claude-binary agent is spawned with. HOW-41: the node's resolved set
++ * (readOnly already stripped any allowance). HOW-82: plus the harness's always-deny — no agent
++ * merges a PR (core/harnesses.ts MERGE_DENY) — whatever the node says, read-only nodes too.
++ * Applied HERE, never folded into the resolved config, so the engine's toolsGate does not read
++ * an unrestricted node as a restricted one. Exported so a test can walk every built-in node
++ * through the exact function the spawn uses.
++ */
++export function claudeToolFlags(agentConfig: AgentConfig | undefined): { allowedTools?: string[]; disallowedTools: string[] } {
++  const harness = agentConfig?.harness;
++  return {
++    ...(agentConfig?.tools?.allow ? { allowedTools: agentConfig.tools.allow } : {}),
++    disallowedTools: effectiveDeny(isHarness(harness) ? harness : "claude", agentConfig?.tools),
++  };
++}
++
+ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
+   return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
+     if (def.kind !== "agent") throw new Error("claudeExecutor on non-agent node");
+@@ -137,9 +154,8 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
+         // HOW-33: resolved for THIS harness (effortFor) — undefined when inert, never dropped
+         // silently: the inert reason is on this attempt's prompt-rendered
+         effort: agentConfig?.effort,
+-        // HOW-41: resolved (readOnly already stripped any allowance), translated per core/harnesses.ts
+-        allowedTools: agentConfig?.tools?.allow,
+-        disallowedTools: agentConfig?.tools?.deny,
++        // HOW-41 + HOW-82: the node's tool set plus the harness's always-deny (claudeToolFlags)
++        ...claudeToolFlags(agentConfig),
+         // HOW-39: resolved by the engine only when the node, the harness and the workspace all say yes
+         ...(agentConfig?.diagnosticsCommand ? { settings: diagnosticsSettings(opts.diagnosticsTimeoutMs) } : {}),
+         settingSources,
+diff --git a/engine/executors/merge-deny.test.ts b/engine/executors/merge-deny.test.ts
+new file mode 100644
+index 0000000..734b3e8
+--- /dev/null
++++ b/engine/executors/merge-deny.test.ts
+@@ -0,0 +1,123 @@
++/**
++ * HOW-82 — no agent of any built-in graph can merge a pull request, and the harness enforces it.
++ *
++ * Every agent node of every built-in graph is resolved the way the engine resolves it
++ * (resolveAgentConfig) and handed to `claudeToolFlags`, the exact function the claude executor
++ * spawns with; the argv `claudeArgs` builds from it must deny every MERGE_DENY rule. Then the
++ * spawn itself is checked through the fake claude binary, and a codex node is checked NOT to park
++ * `tools-unsupported` — the default deny lives in the claude argv, never in the resolved config.
++ */
++import { describe, expect, test } from "bun:test";
++import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { GRAPHS } from "../../graphs/index";
++import { Engine, resolveAgentConfig, type AttemptResult } from "../run";
++import { claudeArgs } from "../../adapter/claude";
++import { claudeExecutor, claudeToolFlags } from "./claude";
++import { MERGE_DENY, effectiveDeny, harnessSpec } from "../../core/harnesses";
++import { defineGraph, type AgentConfig, type NodeDef } from "../../core/graph";
++
++const FAKE = join(import.meta.dir, "fake-claude.ts");
++
++/** the values after `flag`, up to the next flag */
++const denied = (argv: string[]) => {
++  const at = argv.indexOf("--disallowedTools");
++  if (at < 0) return [];
++  const end = argv.findIndex((a, i) => i > at && a.startsWith("--"));
++  return argv.slice(at + 1, end < 0 ? undefined : end);
++};
++
++describe("every built-in agent node is denied `gh pr merge`", () => {
++  const agentNodes = Object.entries(GRAPHS).flatMap(([graph, g]) =>
++    Object.entries(g.def.nodes as Record<string, NodeDef<any>>)
++      .filter((entry): entry is [string, Extract<NodeDef<any>, { kind: "agent" }>] => entry[1].kind === "agent")
++      .map(([id, def]) => ({ graph, g, id, def })),
++  );
++
++  test("the walk is not vacuous", () => {
++    expect(Object.keys(GRAPHS).length).toBeGreaterThanOrEqual(8);
++    expect(agentNodes.length).toBeGreaterThan(30);
++    // the nodes that publish and repair — the ones that ever had a reason to touch a merge
++    for (const id of ["delivery.publish", "delivery.fix_ci", "delivery.address_reviews", "delivery.resolve_conflicts"])
++      expect(agentNodes.some((n) => n.id === id)).toBe(true);
++  });
++
++  for (const harness of ["claude", "opencode"] as const) {
++    test(`on ${harness}: --disallowedTools carries every merge rule, for every node, read-only included`, () => {
++      const missing: string[] = [];
++      for (const { graph, g, id, def } of agentNodes) {
++        const config = resolveAgentConfig(g, def, id, { overrides: { harness } });
++        const argv = claudeArgs({ sessionId: "s", permissionMode: config.permissionMode, ...claudeToolFlags(config) });
++        const deny = denied(argv);
++        for (const rule of MERGE_DENY) if (!deny.includes(rule)) missing.push(`${graph}:${id} lacks ${rule}`);
++      }
++      expect(missing).toEqual([]);
++    });
++  }
++
++  test("a node's own deny list is kept beside the merge rules", () => {
++    const flags = claudeToolFlags({ harness: "claude", tools: { deny: ["WebFetch", MERGE_DENY[0]!] } });
++    expect(flags.disallowedTools).toEqual([...MERGE_DENY, "WebFetch"]); // de-duplicated
++    expect(claudeToolFlags({ harness: "claude", tools: { allow: ["Read"] } })).toEqual({ allowedTools: ["Read"], disallowedTools: [...MERGE_DENY] });
++  });
++
++  test("the rules cover the forms the incidents and the ticket name", () => {
++    expect(MERGE_DENY).toEqual([
++      "Bash(gh pr merge:*)",
++      "Bash(gh api *pulls/*/merge*)",
++      "Bash(gh api graphql*mergePullRequest*)",
++      "Bash(gh api graphql*enablePullRequestAutoMerge*)",
++    ]);
++    // only where a flag exists to carry them
++    expect(effectiveDeny("codex")).toEqual([]);
++    expect(effectiveDeny("cursor")).toEqual([]);
++    expect(harnessSpec("codex").alwaysDeny).toBeUndefined();
++  });
++});
++
++describe("the deny reaches the spawn, and never trips the tools gate", () => {
++  interface Ctx { goal: string; summary: string }
++  const graph = (node: AgentConfig & { readOnly?: true } = {}) => defineGraph<Ctx>({
++    name: "merge-deny", entry: "work", inputs: ["goal"],
++    nodes: {
++      work: { kind: "agent", prompt: "t.work" as never, reads: ["goal"], writes: { summary: { scope: "sticky" } }, ...node },
++      done: { kind: "terminal", outcome: "success" },
++    },
++    edges: [{ from: "work", to: "done" }],
++  });
++  const promptsDir = () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-md-p-"));
++    writeFileSync(join(dir, "t.work.md"), "---\nid: t.work\nversion: 1\n---\nDo {{ context.goal }}.\n");
++    return dir;
++  };
++
++  test("the fake claude binary is spawned with every merge rule, on a node with no tools setting", async () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-md-"));
++    const argvFile = join(dir, "argv.jsonl");
++    process.env.FAKE_CLAUDE_ARGV = argvFile;
++    process.env.FAKE_CLAUDE_VERDICT = "pass";
++    try {
++      const engine = new Engine(graph({ readOnly: true }), {
++        dir, promptsDir: promptsDir(),
++        executors: { agent: claudeExecutor({ attentionDir: join(dir, "attn"), binary: FAKE, askPollMs: 30, notifiers: [] }) },
++      });
++      await engine.start({ goal: "g" });
++      const spawns = readFileSync(argvFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
++      expect(spawns.length).toBeGreaterThan(0);
++      for (const argv of spawns) for (const rule of MERGE_DENY) expect(denied(argv)).toContain(rule);
++    } finally {
++      delete process.env.FAKE_CLAUDE_ARGV;
++      delete process.env.FAKE_CLAUDE_VERDICT;
++    }
++  });
++
++  test("a codex node with no tools setting starts — the default deny is not a restriction it must honour", async () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-md-codex-"));
++    let ran = false;
++    const ok = async (): Promise<AttemptResult> => { ran = true; return { status: "succeeded", writes: { summary: "s" } }; };
++    const engine = new Engine(graph({ harness: "codex" }), { dir, promptsDir: promptsDir(), executors: { agent: ok } });
++    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
++    expect(ran).toBe(true);
++  });
++});
+diff --git a/engine/executors/worktree.ts b/engine/executors/worktree.ts
+index 8677c0f..825dd58 100644
+--- a/engine/executors/worktree.ts
++++ b/engine/executors/worktree.ts
+@@ -31,7 +31,7 @@
+  * as does `runs:launch` (HOW-23, engine/executors/launch.ts), `verify:run` (HOW-12,
+  * engine/executors/verify.ts), HOW-57's `runs:await` / `git:restack` (await.ts, restack.ts) and
+  * HOW-75's `repair:changed` (repair-check.ts). The spawn/stream/timeout half lives in ./shell.ts, shared with
+- * verify:run.
++ * verify:run. HOW-82's `pr:auto-merge` (auto-merge.ts) enables the forge's auto-merge after a publish.
+  */
+ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+ import { effectiveCwd, readWorktreeRecord, worktreeRecordPath, type WorktreeRecord } from "./worktree-record";
+@@ -46,6 +46,7 @@ import { runShell } from "./shell";
+ import { ForgeUnreachableError, remoteDefaultBranch, revParse, sh } from "./git";
+ import { awaitBuiltinExecutor, isAwaitBuiltin, type AwaitBuiltinOpts } from "./await";
+ import { isRestackBuiltin, restackBuiltinExecutor, type RestackBuiltinOpts } from "./restack";
++import { autoMergeBuiltinExecutor, isAutoMergeBuiltin, type AutoMergeBuiltinOpts } from "./auto-merge";
+ import { newReviewActivity, parsePrUrl, reviewCutoff, REVIEW_ACTIVITY_QUERY, type AwaitingThread, type RawReviewActivity, type ReviewItem, type ReviewSkips } from "../../core/review-activity";
+ import { repairStall, type RepairStall } from "../../core/repair-stall";
+ import { isRepairCheckBuiltin, repairCheckBuiltinExecutor } from "./repair-check";
+@@ -421,6 +422,8 @@ export interface CommandExecutorOpts {
+   restack?: RestackBuiltinOpts;
+   /** HOW-56 T4: how `graphs:catalog` reads the registry (built-ins + local) */
+   catalog?: GraphsCatalogBuiltinOpts;
++  /** HOW-82: the forge seams `pr:auto-merge` uses */
++  autoMerge?: AutoMergeBuiltinOpts;
+ }
+ 
+ /**
+@@ -470,6 +473,7 @@ export function commandExecutor(opts: CommandExecutorOpts = {}): Executor {
+   const restackBuiltin = restackBuiltinExecutor(opts.restack);
+   const catalogBuiltin = graphsCatalogBuiltinExecutor(opts.catalog);
+   const repairCheckBuiltin = repairCheckBuiltinExecutor();
++  const autoMergeBuiltin = autoMergeBuiltinExecutor(opts.autoMerge);
+   return async (args) => {
+     const { nodeId, def, visit, cwd, log, reads } = args;
+     if (def.kind !== "command") throw new Error("commandExecutor on non-command node");
+@@ -492,6 +496,8 @@ export function commandExecutor(opts: CommandExecutorOpts = {}): Executor {
+     if (isGraphsCatalogBuiltin(def.run)) return catalogBuiltin(args);
+     // HOW-75: `repair:changed` — did the repair that just ran change the worktree at all?
+     if (isRepairCheckBuiltin(def.run)) return repairCheckBuiltin(args);
++    // HOW-82: `pr:auto-merge` — the forge's own auto-merge, on default-branch PRs only; no agent may
++    if (isAutoMergeBuiltin(def.run)) return autoMergeBuiltin(args);
+     const workDir = effectiveCwd(log.path, cwd);
+     const declared = Object.keys(def.writes ?? {});
+     let index = 0;
+diff --git a/engine/run.ts b/engine/run.ts
+index c6bb5d0..8607c3a 100644
+--- a/engine/run.ts
++++ b/engine/run.ts
+@@ -374,7 +374,12 @@ export function contextRetriesUsed(events: readonly LoggedEvent[], node: string)
+  * be reached. `runs:await` is not here because it never throws for that — it already treats an
+  * unreachable forge as "not yet" and waits (engine/executors/await.ts).
+  */
+-const FORGE_READ_BUILTINS: ReadonlySet<string> = new Set(["probe:pr"]);
++const FORGE_READ_BUILTINS: ReadonlySet<string> = new Set([
++  "probe:pr",
++  // HOW-82: it writes, but only after every read succeeded, and a re-run finds the forge's own
++  // auto-merge request and does nothing — so retrying an unreachable read is as safe as probe:pr's
++  "pr:auto-merge",
++]);
+ /** HOW-69: the waits before each automatic forge-read retry — 30s, 2m, 5m, then park */
+ export const FORGE_RETRY_BACKOFF_MS: readonly number[] = [30_000, 120_000, 300_000];
+ 
+diff --git a/engine/stacked.e2e.test.ts b/engine/stacked.e2e.test.ts
+index ed3dacb..24e00dd 100644
+--- a/engine/stacked.e2e.test.ts
++++ b/engine/stacked.e2e.test.ts
+@@ -137,6 +137,8 @@ function world() {
+     prProbe: forge.probe,
+     await: { runsDir, prView: forge.view, packageCheckFor: (repo) => (repo === api.clone ? `test -f '${marker}'` : undefined) },
+     restack: { prView: forge.view, retarget: forge.retarget },
++    // HOW-82: delivery.auto_merge runs for real, but its forge reads are stubbed so gh is never called
++    autoMerge: { repoView: () => ({ defaultBranch: "main" }), prView: () => null },
+   });
+   const worktree = worktreeExecutor({ reposDir: join(home, "repos") });
+   const agent = scriptedAgent(forge, prompts);
+diff --git a/graphs/auto-merge-route.test.ts b/graphs/auto-merge-route.test.ts
+new file mode 100644
+index 0000000..5352b16
+--- /dev/null
++++ b/graphs/auto-merge-route.test.ts
+@@ -0,0 +1,58 @@
++/**
++ * HOW-82 — where auto-merge happens now: every publish in the four delivering graphs goes
++ * through `delivery.auto_merge` (pr:auto-merge) before anything probes the PR, and the publish
++ * prompt no longer asks an agent to do it.
++ */
++import { describe, expect, test } from "bun:test";
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { GRAPHS } from "./index";
++import { REWIRED_EDGES } from "./implement-stacked";
++import { splitFrontMatter } from "../core/template";
++
++const out = (name: string, from: string) => GRAPHS[name]!.def.edges.filter((e) => e.from === from).map((e) => ({ to: e.to, conditional: !!e.condition }));
++
++describe("publish → auto_merge → probe", () => {
++  for (const [name, next] of [["implement-ticket", "delivery.probe_pr"], ["implement-slice", "delivery.probe_pr"], ["implement-stacked", "deps.probe"], ["improve-codebase", "delivery.probe_pr"]] as const) {
++    test(`${name}: publish goes only to auto_merge, which goes only to ${next}`, () => {
++      const g = GRAPHS[name]!;
++      expect(g.def.nodes["delivery.auto_merge"]).toMatchObject({ kind: "command", run: "pr:auto-merge" });
++      expect(out(name, "delivery.publish")).toEqual([{ to: "delivery.auto_merge", conditional: false }]);
++      expect(out(name, "delivery.auto_merge")).toEqual([{ to: next, conditional: false }]);
++      expect(() => g.validate()).not.toThrow();
++    });
++  }
++
++  test("every built-in graph with a publish step routes it through pr:auto-merge (catches the next graph that forgets)", () => {
++    const publishing: string[] = [];
++    for (const [name, g] of Object.entries(GRAPHS)) {
++      for (const [id, node] of Object.entries(g.def.nodes)) {
++        const n = node as { kind: string; prompt?: string };
++        if (n.kind !== "agent" || (n.prompt !== "delivery.publish" && n.prompt !== "stacked.publish")) continue;
++        publishing.push(`${name}:${id}`);
++        const successors = g.def.edges.filter((e) => e.from === id).map((e) => g.def.nodes[e.to] as { kind: string; run?: string } | undefined);
++        expect({ graph: name, publish: id, toAutoMerge: successors.length > 0 && successors.every((s) => s?.kind === "command" && s.run === "pr:auto-merge") })
++          .toEqual({ graph: name, publish: id, toAutoMerge: true });
++      }
++    }
++    // not vacuous: the four delivering graphs are all in the walk
++    for (const name of ["implement-ticket", "implement-slice", "implement-stacked", "improve-codebase"])
++      expect(publishing.some((p) => p.startsWith(`${name}:`))).toBe(true);
++  });
++
++  test("implement-stacked's auto_merge reads deps.prs, so a dependency's PR is never touched", () => {
++    expect((GRAPHS["implement-stacked"]!.def.nodes["delivery.auto_merge"] as { reads: string[] }).reads).toEqual(["publication_summary", "deps.prs"]);
++    expect(REWIRED_EDGES).toContainEqual({ from: "delivery.auto_merge", to: "delivery.probe_pr" });
++  });
++});
++
++describe("delivery.publish no longer enables auto-merge", () => {
++  const body = splitFrontMatter(readFileSync(join(import.meta.dir, "..", "prompts", "delivery.publish.md"), "utf8")).body;
++
++  test("no instruction to enable it, and still never merge", () => {
++    expect(body).not.toMatch(/\benable auto-merge (only|on|if)\b/i);
++    expect(body).not.toMatch(/gh pr merge/);
++    expect(body).not.toMatch(/merge-request status|owns publication and the merge request/i);
++    expect(body).toMatch(/Never merge a PR yourself, in any form, and do not enable auto-merge/);
++  });
++});
+diff --git a/graphs/builder.test.ts b/graphs/builder.test.ts
+index 46a5aa5..a6e2f2b 100644
+--- a/graphs/builder.test.ts
++++ b/graphs/builder.test.ts
+@@ -26,6 +26,8 @@ import { AWAIT_PRODUCES, AWAIT_PROBE_PRODUCES, AWAIT_READS, RESTACK_PRODUCES, RE
+ import { REPAIR_CHECK_BUILTIN, REPAIR_CHECK_PRODUCES, REPAIR_CHECK_READS } from "../core/repair-stall";
+ import { EVIDENCE_BUILTIN } from "../engine/executors/evidence";
+ import { GRAPHS_CATALOG_BUILTIN } from "../engine/executors/catalog";
++import { AUTO_MERGE_BUILTIN } from "../engine/executors/auto-merge";
++import { AUTO_MERGE_PRODUCES, AUTO_MERGE_READS } from "../core/auto-merge";
+ // the reducer is plain data over core/ — no React, no DOM — so the browser's verdict can be
+ // driven from here and compared against this file's gate, which is the whole point below
+ import { PRESETS, bySeverity, draftProblems, draftReducer, newStep, pickPrompts, type Draft, type DraftAction } from "../web/app/lib/spec-draft";
+@@ -386,7 +388,7 @@ describe("what an executor can emit — the table checked against the executors
+    * returns undefined, which MEANS "anything the operator declares is legal".
+    */
+   test("every built-in the command executor dispatches is in the table", () => {
+-    expect([...MAP_BUILTINS, LAUNCH_BUILTIN, VERIFY_BUILTIN, EVIDENCE_BUILTIN, AWAIT_BUILTIN, RESTACK_BUILTIN, GRAPHS_CATALOG_BUILTIN, REPAIR_CHECK_BUILTIN, "probe:pr"].sort()).toEqual(COMMAND_BUILTINS.map((b) => b.run).sort());
++    expect([...MAP_BUILTINS, LAUNCH_BUILTIN, VERIFY_BUILTIN, EVIDENCE_BUILTIN, AWAIT_BUILTIN, RESTACK_BUILTIN, GRAPHS_CATALOG_BUILTIN, REPAIR_CHECK_BUILTIN, AUTO_MERGE_BUILTIN, "probe:pr"].sort()).toEqual(COMMAND_BUILTINS.map((b) => b.run).sort());
+   });
+ 
+   // HOW-56 T4. core/catalog.ts carries the key the row produces, so what is pinned here is
+@@ -429,6 +431,18 @@ describe("what an executor can emit — the table checked against the executors
+     expect(executor("worktree.ts")).toContain("if (isRepairCheckBuiltin(def.run)) return repairCheckBuiltin(args);");
+   });
+ 
++  // HOW-82: pr:auto-merge publishes nothing and reads the publish's summary; pin the executor to it
++  test("pr:auto-merge publishes — and works from — exactly what the table claims", () => {
++    const row = COMMAND_BUILTINS.find((b) => b.run === AUTO_MERGE_BUILTIN)!;
++    expect(row.produces).toEqual([...AUTO_MERGE_PRODUCES]);
++    expect(row.produces).toEqual([]);
++    expect(row.reads).toEqual([...AUTO_MERGE_READS]);
++    const src = executor("auto-merge.ts");
++    expect(src).toContain("for (const key of AUTO_MERGE_READS)");
++    expect(src).toContain('return { status: "succeeded", writes: {} };');
++    expect(executor("worktree.ts")).toContain("if (isAutoMergeBuiltin(def.run)) return autoMergeBuiltin(args);");
++  });
++
+   test("git:restack publishes — and works from — exactly what the table claims", () => {
+     const row = COMMAND_BUILTINS.find((b) => b.run === RESTACK_BUILTIN)!;
+     expect(row.produces).toEqual([...RESTACK_PRODUCES]);
+diff --git a/graphs/delivery-no-change.test.ts b/graphs/delivery-no-change.test.ts
+index b4ed308..c48d49e 100644
+--- a/graphs/delivery-no-change.test.ts
++++ b/graphs/delivery-no-change.test.ts
+@@ -42,6 +42,8 @@ function deliveryRun(o: { probes: Probe[]; repairCommits?: (node: string, visit:
+   const sinces: Array<string | null> = [];
+   let probes = 0;
+   const real = commandExecutor({
++    // HOW-82: delivery.auto_merge runs for real, its forge reads stubbed so gh is never called
++    autoMerge: { repoView: () => ({ defaultBranch: "main" }), prView: () => null },
+     prProbe: (_cwd, _ref, since = null) => {
+       sinces.push(since);
+       const p = o.probes[Math.min(probes, o.probes.length - 1)]!(since, probes++);
+diff --git a/graphs/delivery.ts b/graphs/delivery.ts
+index ee75fd5..a9d3bc8 100644
+--- a/graphs/delivery.ts
++++ b/graphs/delivery.ts
+@@ -16,6 +16,10 @@
+  *        │                   └─ reject ─▶ revise_repairs                    [verifyAfterRepair: false]
+  *        └─────────────────────────────────────────────────┘
+  *
++ * HOW-82: every `publish → probe_pr` above passes through `delivery.auto_merge` (pr:auto-merge,
++ * engine/executors/auto-merge.ts), which turns on the forge's own auto-merge for a PR whose base
++ * is the default branch. Agents are denied `gh pr merge` (core/harnesses.ts MERGE_DENY).
++ *
+  * CHANGES_REQUIRED is GitHub's `reviewDecision` OR review activity newer than the last
+  * address_reviews (HOW-70, core/review-activity.ts) — a COMMENTED review, a PR comment, an
+  * unresolved thread — since the operator who opens every Howdah PR cannot request changes on
+@@ -71,8 +75,10 @@ import type { MapAfter, SliceDrift } from "../engine/slice-map";
+ import type { GhostSet } from "../map/ghosts";
+ import type { ReviewItem } from "../core/review-activity";
+ import { REPAIR_CHANGED_KEY, REPAIR_CHECK_BUILTIN, REPAIR_CHECK_NODE } from "../core/repair-stall";
++import { AUTO_MERGE_BUILTIN, AUTO_MERGE_NODE } from "../core/auto-merge";
+ 
+ export { REPAIR_CHANGED_KEY, REPAIR_CHECK_NODE } from "../core/repair-stall";
++export { AUTO_MERGE_NODE } from "../core/auto-merge";
+ 
+ export type PrState = "OPEN" | "MERGED" | "CLOSED" | "CONFLICTS" | "CI_FAILED" | "CHANGES_REQUIRED";
+ 
+@@ -133,6 +139,9 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
+         // HOW-54: it pushes, it does not edit — a publish that changes no file is not a stall
+         changesFiles: false,
+       },
++      // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR, after every
++      // publish — the publish agent used to do it, and no agent may run `gh pr merge` any more
++      [AUTO_MERGE_NODE]: { kind: "command", run: AUTO_MERGE_BUILTIN, reads: ["publication_summary"], writes: {}, class: "delivery" },
+       // no maxVisits: probe_pr ⇄ wait polls on a human reviewer (system-map 0.3)
+       // HOW-70: per-visit like pr.state — each probe supersedes the last one's review activity
+       "delivery.probe_pr": { kind: "command", run: "probe:pr", reads: ["publication_summary"], writes: { "pr.state": perVisit, "pr.review_activity": perVisit }, class: "delivery" },
+@@ -200,7 +209,8 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
+       cleanup_pending: { kind: "terminal", outcome: "failed", label: "Worktree retained to preserve local work" },
+     },
+     edges: [
+-      { from: "delivery.publish", to: "delivery.probe_pr" },
++      { from: "delivery.publish", to: AUTO_MERGE_NODE },
++      { from: AUTO_MERGE_NODE, to: "delivery.probe_pr" },
+       {
+         from: "delivery.probe_pr",
+         to: "complete_ticket",
+diff --git a/graphs/fixtures/pre-spec-shapes.json b/graphs/fixtures/pre-spec-shapes.json
+index f257240..c0be048 100644
+--- a/graphs/fixtures/pre-spec-shapes.json
++++ b/graphs/fixtures/pre-spec-shapes.json
+@@ -138,6 +138,15 @@
+         "changesFiles": false,
+         "class": "delivery"
+       },
++      "delivery.auto_merge": {
++        "kind": "command",
++        "run": "pr:auto-merge",
++        "reads": [
++          "publication_summary"
++        ],
++        "writes": {},
++        "class": "delivery"
++      },
+       "delivery.drift": {
+         "kind": "command",
+         "run": "map:drift --since delivery.publish",
+@@ -549,6 +558,10 @@
+       },
+       {
+         "from": "delivery.publish",
++        "to": "delivery.auto_merge"
++      },
++      {
++        "from": "delivery.auto_merge",
+         "to": "delivery.probe_pr"
+       },
+       {
+@@ -825,6 +838,16 @@
+         "changesFiles": false,
+         "class": "delivery"
+       },
++      "delivery.auto_merge": {
++        "kind": "command",
++        "run": "pr:auto-merge",
++        "reads": [
++          "publication_summary",
++          "deps.prs"
++        ],
++        "writes": {},
++        "class": "delivery"
++      },
+       "delivery.fix_ci": {
+         "kind": "agent",
+         "prompt": "delivery.fix_ci",
+@@ -1292,6 +1315,10 @@
+         "from": "implementation.implement_review",
+         "to": "verify.run"
+       },
++      {
++        "from": "delivery.publish",
++        "to": "delivery.auto_merge"
++      },
+       {
+         "from": "delivery.probe_pr",
+         "to": "delivery.restack",
+@@ -1439,7 +1466,7 @@
+         "to": "cleanup_pending"
+       },
+       {
+-        "from": "delivery.publish",
++        "from": "delivery.auto_merge",
+         "to": "deps.probe"
+       },
+       {
+@@ -1561,6 +1588,15 @@
+         "changesFiles": false,
+         "class": "delivery"
+       },
++      "delivery.auto_merge": {
++        "kind": "command",
++        "run": "pr:auto-merge",
++        "reads": [
++          "publication_summary"
++        ],
++        "writes": {},
++        "class": "delivery"
++      },
+       "delivery.fix_ci": {
+         "kind": "agent",
+         "prompt": "delivery.fix_ci",
+@@ -1903,6 +1939,10 @@
+       },
+       {
+         "from": "delivery.publish",
++        "to": "delivery.auto_merge"
++      },
++      {
++        "from": "delivery.auto_merge",
+         "to": "delivery.probe_pr"
+       },
+       {
+@@ -2099,6 +2139,15 @@
+         "changesFiles": false,
+         "class": "delivery"
+       },
++      "delivery.auto_merge": {
++        "kind": "command",
++        "run": "pr:auto-merge",
++        "reads": [
++          "publication_summary"
++        ],
++        "writes": {},
++        "class": "delivery"
++      },
+       "delivery.fix_ci": {
+         "kind": "agent",
+         "prompt": "delivery.fix_ci",
+@@ -2401,6 +2450,10 @@
+       },
+       {
+         "from": "delivery.publish",
++        "to": "delivery.auto_merge"
++      },
++      {
++        "from": "delivery.auto_merge",
+         "to": "delivery.probe_pr"
+       },
+       {
+diff --git a/graphs/implement-slice.e2e.test.ts b/graphs/implement-slice.e2e.test.ts
+index 61ca097..aef7f76 100644
+--- a/graphs/implement-slice.e2e.test.ts
++++ b/graphs/implement-slice.e2e.test.ts
+@@ -73,7 +73,8 @@ function e2e(turns: Turn[], opts: { approval?: Executor } = {}) {
+       promptsDir: PROMPTS,
+       executors: {
+         worktree: worktreeExecutor({ reposDir: join(home, "repos") }),
+-        command: commandExecutor({ map: { workers: 0 }, prProbe: () => ({ state: "MERGED", url: "https://example.test/pr/7" }) }),
++        // HOW-82: delivery.auto_merge runs for real, its forge reads stubbed so gh is never called
++        command: commandExecutor({ map: { workers: 0 }, prProbe: () => ({ state: "MERGED", url: "https://example.test/pr/7" }), autoMerge: { repoView: () => ({ defaultBranch: "main" }), prView: () => null } }),
+         agent: claudeExecutor({ attentionDir: join(home, "attention"), binary: FAKE, notifiers: [] }),
+         approval: opts.approval ?? approvalExecutor,
+         wait: async () => ({ status: "succeeded", writes: {} }),
+diff --git a/graphs/implement-slice.test.ts b/graphs/implement-slice.test.ts
+index 36f454b..4850dcd 100644
+--- a/graphs/implement-slice.test.ts
++++ b/graphs/implement-slice.test.ts
+@@ -126,8 +126,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
+     //           delivery.publish and writes `change_map` (sticky), which the run report draws
+     //   HOW-72  delivery.publish no longer `requiresAcceptance`: the criteria stop gating
+     //           publish and the rows still failing are disclosed in the PR (suffix v11)
++    //   HOW-82  `delivery.auto_merge` (pr:auto-merge) runs between delivery.publish and
++    //           delivery.probe_pr: the harness, not the publish agent, enables auto-merge
+     const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
+-    expect(createHash("sha256").update(s).digest("hex")).toBe("9c68629049eb25fbe149f42129e64f535e047067431d8377afc86a0d8ea4c96f");
++    expect(createHash("sha256").update(s).digest("hex")).toBe("6a4cbf5fad0d8ee404be98857cf4319eb99d20730e05e1c91c514e0eaac8280b");
+   });
+ ;
+ 
+diff --git a/graphs/implement-stacked.test.ts b/graphs/implement-stacked.test.ts
+index 11017c6..61fc07c 100644
+--- a/graphs/implement-stacked.test.ts
++++ b/graphs/implement-stacked.test.ts
+@@ -80,9 +80,9 @@ describe("implement-stacked is implement-ticket, stacked — never a silent fork
+     expect((d.nodes["delivery.address_reviews"] as { reads: string[] }).reads).toContain("pr.review_activity");
+   });
+ 
+-  test("the base is re-read before EVERY PR probe: publish and the wait both go through deps.probe", () => {
++  test("the base is re-read before EVERY PR probe: publish (through auto_merge, HOW-82) and the wait both go through deps.probe", () => {
+     const into = implementStacked.def.edges.filter((e) => e.to === "deps.probe").map((e) => e.from).sort();
+-    expect(into).toEqual(["delivery.publish", "delivery.wait"]);
++    expect(into).toEqual(["delivery.auto_merge", "delivery.wait"]);
+     expect(implementStacked.def.edges.filter((e) => e.to === "delivery.probe_pr").map((e) => e.from)).toEqual(["deps.probe"]);
+   });
+ });
+diff --git a/graphs/implement-stacked.ts b/graphs/implement-stacked.ts
+index 0ca9103..b7cceb2 100644
+--- a/graphs/implement-stacked.ts
++++ b/graphs/implement-stacked.ts
+@@ -16,8 +16,10 @@
+  *   every agent step is briefed STACKED by the engine (suffix v8, G8) from those two keys.
+  *   delivery.publish runs `stacked.publish` (G3b): delivery.publish, included unchanged, plus
+  *       "target deps.base" and "an object summary of your own PRs only" (G2, checked).
+- *   publish → deps.probe (runs:await, probe mode) → probe_pr, and the delivery wait comes back
+- *       through deps.probe too: before every PR probe the base is re-read.
++ *   publish → auto_merge → deps.probe (runs:await, probe mode) → probe_pr, and the delivery
++ *       wait comes back through deps.probe too: before every PR probe the base is re-read.
++ *   auto_merge (pr:auto-merge, HOW-82) reads `deps.prs` too and never touches them; a PR based
++ *       on another PR's branch is skipped by its own rule — merging a stacked PR is a human decision.
+  *   probe_pr's FIRST route is `deps.restack` → delivery.restack (git:restack) — above
+  *       CONFLICTS (G4), because resolve_conflicts would rebase onto the target, which is wrong
+  *       after a squash merge. A restack conflict goes to delivery.resolve_restack with the exact
+@@ -43,8 +45,8 @@ export interface EdgeRef {
+  * reroutes an edge fails the drift test instead of silently diverging.
+  */
+ export const REWIRED_EDGES: readonly EdgeRef[] = [
+-  // publish → deps.probe → probe_pr: the base is re-read before the first PR probe too
+-  { from: "delivery.publish", to: "delivery.probe_pr" },
++  // publish → auto_merge → deps.probe → probe_pr: the base is re-read before the first PR probe too
++  { from: "delivery.auto_merge", to: "delivery.probe_pr" },
+   // wait → deps.probe → probe_pr: …and before every later one
+   { from: "delivery.wait", to: "delivery.probe_pr" },
+ ];
+@@ -80,7 +82,7 @@ const sameEdge = (a: EdgeRef) => (b: EdgeRef) => a.from === b.from && a.to === b
+  */
+ export function stackedFrom(base: GraphSpec): GraphSpec {
+   const entry = base.entry;
+-  for (const id of [entry, "delivery.publish", "delivery.probe_pr", "delivery.wait", "delivery.review_repairs"]) nodeOf(base, id);
++  for (const id of [entry, "delivery.publish", "delivery.auto_merge", "delivery.probe_pr", "delivery.wait", "delivery.review_repairs"]) nodeOf(base, id);
+ 
+   const nodes: NodeSpec[] = base.nodes.map((n): NodeSpec => {
+     if (n.id === entry && n.kind === "worktree") return { ...n, reads: ["deps.base", "deps.base_tip"] };
+@@ -88,6 +90,8 @@ export function stackedFrom(base: GraphSpec): GraphSpec {
+       return { ...n, prompt: "stacked.publish", reads: [...n.reads, "deps.base", "deps.prs"] };
+     if (n.id === "delivery.probe_pr" && n.kind === "command")
+       return { ...n, reads: [...n.reads, "deps.prs"], writes: [...n.writes, "pr.approved"] };
++    // HOW-82: the summary may cite the PRs this one is stacked on — never this run's to touch
++    if (n.id === "delivery.auto_merge" && n.kind === "command") return { ...n, reads: [...n.reads, "deps.prs"] };
+     return { ...n };
+   });
+   nodes.unshift(
+@@ -121,7 +125,7 @@ export function stackedFrom(base: GraphSpec): GraphSpec {
+     edges.push({ ...e });
+   }
+   edges.push(
+-    { from: "delivery.publish", to: "deps.probe" },
++    { from: "delivery.auto_merge", to: "deps.probe" },
+     { from: "delivery.wait", to: "deps.probe" },
+     { from: "deps.probe", to: "delivery.probe_pr" },
+     { from: "delivery.restack", to: "delivery.resolve_restack", when: { op: "is-not-empty", key: "restack.conflict" } },
+diff --git a/graphs/implement-ticket.test.ts b/graphs/implement-ticket.test.ts
+index 89b0197..129aa1b 100644
+--- a/graphs/implement-ticket.test.ts
++++ b/graphs/implement-ticket.test.ts
+@@ -43,7 +43,9 @@ function engineFor(dir: string, script: Script, prompts: Map<string, string>, ex
+       // publishes its own fact. HOW-75: every stubbed repair "changed" something, so the loops
+       // below go round through review_repairs and publish as they always did
+       command: async ({ nodeId }) =>
+-        nodeId === "delivery.repair_check"
++        nodeId === "delivery.auto_merge" // HOW-82: publishes nothing
++          ? ok()
++          : nodeId === "delivery.repair_check"
+           ? ok({ "repair.changed": true })
+           : nodeId === "verify.run"
+           ? ok({ "verify.result": script.verify?.() ?? VERIFY_PASS })
+diff --git a/graphs/implement-ticket.ts b/graphs/implement-ticket.ts
+index 27c8e3f..72622c5 100644
+--- a/graphs/implement-ticket.ts
++++ b/graphs/implement-ticket.ts
+@@ -6,11 +6,11 @@
+  * the prompt store holds — currently v2, the first accepted reviser proposal.
+  *
+  *   create_worktree → plan → criteria → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
+- *            ▲                                          ▲                                 └─pass───▶ report → publish → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
+- *            │                                          └────────────────────────────────────────────────────────────────┘(loop)    ├─ CLOSED ─▶ cleanup_closed ─▶ closed
+- *                                                                                      ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ review_repairs ─┬─pass─▶ publish
+- *                                                                                      │                                    └─no change─▶ wait 5m      └─reject─▶ revise ─▶ publish
+- *                                                                                      └─ (fallback) wait 5m ─▶ probe_pr
++ *            ▲                                          ▲                                 └─pass───▶ report → publish → auto_merge → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
++ *            │                                          └────────────────────────────────────────────────────────────────┘(loop)                 ├─ CLOSED ─▶ cleanup_closed ─▶ closed
++ *                                                                                                   ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ review_repairs ─┬─pass─▶ publish
++ *                                                                                                   │                                    └─no change─▶ wait 5m      └─reject─▶ revise ─▶ publish
++ *                                                                                                   └─ (fallback) wait 5m ─▶ probe_pr
+  *
+  * Loop bounds (system-map 0.3): every agent-driven loop parks for the operator instead of
+  * spinning to maxSteps — plan_review ≤ 3 (local review keeps rejecting), revise_repairs ≤ 3
+@@ -184,6 +184,8 @@ export const spec: GraphSpec = {
+     // `acceptance` makes this the step the engine hands the "Not proven by this run" list to
+     // (suffix v11), and the PR description carries it
+     { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
++    // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
++    { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
+     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
+     { id: "delivery.probe_pr", kind: "command", run: "probe:pr", reads: ["publication_summary"], writes: ["pr.state", "pr.review_activity"], class: deliv },
+     { id: "delivery.address_reviews", kind: "agent", prompt: "delivery.address_reviews", reads: ["goal", "work", "publication_summary", "review_verdict", "review_findings", "pr.review_activity"], writes: ["repair_summary"], changesFiles: false, class: deliv },
+@@ -218,7 +220,8 @@ export const spec: GraphSpec = {
+     { from: "implementation.plan_review", to: "implementation.implement_review" },
+     { from: "implementation.implement_review", to: "verify.run" },
+ 
+-    { from: "delivery.publish", to: "delivery.probe_pr" },
++    { from: "delivery.publish", to: "delivery.auto_merge" },
++    { from: "delivery.auto_merge", to: "delivery.probe_pr" },
+     { from: "delivery.probe_pr", to: "complete_ticket", when: { op: "equals", key: "pr.state", value: "MERGED" } },
+     { from: "delivery.probe_pr", to: "cleanup_closed", when: { op: "equals", key: "pr.state", value: "CLOSED" } },
+     { from: "delivery.probe_pr", to: "delivery.resolve_conflicts", when: { op: "equals", key: "pr.state", value: "CONFLICTS" } },
+diff --git a/graphs/improve-codebase.ts b/graphs/improve-codebase.ts
+index ee37a2b..e6849d0 100644
+--- a/graphs/improve-codebase.ts
++++ b/graphs/improve-codebase.ts
+@@ -29,6 +29,11 @@
+  * declare `changesFiles: false` and `delivery.repair_check` (`repair:changed`) sends an
+  * unchanged one to the wait instead of review + publish — as in implement-ticket
+  * (graphs/delivery.ts explains the loop).
++ *
++ * HOW-82, a behaviour change: the shared delivery.publish prompt (v5) no longer enables
++ * auto-merge — no agent may run `gh pr merge` in any form — so publish → probe_pr became
++ * publish → delivery.auto_merge (`pr:auto-merge`) → probe_pr, as in implement-ticket. Without
++ * it this graph's PRs would silently never get auto-merge.
+  */
+ import { buildGraph, type GraphSpec } from "../core/graph-spec";
+ import type { PrState } from "./implement-ticket";
+@@ -101,6 +106,8 @@ export const spec: GraphSpec = {
+ 
+     // v2, shared with implement-ticket
+     { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work"], writes: ["publication_summary"], changesFiles: false, class: deliv },
++    // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
++    { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
+     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
+     { id: "delivery.probe_pr", kind: "command", run: "probe:pr", reads: ["publication_summary"], writes: ["pr.state", "pr.review_activity"], class: deliv },
+     { id: "delivery.address_reviews", kind: "agent", prompt: "delivery.address_reviews", reads: ["goal", "work", "publication_summary", "review_verdict", "review_findings", "pr.review_activity"], writes: ["repair_summary"], changesFiles: false, class: deliv },
+@@ -131,7 +138,8 @@ export const spec: GraphSpec = {
+     { from: "implementation.plan_review", to: "implementation.implement_review" },
+     { from: "implementation.implement_review", to: "implementation.local_review" },
+ 
+-    { from: "delivery.publish", to: "delivery.probe_pr" },
++    { from: "delivery.publish", to: "delivery.auto_merge" },
++    { from: "delivery.auto_merge", to: "delivery.probe_pr" },
+     { from: "delivery.probe_pr", to: "cleanup", when: { op: "equals", key: "pr.state", value: "MERGED" } },
+     { from: "delivery.probe_pr", to: "cleanup", when: { op: "equals", key: "pr.state", value: "CLOSED" } },
+     { from: "delivery.probe_pr", to: "delivery.resolve_conflicts", when: { op: "equals", key: "pr.state", value: "CONFLICTS" } },
+diff --git a/graphs/spec-equivalence.test.ts b/graphs/spec-equivalence.test.ts
+index 3e6e4da..fc9293d 100644
+--- a/graphs/spec-equivalence.test.ts
++++ b/graphs/spec-equivalence.test.ts
+@@ -56,6 +56,12 @@
+  *   HOW-72  implement-ticket and implement-stacked (through stackedFrom): delivery.publish no
+  *           longer `requiresAcceptance` — a deliberate behaviour change: the criteria stop
+  *           gating publish, and the rows still failing are disclosed in the PR instead.
++ *   HOW-82  implement-ticket, implement-slice, implement-stacked (through stackedFrom),
++ *           improve-codebase: a new
++ *           `delivery.auto_merge` command step (pr:auto-merge, reads publication_summary — and
++ *           deps.prs when stacked — writes nothing) sits between delivery.publish and the next
++ *           step (probe_pr; deps.probe when stacked). The publish agent no longer enables
++ *           auto-merge and no agent may run `gh pr merge`; the harness does it by rule.
+  *
+  * ONE ENTRY WAS ADDED BY HAND, 2026-10-13 (HOW-57, decision G9): `implement-stacked` is a NEW
+  * graph, not a conversion, so it has no pre-conversion shape to be faithful to. Its entry was
+diff --git a/prompts/delivery.publish.md b/prompts/delivery.publish.md
+index 12bac74..2dabaef 100644
+--- a/prompts/delivery.publish.md
++++ b/prompts/delivery.publish.md
+@@ -1,9 +1,9 @@
+ ---
+ id: delivery.publish
+-version: 4
++version: 5
+ tags: [delivery, pr]
+-accepted: 2026-09-13T06:55:56Z
+-provenance: reviser proposal v2 (GEPA-method, feedback 2026-09-11-dwn832 delivery.publish@1)
++accepted: 2026-12-12T00:00:00Z
++provenance: hand edit (HOW-82) — enabling auto-merge moved to the deterministic delivery.auto_merge step (pr:auto-merge), and agents are denied gh pr merge; v4 was reviser proposal v2 (GEPA-method, feedback 2026-09-11-dwn832 delivery.publish@1)
+ ---
+ Discover and use relevant installed skills for publishing pull requests and communicating the change.
+ 
+@@ -29,16 +29,16 @@ Reading the Linear ticket or project for context is permitted; do not modify tra
+ 
+ Use ticket references only when the work scope identifies an existing ticket.
+ 
+-Enable auto-merge only on a PR whose base is the repository's default branch, and only through the forge's own auto-merge, which waits for required checks, approvals and the merge queue. Never merge a PR yourself, in any form. Never enable auto-merge on a PR whose base is another PR's branch: an unprotected base merges at once, which collapses the stack into its base and deletes the branch — merging a stacked PR is a human decision, always.
++Never merge a PR yourself, in any form, and do not enable auto-merge: a later harness step turns on the forge's own auto-merge where the repository allows it. Merging a stacked PR is a human decision, always.
+ 
+ If the associated PR is already merged and the branch contains follow up changes, open a new PR.
+ 
+-If the change is already published as a stack of PRs, each targeting the one below it, push every branch in the stack whose local commits differ from its remote, not only the branch checked out, and keep each PR targeting the branch below it. Auto-merge, if any, belongs to the bottom PR alone.
++If the change is already published as a stack of PRs, each targeting the one below it, push every branch in the stack whose local commits differ from its remote, not only the branch checked out, and keep each PR targeting the branch below it.
+ 
+-Confirm the PR URL from the remote. If publication or enabling auto-merge fails, inspect the current remote state before retrying. Preserve local work and avoid creating duplicate PRs.
++Confirm the PR URL from the remote. If publication fails, inspect the current remote state before retrying. Preserve local work and avoid creating duplicate PRs.
+ 
+-This step owns publication and the merge request. Leave implementation files and tracker records unchanged. Later steps handle PR feedback, CI and conflicts. The caller owns any tracker updates.
++This step owns publication. Leave implementation files and tracker records unchanged. Later steps handle PR feedback, CI and conflicts. The caller owns any tracker updates.
+ 
+-Return `publication_summary` with the PR URL, confirmed remote state, published commits and merge-request status.
++Return `publication_summary` with the PR URL, confirmed remote state and published commits.
+ 
+ If the change is published as more than one PR, as a stack of PRs each targeting the one below it, `publication_summary` must be an object that lists every PR's URL in `pr_urls`, ordered from the base of the stack to its tip, and names the tip as `primary_pr_url`. Later steps monitor and repair every PR in that list, so a PR missing from it is never watched.
+\ No newline at end of file
+diff --git a/tools/visual/seed.ts b/tools/visual/seed.ts
+index 65eb709..6de84da 100644
+--- a/tools/visual/seed.ts
++++ b/tools/visual/seed.ts
+@@ -190,6 +190,8 @@ function engineFor(id: string, o: TicketOpts): EngineT {
+           return ok({ "evidence.items": { outcome: "captured", items, console_file: `${rel}/console.txt`, command: "bun run dev --port 51877", commit: "8c41f0e2b7aa", dirty: false } });
+         }
+         if (a.nodeId === "delivery.repair_check") return ok({ "repair.changed": true });
++        // HOW-82: pr:auto-merge — a stub saying what the real one does on a default-branch PR
++        if (a.nodeId === "delivery.auto_merge") { say(`auto-merge enabled on ${prUrl}: the forge merges it once its required checks, approvals and merge queue allow\n`); return ok({}); }
+         // probe:pr
+         const state = o.pr?.(a.visit) ?? "OPEN";
+         reconciled(a, { branch, head: a.visit > 1 ? "b77d1c4e90f1" : "8c41f0e2b7aa", forge: { kind: "pr", state, url: prUrl } });

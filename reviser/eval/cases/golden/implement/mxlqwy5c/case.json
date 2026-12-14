@@ -1,0 +1,33 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-110: Spike S1: Excalidraw inside the viewer",
+    "work": "Linear ticket HOW-110: Spike S1: Excalidraw inside the viewer (https://linear.app/<workspace>/issue/HOW-110). Put \"HOW-110\" in the PR title and link the ticket in the PR body. Parent: HOW-109 (Feature Canvas).\n\nRead docs/designs/feature-canvas.md first: FC-2 (the admission), FCD-6 (trim/restyle Excalidraw's own UI), FCD-7 (status as an HTML overlay, never scene elements), FCD-8 (no-amber palette, theme prop), FCD-12 (Esc order and the canvas's accessible path), and the \"Spikes first\" bullet under Phases.\n\nThis is a SPIKE: prove that the real Excalidraw component (@excalidraw/excalidraw) can live inside the viewer without breaking its rules. Land a findings note and only the code the note proves.\n\n## Done when\n- A dev-only route renders Excalidraw as a lazily loaded chunk. No other screen's bundle grows.\n- The findings note docs/designs/feature-canvas-s1.md lists the installed dependency tree, the chunk size, and an admission paragraph ready for CLAUDE.md (FC-2).\n- The network log shows no request leaving 127.0.0.1. Fonts and assets are self-hosted.\n- app/css-contract.test.ts passes. Excalidraw's stylesheet stays out of the three scanned sheets (like React Flow's).\n- Excalidraw is trimmed and restyled per FCD-6: main menu, library, collaboration, share, help and welcome screen are gone; the toolbar uses DM Sans on the 12/13 sizes. Checked in both themes.\n- The canvas uses a palette with no yellow or orange, and follows the viewer's theme toggle (FCD-8).\n- A test overlay glyph follows one element through pan and zoom. The note reports drift in pixels (FCD-7).\n- The keyboard contract (FC-2: single-key shortcuts suspended over the canvas, ⌘-chords still work) and the FCD-12 Esc order are prototyped. The note says what worked.\n- tools/visual analyze.py reports STANDARDS: PASS.\n\nIf the admission fails (dependency or bundle cost unacceptable, or a rule cannot be kept), the note says so and recommends the React Flow fallback described in FC-2."
+  },
+  "repo": {
+    "sha": "f8745726443e41dc8f5412fbdaa715f3c963cf52",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./web/app/css-contract.test.ts ./web/app/lib/shortcuts.test.ts ./web/bundle-split.test.ts",
+    "fromCommit": {
+      "sha": "13dab37d22843d3247145c85bcbcfa2f4cccf52b",
+      "paths": [
+        "web/app/css-contract.test.ts",
+        "web/app/lib/shortcuts.test.ts",
+        "web/bundle-split.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxlqwy5c",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #63, commit 13dab37d2284), run against the agent's tree",
+  "split": "train"
+}

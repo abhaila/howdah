@@ -1028,6 +1028,42 @@ describe("prompt library API (T21)", () => {
     }
   });
 
+  test("HOW-100: by-version counts clean runs only; feedback is filed with the version it judged", async () => {
+    const root = fixtureRepo();
+    const base = mkdtempSync(join(tmpdir(), "howdah-t21-"));
+    const runsDir = join(base, "runs");
+    mkdirSync(runsDir, { recursive: true });
+    process.env.HOWDAH_HOME = base;
+    const run = (id: string, interventions: string[] | null) => {
+      const log = new EventLog(join(runsDir, id, "run.jsonl"), fixedClock());
+      log.append({ type: "run-started", graph: "write-doc", inputs: {}, pinned_prompts: { "doc.outline": 1 } });
+      log.append({ type: "prompt-rendered", node: "doc.outline", visit: 1, prompt: "doc.outline", prompt_version: 1, rendered_hash: `h-${id}`, context_read: {} });
+      log.append({ type: "prompt-outcome", rendered_hash: `h-${id}`, node: "doc.outline", visit: 1, terminal_outcome: "success", ...(interventions ? { interventions: interventions as never } : {}) });
+    };
+    run("clean", []);
+    run("rescued", ["jumped"]);
+    run("old", null);
+    const server = createHowdahServer({ runsDir, attentionDir: join(base, "attention"), port: 0, repoRoot: root });
+    const url = (p: string) => `http://localhost:${server.port}${p}`;
+    try {
+      const bv = (await (await fetch(url("/api/prompts/doc.outline/by-version"))).json()) as any;
+      expect(bv.id).toBe("doc.outline");
+      expect(bv.versions).toHaveLength(1);
+      expect(bv.versions[0]).toMatchObject({ version: 1, runs: 3, clean_runs: 1, unknown: 1, intervened: 1, success: { k: 1, n: 1 } });
+      expect(bv.versions[0].intervened_by.jumped).toBe(1);
+      expect((await fetch(url("/api/prompts/nope/by-version"))).status).toBe(404);
+
+      const res = await fetch(url("/api/prompts/doc.outline/feedback"), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ run: "clean", node: "doc.outline", visit: 1, note: "too long", verdict: "reject", rendered_hash: "h-clean" }),
+      });
+      expect(res.status).toBe(201);
+      expect(((await res.json()) as any).entry.version_key).toBe("doc.outline v1");
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("render endpoint rebuilds a turn's prompt and proves it by re-hashing", async () => {
     const root = fixtureRepo();
     const base = mkdtempSync(join(tmpdir(), "howdah-t21-"));

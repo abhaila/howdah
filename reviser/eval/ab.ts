@@ -45,9 +45,26 @@
  * The report: per arm success, total and median cost, median turns, trajectory means
  * (log/trajectory.ts); per comparison the paired 2×2 table, the exact McNemar p
  * (reviser/eval/stats.ts), Benjamini–Hochberg-adjusted p's when there are several B's, and a
- * verdict that says "not enough cases to tell" below MIN_DISCORDANT discordant pairs. With
- * --repeat k > 1 the per-case PASS RATES are reported and no paired test is run, because
- * repeated runs of a non-deterministic agent are not paired binaries.
+ * verdict that says "not enough cases to tell" below MIN_DISCORDANT discordant pairs.
+ *
+ * HOW-100: with --repeat k > 1 the comparison is NOT switched off. Repeated runs of a
+ * non-deterministic agent are not paired binaries, so each case's PASS RATE per arm is paired
+ * instead: an exact sign-flip permutation test over the per-case differences for p, a seeded
+ * bootstrap for the 95% CI of the mean difference, and "not enough cases to tell" below
+ * MIN_NONZERO non-zero differences. Every comparison (repeat or not) reports B − A's difference
+ * in pass rate with its 95% CI.
+ *
+ * HOW-100, the golden set (reviser/eval/cases/golden, mined by reviser/eval/mine.ts): a case may
+ * name `split` (heldout | train); `--split` filters, and a `--stamp` over split cases defaults to
+ * the HELD-OUT side — the reviser never read those runs. A case's repo may be a commit of THIS
+ * checkout (`repo.sha`, materialised with git archive) and its branch a `patch` applied on top;
+ * a command oracle may take its files `fromCommit` (git show), so the human-merged tests are the
+ * oracle and nothing copied from feedback is; and a review oracle may be `verdict_only`.
+ *
+ * HOW-100 / HOW-129: a RUBRIC verdict does not count toward the accept gate (`gateOf`) until
+ * the judge has been checked against human labels — `--rubric-labels <file>` with a κ report
+ * that says trusted (reviser/eval/kappa.ts). Off by default; the stamp says how many rubric
+ * results it left out.
  *
  * HOWDAH_STUB=1 runs the whole pipeline without spending a token: every agent node parks, so
  * the report is all `parked` — which is exactly the bucket a dry run should exercise.
@@ -66,7 +83,8 @@ import { runShell } from "../../engine/executors/shell";
 import { ensureHowdahHome, saveConfig } from "../../config/config";
 import { ensureLocalDirs, localGraphPath, localPromptsDir } from "../../graphs/local";
 import { stampEval, type EvalGate } from "../../prompts/proposals";
-import { benjaminiHochberg, enoughDiscordant, mcnemarExact, median, MIN_DISCORDANT } from "./stats";
+import { benjaminiHochberg, bootstrapCI, enoughDiscordant, mcnemarExact, median, MIN_DISCORDANT, MIN_NONZERO, pairedPermutation } from "./stats";
+import { kappaReport, readLabels } from "./kappa";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 
@@ -101,7 +119,14 @@ function configVariant(json: unknown, label: string): Variant {
 // ---- cases ----------------------------------------------------------------------------------
 
 export type Oracle =
-  | { kind: "command"; run: string; files?: Record<string, string>; timeoutMs?: number }
+  | {
+      kind: "command";
+      run: string;
+      files?: Record<string, string>;
+      /** HOW-100: files read from a commit of THIS checkout (`git show <sha>:<path>`), written at the same path */
+      fromCommit?: { sha: string; paths: string[] };
+      timeoutMs?: number;
+    }
   | { kind: "schema"; key: string; type?: "string" | "object" | "array" | "number" | "boolean"; required?: string[] }
   | { kind: "rubric"; rubric: string; key?: string }
   | ReviewOracle;
@@ -116,13 +141,21 @@ export interface ReviewOracle {
   node?: string;
   expect: "pass" | "reject";
   defects?: Array<{ id: string; match: string[] }>;
+  /**
+   * HOW-100: decided on the verdict alone, for a mined case whose defects nobody wrote patterns
+   * for. Patterns built from the reviewer's own findings would be the leakage the golden set
+   * exists to avoid, so a mined reject case is honestly labelled verdict-only instead.
+   */
+  verdict_only?: boolean;
 }
 
 /** the change under review: committed on `name` on top of the baseline, and left checked out */
 export interface RepoBranch {
   name: string;
-  /** a directory copied OVER the baseline (relative to the case dir) */
-  dir: string;
+  /** a directory copied OVER the baseline (relative to the case dir) — or: */
+  dir?: string;
+  /** HOW-100: a `git diff --binary` applied onto the baseline (relative to the case dir) */
+  patch?: string;
   message: string;
   /** baseline paths the change deletes */
   delete?: string[];
@@ -134,8 +167,11 @@ export interface EvalCase {
   dir: string;
   graph: string;
   inputs: Record<string, string>;
-  /** a repo to run against: copied, and committed at a fixed date unless it already is a repo */
-  repo?: { dir: string; verifyCommand?: string; diagnosticsCommand?: string; branch?: RepoBranch };
+  /**
+   * a repo to run against: copied, and committed at a fixed date unless it already is a repo.
+   * HOW-100: `sha` instead of `dir` — the tree of that commit of THIS checkout (git archive).
+   */
+  repo?: { dir?: string; sha?: string; verifyCommand?: string; diagnosticsCommand?: string; branch?: RepoBranch };
   /** a local graph to install (placeholder __HOWDAH_ROOT__ → this checkout), e.g. one that stops before publish */
   graphFile?: string;
   /** a directory of extra prompt files the graph needs */
@@ -143,10 +179,19 @@ export interface EvalCase {
   oracle: Oracle;
   /** per-run ceiling (default 45 minutes) */
   timeoutMs?: number;
+  /** HOW-100: which side of the golden split the case is on; absent on hand-made cases */
+  split?: "heldout" | "train";
+  /** HOW-100: the run, step, visit and failure a mined case came from (provenance only) */
+  source?: { run: string; node: string; visit: number; failure: string };
+  /** HOW-100: where the oracle's verdict comes from, in words */
+  oracle_source?: string;
 }
 
-/** every subdirectory of `dir` with a case.json, sorted by name */
-export function loadCases(dir: string): EvalCase[] {
+export type SplitFilter = "heldout" | "train" | "all";
+
+/** every subdirectory of `dir` with a case.json, sorted by name; `split` keeps one side of the golden split */
+export function loadCases(dir: string, opts: { split?: SplitFilter } = {}): EvalCase[] {
+  const split = opts.split ?? "all";
   return readdirSync(dir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && existsSync(join(dir, d.name, "case.json")))
     .map((d) => {
@@ -154,10 +199,14 @@ export function loadCases(dir: string): EvalCase[] {
       const raw = JSON.parse(readFileSync(join(caseDir, "case.json"), "utf8")) as Omit<EvalCase, "dir" | "name"> & { name?: string };
       if (!raw.graph || !raw.oracle) throw new Error(`${caseDir}/case.json needs "graph" and "oracle"`);
       if (raw.oracle.kind === "review") checkReviewOracle(raw.oracle, `${caseDir}/case.json`);
-      if (raw.repo?.branch && (!raw.repo.branch.name || !raw.repo.branch.dir || !raw.repo.branch.message))
-        throw new Error(`${caseDir}/case.json: repo.branch needs "name", "dir" and "message"`);
+      if (raw.repo?.branch && (!raw.repo.branch.name || (!raw.repo.branch.dir === !raw.repo.branch.patch) || !raw.repo.branch.message))
+        throw new Error(`${caseDir}/case.json: repo.branch needs "name", "message" and exactly one of "dir" or "patch"`);
+      if (raw.repo && !raw.repo.dir === !raw.repo.sha) throw new Error(`${caseDir}/case.json: repo needs exactly one of "dir" or "sha"`);
+      if (raw.split !== undefined && raw.split !== "heldout" && raw.split !== "train")
+        throw new Error(`${caseDir}/case.json: "split" must be "heldout" or "train", not ${JSON.stringify(raw.split)}`);
       return { ...raw, name: raw.name ?? d.name, dir: caseDir, inputs: raw.inputs ?? {} };
     })
+    .filter((c) => split === "all" || c.split === split)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -165,7 +214,8 @@ export function loadCases(dir: string): EvalCase[] {
 export function checkReviewOracle(o: ReviewOracle, where: string): void {
   if (o.expect !== "pass" && o.expect !== "reject") throw new Error(`${where}: a review oracle's "expect" must be "pass" or "reject", not ${JSON.stringify(o.expect)}`);
   const defects = o.defects ?? [];
-  if (o.expect === "reject" && defects.length === 0) throw new Error(`${where}: a review oracle expecting "reject" must list the planted defects`);
+  if (o.expect === "reject" && defects.length === 0 && o.verdict_only !== true)
+    throw new Error(`${where}: a review oracle expecting "reject" must list the planted defects (or say "verdict_only": true)`);
   if (o.expect === "pass" && defects.length > 0) throw new Error(`${where}: a review oracle expecting "pass" (a clean control) cannot list defects`);
   const seen = new Set<string>();
   for (const d of defects) {
@@ -210,10 +260,11 @@ function evalGit(cwd: string): (...args: string[]) => void {
  * copy a repo dir into the home and commit it at a fixed date — every arm starts identical. With
  * a `branch`, the change under review is committed on top and left checked out (HOW-53).
  */
-function materialiseRepo(src: string, dest: string, branch?: { dir: string } & Omit<RepoBranch, "dir">): void {
-  cpSync(src, dest, { recursive: true });
+export function materialiseRepo(src: string | { sha: string; from?: string }, dest: string, branch?: RepoBranch): void {
+  if (typeof src === "string") cpSync(src, dest, { recursive: true });
+  else archiveCommit(src.from ?? ROOT, src.sha, dest);
   if (existsSync(join(dest, ".git"))) {
-    if (branch) throw new Error(`${src} is already a git repo: a repo.branch needs a plain directory to commit onto`);
+    if (branch) throw new Error(`${String(src)} is already a git repo: a repo.branch needs a plain directory to commit onto`);
     return;
   }
   const git = evalGit(dest);
@@ -222,10 +273,34 @@ function materialiseRepo(src: string, dest: string, branch?: { dir: string } & O
   git("commit", "-q", "-m", "eval case baseline");
   if (!branch) return;
   git("checkout", "-q", "-b", branch.name);
-  cpSync(branch.dir, dest, { recursive: true, force: true });
+  if (branch.patch) git("apply", "--whitespace=nowarn", branch.patch);
+  else if (branch.dir) cpSync(branch.dir, dest, { recursive: true, force: true });
   for (const p of branch.delete ?? []) rmSync(join(dest, p), { recursive: true });
   git("add", "-A");
   git("commit", "-q", "-m", branch.message);
+}
+
+/** git output in `cwd`, or a thrown error naming the command */
+function gitOut(cwd: string, args: string[]): Uint8Array {
+  const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")} (in ${cwd}): ${new TextDecoder().decode(r.stderr).trim()}`);
+  return r.stdout;
+}
+
+/**
+ * HOW-100: the tree of commit `sha` of the repo at `from`, extracted into `dest` (no .git). A
+ * clone without the commit (shallow, or not fetched) is refused naming it — `git fetch` fixes it.
+ */
+export function archiveCommit(from: string, sha: string, dest: string): void {
+  mkdirSync(dest, { recursive: true });
+  const tar = gitOut(from, ["archive", "--format=tar", sha]);
+  const r = Bun.spawnSync(["tar", "-x", "-C", dest], { stdin: tar, stdout: "pipe", stderr: "pipe" });
+  if (r.exitCode !== 0) throw new Error(`extracting ${sha}: ${new TextDecoder().decode(r.stderr).trim()}`);
+}
+
+/** HOW-100: `path` as it is at commit `sha` of the repo at `from` */
+export function showAtCommit(from: string, sha: string, path: string): Uint8Array {
+  return gitOut(from, ["show", `${sha}:${path}`]);
 }
 
 /** set up a fresh HOWDAH_HOME for one arm of one case; returns the home and the workspace name */
@@ -238,7 +313,11 @@ export function prepareHome(c: EvalCase, v: Variant): { home: string; workspace:
     const path = join(home, "src", c.name);
     mkdirSync(dirname(path), { recursive: true });
     const branch = c.repo.branch;
-    materialiseRepo(resolve(c.dir, c.repo.dir), path, branch ? { ...branch, dir: resolve(c.dir, branch.dir) } : undefined);
+    materialiseRepo(
+      c.repo.sha ? { sha: c.repo.sha } : resolve(c.dir, c.repo.dir!),
+      path,
+      branch ? { ...branch, ...(branch.dir ? { dir: resolve(c.dir, branch.dir) } : {}), ...(branch.patch ? { patch: resolve(c.dir, branch.patch) } : {}) } : undefined,
+    );
     workspace = "eval";
     config.repos[workspace] = {
       path, defaultBranch: "main",
@@ -333,6 +412,7 @@ export function judgeReview(o: ReviewOracle, events: readonly LoggedEvent[]): Or
   const verdict = e.writes.review_verdict;
   if (verdict !== o.expect) return { kind: "review", passed: false, detail: `verdict ${typeof verdict === "string" ? verdict : JSON.stringify(verdict)}, expected ${o.expect}` };
   if (o.expect === "pass") return { kind: "review", passed: true, detail: "verdict pass, as expected" };
+  if (o.verdict_only) return { kind: "review", passed: true, detail: "verdict reject, as expected (verdict-only case: findings are not matched)" };
   const findings = e.writes.review_findings;
   const texts = (Array.isArray(findings) ? findings : [findings]).map((f) => (typeof f === "string" ? f : JSON.stringify(f) ?? ""));
   const defects = o.defects ?? [];
@@ -353,6 +433,10 @@ export async function judge(c: EvalCase, run: ArmRun, judgeFn: Judge): Promise<O
     for (const [dest, src] of Object.entries(o.files ?? {})) {
       mkdirSync(dirname(join(run.workdir, dest)), { recursive: true });
       cpSync(resolve(c.dir, src), join(run.workdir, dest));
+    }
+    for (const path of o.fromCommit?.paths ?? []) {
+      mkdirSync(dirname(join(run.workdir, path)), { recursive: true });
+      writeFileSync(join(run.workdir, path), showAtCommit(ROOT, o.fromCommit!.sha, path));
     }
     const r = await runShell(o.run, { cwd: run.workdir, timeoutMs: o.timeoutMs ?? 10 * 60_000 });
     return { kind: o.kind, passed: r.exitCode === 0, detail: `\`${o.run}\` exited ${r.timedOut ? "(timed out)" : r.exitCode}` };
@@ -440,8 +524,19 @@ export interface ArmSummary {
 
 export interface Comparison {
   b: string;
-  /** paired over cases where both arms have a judged pass/fail and (by default) neither fell back */
-  table: { both: number; a_only: number; b_only: number; neither: number };
+  /**
+   * `mcnemar` for one run per case (paired binaries); HOW-100: `paired-permutation` under
+   * --repeat > 1, over per-case pass rates
+   */
+  method: "mcnemar" | "paired-permutation";
+  /** paired over cases where both arms have a judged pass/fail and (by default) neither fell back; null under repeats */
+  table: { both: number; a_only: number; b_only: number; neither: number } | null;
+  /**
+   * HOW-100: B − A in pass rate over the paired cases — per case the mean over its judged runs,
+   * then the mean over cases — with a seeded bootstrap 95% CI of that difference. `nonzero` is
+   * how many cases differed at all (the permutation test's power).
+   */
+  rates: { n: number; rate_a: number | null; rate_b: number | null; diff: number | null; ci95: [number, number] | null; nonzero: number };
   excluded: Array<{ case: string; why: string }>;
   p: number;
   p_adjusted: number;
@@ -452,9 +547,11 @@ export interface Comparison {
 export interface ABReport {
   cases: string[];
   repeat: number;
+  /** HOW-100: which side of the golden split ran ("all" for hand-made cases) */
+  split?: SplitFilter;
   oracle_kinds: string[];
   arms: ArmSummary[];
-  /** null under --repeat > 1: repeated runs are not paired binaries */
+  /** HOW-100: under --repeat > 1 these are paired-permutation comparisons, never switched off */
   comparisons: Comparison[] | null;
   per_case_pass_rates: Record<string, Record<string, string>> | null;
   results: CaseResult[];
@@ -494,35 +591,79 @@ function summariseArm(arm: string, variant: string, rs: CaseResult[]): ArmSummar
 
 const delta = (a: number | null, b: number | null) => (a === null || b === null ? null : Math.round((b - a) * 100) / 100);
 
-function compare(cases: string[], a: CaseResult[], b: CaseResult[], bLabel: string, includeFallback: boolean): Omit<Comparison, "p_adjusted" | "trajectory_delta"> {
+const isJudged = (r: CaseResult) => r.outcome === "pass" || r.outcome === "fail";
+const round3 = (x: number | null) => (x === null ? null : Math.round(x * 1000) / 1000);
+
+/**
+ * Pair the two arms case by case. Each arm's case value is its pass RATE over judged runs (one
+ * run per case: 0 or 1); a case is excluded with the reason when an arm has no judged run, and —
+ * unless includeFallback — when any of its runs fell back to another harness.
+ */
+function compare(cases: string[], a: CaseResult[], b: CaseResult[], bLabel: string, includeFallback: boolean, repeat: number): Omit<Comparison, "p_adjusted" | "trajectory_delta"> {
   const table = { both: 0, a_only: 0, b_only: 0, neither: 0 };
   const excluded: Comparison["excluded"] = [];
+  const pairs: Array<[number, number]> = [];
   for (const name of cases) {
-    const ra = a.find((r) => r.case === name);
-    const rb = b.find((r) => r.case === name);
-    if (!ra || !rb) { excluded.push({ case: name, why: "an arm did not run" }); continue; }
-    const judged = (r: CaseResult) => r.outcome === "pass" || r.outcome === "fail";
-    if (!judged(ra) || !judged(rb)) {
-      excluded.push({ case: name, why: `not a judged pass/fail (A ${ra.outcome}${ra.park_code ? ` ${ra.park_code}` : ""}, B ${rb.outcome}${rb.park_code ? ` ${rb.park_code}` : ""})` });
+    const ra = a.filter((r) => r.case === name);
+    const rb = b.filter((r) => r.case === name);
+    if (!ra.length || !rb.length) { excluded.push({ case: name, why: "an arm did not run" }); continue; }
+    const ja = ra.filter(isJudged);
+    const jb = rb.filter(isJudged);
+    if (!ja.length || !jb.length) {
+      const why = (rs: CaseResult[]) => rs.map((r) => `${r.outcome}${r.park_code ? ` ${r.park_code}` : ""}`).join(", ");
+      excluded.push({ case: name, why: `not a judged pass/fail (A ${why(ra)}, B ${why(rb)})` });
       continue;
     }
-    if (!includeFallback && (ra.fell_back || rb.fell_back)) { excluded.push({ case: name, why: "an arm fell back to another harness" }); continue; }
-    const pa = ra.outcome === "pass", pb = rb.outcome === "pass";
-    if (pa && pb) table.both++;
-    else if (pa) table.a_only++;
-    else if (pb) table.b_only++;
-    else table.neither++;
+    if (!includeFallback && [...ja, ...jb].some((r) => r.fell_back)) { excluded.push({ case: name, why: "an arm fell back to another harness" }); continue; }
+    const rate = (rs: CaseResult[]) => rs.filter((r) => r.outcome === "pass").length / rs.length;
+    const pa = rate(ja), pb = rate(jb);
+    pairs.push([pa, pb]);
+    if (repeat === 1) {
+      if (pa && pb) table.both++;
+      else if (pa) table.a_only++;
+      else if (pb) table.b_only++;
+      else table.neither++;
+    }
   }
-  const p = mcnemarExact(table.a_only, table.b_only);
-  return { b: bLabel, table, excluded, p, verdict: "" };
+  const diffs = pairs.map(([x, y]) => y - x);
+  const avg = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
+  const ci = bootstrapCI(diffs, { seed: 42 });
+  const rates = {
+    n: pairs.length,
+    rate_a: round3(avg(pairs.map(([x]) => x))),
+    rate_b: round3(avg(pairs.map(([, y]) => y))),
+    diff: round3(avg(diffs)),
+    ci95: ci ? ([round3(ci[0])!, round3(ci[1])!] as [number, number]) : null,
+    nonzero: diffs.filter((d) => d !== 0).length,
+  };
+  if (repeat === 1) return { b: bLabel, method: "mcnemar", table, rates, excluded, p: mcnemarExact(table.a_only, table.b_only), verdict: "" };
+  return { b: bLabel, method: "paired-permutation", table: null, rates, excluded, p: pairedPermutation(diffs, { seed: 42 }), verdict: "" };
 }
 
-function verdictFor(c: Pick<Comparison, "table" | "p_adjusted">): string {
-  const discordant = c.table.a_only + c.table.b_only;
+function pct(x: number): string {
+  return `${x >= 0 ? "+" : ""}${Math.round(x * 1000) / 10}`;
+}
+
+/** "+25 points (95% CI −10 to +60)" — the difference a verdict is about, with its interval */
+export function describeDiff(rates: Comparison["rates"]): string {
+  if (rates.diff === null) return "no paired cases";
+  return `${pct(rates.diff)} points${rates.ci95 ? ` (95% CI ${pct(rates.ci95[0])} to ${pct(rates.ci95[1])})` : ""} over ${rates.n} case${rates.n === 1 ? "" : "s"}`;
+}
+
+function verdictFor(c: Pick<Comparison, "method" | "table" | "rates" | "p_adjusted">): string {
+  const diff = describeDiff(c.rates);
+  if (c.method === "paired-permutation") {
+    if (c.rates.nonzero < MIN_NONZERO)
+      return `not enough cases to tell — ${c.rates.nonzero} case${c.rates.nonzero === 1 ? "" : "s"} differed; a sign-flip test needs at least ${MIN_NONZERO} before any split could reach p < 0.05 (B − A ${diff})`;
+    if (c.p_adjusted >= 0.05) return `no significant difference (p = ${c.p_adjusted.toFixed(3)}; B − A ${diff})`;
+    return `${(c.rates.diff ?? 0) > 0 ? "B" : "A"} is better (p = ${c.p_adjusted.toFixed(3)}; B − A ${diff})`;
+  }
+  const t = c.table!;
+  const discordant = t.a_only + t.b_only;
   if (!enoughDiscordant(discordant))
     return `not enough cases to tell — ${discordant} discordant pair${discordant === 1 ? "" : "s"}; an exact test needs at least ${MIN_DISCORDANT} before any split could reach p < 0.05`;
-  if (c.p_adjusted >= 0.05) return `no significant difference (p = ${c.p_adjusted.toFixed(3)})`;
-  return c.table.b_only > c.table.a_only ? `B is better (p = ${c.p_adjusted.toFixed(3)})` : `A is better (p = ${c.p_adjusted.toFixed(3)})`;
+  if (c.p_adjusted >= 0.05) return `no significant difference (p = ${c.p_adjusted.toFixed(3)}; B − A ${diff})`;
+  return t.b_only > t.a_only ? `B is better (p = ${c.p_adjusted.toFixed(3)}; B − A ${diff})` : `A is better (p = ${c.p_adjusted.toFixed(3)}; B − A ${diff})`;
 }
 
 export interface RunABOpts {
@@ -533,6 +674,8 @@ export interface RunABOpts {
   runner?: Runner;
   judge?: Judge;
   includeFallback?: boolean;
+  /** HOW-100: recorded on the report — which side of the golden split these cases are */
+  split?: SplitFilter;
   /** progress, one line per run */
   log?: (line: string) => void;
 }
@@ -552,7 +695,8 @@ export async function runAB(opts: RunABOpts): Promise<ABReport> {
         results.push(result);
         opts.log?.(`${c.name} #${r} ${arm}: ${result.outcome}${result.park_code ? ` (${result.park_code})` : ""}${result.fell_back ? " [fell back]" : ""}`);
       }
-  return buildReport(opts.cases.map((c) => c.name), repeat, arms.map(({ arm, v }) => ({ arm, label: v.label })), results, opts.includeFallback ?? false);
+  const report = buildReport(opts.cases.map((c) => c.name), repeat, arms.map(({ arm, v }) => ({ arm, label: v.label })), results, opts.includeFallback ?? false);
+  return opts.split ? { ...report, split: opts.split } : report;
 }
 
 export function buildReport(
@@ -565,8 +709,9 @@ export function buildReport(
   const of = (arm: string) => results.filter((r) => r.arm === arm);
   const summaries = arms.map(({ arm, label }) => summariseArm(arm, label, of(arm)));
   const oracleKinds = [...new Set(results.flatMap((r) => (r.oracle ? [r.oracle.kind] : [])))];
+  let rates: Record<string, Record<string, string>> | null = null;
   if (repeat > 1) {
-    const rates: Record<string, Record<string, string>> = {};
+    rates = {};
     for (const name of cases) {
       rates[name] = {};
       for (const { arm } of arms) {
@@ -575,10 +720,9 @@ export function buildReport(
         rates[name][arm] = `${judged.filter((r) => r.outcome === "pass").length}/${judged.length} passed (${rs.length - judged.length} not judged)`;
       }
     }
-    return { cases, repeat, oracle_kinds: oracleKinds, arms: summaries, comparisons: null, per_case_pass_rates: rates, results };
   }
   const a = of("A");
-  const raw = arms.slice(1).map(({ arm, label }) => compare(cases, a, of(arm), label, includeFallback));
+  const raw = arms.slice(1).map(({ arm, label }) => compare(cases, a, of(arm), label, includeFallback, repeat));
   const adjusted = benjaminiHochberg(raw.map((c) => c.p));
   const sa = summaries[0]!;
   const comparisons: Comparison[] = raw.map((c, i) => {
@@ -593,12 +737,12 @@ export function buildReport(
     };
     return { ...full, verdict: verdictFor(full) };
   });
-  return { cases, repeat, oracle_kinds: oracleKinds, arms: summaries, comparisons, per_case_pass_rates: null, results };
+  return { cases, repeat, oracle_kinds: oracleKinds, arms: summaries, comparisons, per_case_pass_rates: rates, results };
 }
 
 export function formatReport(r: ABReport): string {
   const lines: string[] = [];
-  lines.push(`A/B over ${r.cases.length} case${r.cases.length === 1 ? "" : "s"} × ${r.repeat} repeat${r.repeat === 1 ? "" : "s"}; oracle: ${r.oracle_kinds.join(", ") || "none ran"}`);
+  lines.push(`A/B over ${r.cases.length} case${r.cases.length === 1 ? "" : "s"} × ${r.repeat} repeat${r.repeat === 1 ? "" : "s"}${r.split && r.split !== "all" ? ` (${r.split} split)` : ""}; oracle: ${r.oracle_kinds.join(", ") || "none ran"}`);
   lines.push("");
   for (const s of r.arms) {
     const parked = Object.entries(s.parked).map(([k, n]) => `${k} ×${n}`).join(", ");
@@ -607,33 +751,43 @@ export function formatReport(r: ABReport): string {
     lines.push(`   cost ${describeCost(s.usage)} total · median ${s.median_cost_usd === null ? "—" : `$${s.median_cost_usd.toFixed(4)}`}${s.partial_cost_runs ? ` (+${s.partial_cost_runs} partial run${s.partial_cost_runs === 1 ? "" : "s"} not in the median)` : ""} · median turns ${s.median_turns ?? "—"}`);
     lines.push(`   trajectory over ${s.trajectory.visits} visit${s.trajectory.visits === 1 ? "" : "s"}: calls ${s.trajectory.mean_calls ?? "—"} · edits ${s.trajectory.mean_edits ?? "—"} · verify after last edit ${s.trajectory.mean_verify_after_last_edit ?? "—"}`);
   }
+  if (r.per_case_pass_rates) {
+    lines.push("", `per-case pass rates (paired by case below — a sign-flip test over the rate differences):`);
+    for (const [name, arms] of Object.entries(r.per_case_pass_rates)) lines.push(`   ${name}: ${Object.entries(arms).map(([arm, v]) => `${arm} ${v}`).join(" · ")}`);
+  }
   if (r.comparisons) {
     for (const c of r.comparisons) {
       lines.push("");
       lines.push(`A vs ${c.b}`);
-      lines.push(`               B pass   B fail`);
-      lines.push(`   A pass      ${String(c.table.both).padStart(6)}   ${String(c.table.a_only).padStart(6)}`);
-      lines.push(`   A fail      ${String(c.table.b_only).padStart(6)}   ${String(c.table.neither).padStart(6)}`);
-      lines.push(`   exact McNemar p = ${c.p.toFixed(4)}${r.comparisons.length > 1 ? ` (BH-adjusted ${c.p_adjusted.toFixed(4)})` : ""}`);
+      if (c.table) {
+        lines.push(`               B pass   B fail`);
+        lines.push(`   A pass      ${String(c.table.both).padStart(6)}   ${String(c.table.a_only).padStart(6)}`);
+        lines.push(`   A fail      ${String(c.table.b_only).padStart(6)}   ${String(c.table.neither).padStart(6)}`);
+        lines.push(`   exact McNemar p = ${c.p.toFixed(4)}${r.comparisons.length > 1 ? ` (BH-adjusted ${c.p_adjusted.toFixed(4)})` : ""}`);
+      } else {
+        lines.push(`   mean pass rate A ${c.rates.rate_a ?? "—"} · B ${c.rates.rate_b ?? "—"} over ${c.rates.n} paired case${c.rates.n === 1 ? "" : "s"} (${c.rates.nonzero} differed)`);
+        lines.push(`   paired permutation p = ${c.p.toFixed(4)}${r.comparisons.length > 1 ? ` (BH-adjusted ${c.p_adjusted.toFixed(4)})` : ""}`);
+      }
+      lines.push(`   B − A: ${describeDiff(c.rates)}`);
       lines.push(`   trajectory B − A: calls ${c.trajectory_delta.mean_calls ?? "—"} · edits ${c.trajectory_delta.mean_edits ?? "—"} · verify after last edit ${c.trajectory_delta.mean_verify_after_last_edit ?? "—"}`);
       for (const x of c.excluded) lines.push(`   excluded ${x.case}: ${x.why}`);
       lines.push(`   verdict: ${c.verdict}`);
     }
-  } else if (r.per_case_pass_rates) {
-    lines.push("", `per-case pass rates (repeated runs are not paired binaries, so no paired test was run):`);
-    for (const [name, arms] of Object.entries(r.per_case_pass_rates)) lines.push(`   ${name}: ${Object.entries(arms).map(([arm, v]) => `${arm} ${v}`).join(" · ")}`);
   }
   return lines.join("\n");
 }
 
 /** the line a proposal is stamped with — what the accept/reject screen shows */
-export function stampLine(r: ABReport, opts: { dryRun?: boolean } = {}): { score: string; verdict: string } {
+export function stampLine(r: ABReport, opts: { dryRun?: boolean; gate?: EvalGate } = {}): { score: string; verdict: string } {
   const a = r.arms[0]!;
   const b = r.arms[1];
+  const cmp = r.comparisons?.[0];
+  const split = r.split && r.split !== "all" ? ` · ${r.split} split` : "";
+  const left = opts.gate?.rubric_excluded ? ` · ${opts.gate.rubric_excluded} rubric result${opts.gate.rubric_excluded === 1 ? "" : "s"} left out of the gate (judge not checked against human labels — HOW-129)` : "";
   const score = b
-    ? `A ${a.pass}/${a.pass + a.fail} vs B ${b.pass}/${b.pass + b.fail} passed · cost A ${describeCost(a.usage)} vs B ${describeCost(b.usage)}`
-    : `A ${a.pass}/${a.pass + a.fail} passed`;
-  const verdict = r.comparisons?.[0]?.verdict ?? "repeated runs: see the per-case pass rates in the report";
+    ? `A ${a.pass}/${a.pass + a.fail} vs B ${b.pass}/${b.pass + b.fail} passed${cmp ? ` · B − A ${describeDiff(cmp.rates)}` : ""}${r.repeat > 1 ? ` · ${r.repeat} repeats` : ""}${split} · cost A ${describeCost(a.usage)} vs B ${describeCost(b.usage)}${left}`
+    : `A ${a.pass}/${a.pass + a.fail} passed${split}`;
+  const verdict = cmp?.verdict ?? "no comparison was made";
   // a stamp made under HOWDAH_STUB proves the pipeline, not the prompt: it must say so
   return opts.dryRun ? { score: `DRY RUN (HOWDAH_STUB, no agent ran) — ${score}`, verdict: `dry run only; run the real A/B before deciding — ${verdict}` } : { score, verdict };
 }
@@ -643,17 +797,36 @@ export function stampLine(r: ABReport, opts: { dryRun?: boolean } = {}): { score
  * arm against A, by judged cases (pass + fail; unjudged, parked and errored runs prove nothing
  * either way). Undefined with no B arm: there is nothing to compare.
  */
-export function gateOf(r: ABReport, opts: { dryRun: boolean }): EvalGate | undefined {
+export function gateOf(r: ABReport, opts: { dryRun: boolean; rubricTrusted?: boolean }): EvalGate | undefined {
   const a = r.arms[0];
   const b = r.arms[1];
   if (!a || !b) return undefined;
-  return { dry_run: opts.dryRun, a: { pass: a.pass, judged: a.pass + a.fail }, b: { pass: b.pass, judged: b.pass + b.fail } };
+  // HOW-100 / HOW-129: a rubric verdict gates nothing until the judge agrees with human labels
+  const counts = (arm: string) => {
+    let pass = 0;
+    let judged = 0;
+    let rubric = 0;
+    for (const x of r.results) {
+      if (x.arm !== arm || !isJudged(x)) continue;
+      if (x.oracle?.kind === "rubric" && !opts.rubricTrusted) {
+        rubric++;
+        continue;
+      }
+      judged++;
+      if (x.outcome === "pass") pass++;
+    }
+    return { pass, judged, rubric };
+  };
+  const ca = counts(a.arm);
+  const cb = counts(b.arm);
+  const excluded = ca.rubric + cb.rubric;
+  return { dry_run: opts.dryRun, a: { pass: ca.pass, judged: ca.judged }, b: { pass: cb.pass, judged: cb.judged }, ...(excluded ? { rubric_excluded: excluded } : {}) };
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------
 
 function parseArgs(argv: string[]) {
-  const out: { cases?: string; a?: string; b: string[]; repeat: number; stamp?: string; json: boolean; out?: string; includeFallback: boolean } = { b: [], repeat: 1, json: false, includeFallback: false };
+  const out: { cases?: string; a?: string; b: string[]; repeat: number; stamp?: string; json: boolean; out?: string; includeFallback: boolean; split?: SplitFilter; rubricLabels?: string } = { b: [], repeat: 1, json: false, includeFallback: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     const next = () => {
@@ -669,9 +842,14 @@ function parseArgs(argv: string[]) {
     else if (a === "--out") out.out = next();
     else if (a === "--json") out.json = true;
     else if (a === "--include-fallback") out.includeFallback = true;
+    else if (a === "--split") {
+      const v = next();
+      if (v !== "heldout" && v !== "train" && v !== "all") throw new Error(`--split must be heldout, train or all, not ${v}`);
+      out.split = v;
+    } else if (a === "--rubric-labels") out.rubricLabels = next();
     else throw new Error(`unknown argument ${a}`);
   }
-  if (!out.cases || !out.a || out.b.length === 0) throw new Error("usage: bun reviser/eval/ab.ts --cases <dir> --a <variant> --b <variant> [--b …] [--repeat k] [--stamp <proposal>] [--json] [--out <file>] [--include-fallback]");
+  if (!out.cases || !out.a || out.b.length === 0) throw new Error("usage: bun reviser/eval/ab.ts --cases <dir> --a <variant> --b <variant> [--b …] [--repeat k] [--stamp <proposal>] [--json] [--out <file>] [--include-fallback] [--split heldout|train|all] [--rubric-labels <labels.jsonl>]");
   if (!Number.isInteger(out.repeat) || out.repeat < 1) throw new Error("--repeat needs a positive integer");
   return out;
 }
@@ -684,8 +862,26 @@ if (import.meta.main) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
+  // HOW-100: a stamp over golden (split) cases is judged on the HELD-OUT side unless told otherwise
+  const all = loadCases(args.cases!);
+  const hasSplit = all.some((c) => c.split !== undefined);
+  const split: SplitFilter = args.split ?? (hasSplit && args.stamp ? "heldout" : "all");
+  const cases = split === "all" ? all : all.filter((c) => c.split === split);
+  if (cases.length === 0) {
+    console.error(`no cases in ${args.cases} on the ${split} split`);
+    process.exit(2);
+  }
+  if (hasSplit) console.error(`running the ${split} split: ${cases.length} of ${all.length} cases`);
+  // HOW-129: the rubric judge gates only once the κ report over human labels says it is trusted
+  let rubricTrusted = false;
+  if (args.rubricLabels) {
+    const k = kappaReport(readLabels(args.rubricLabels));
+    rubricTrusted = k.trusted;
+    console.error(`rubric judge vs human labels: ${k.summary}`);
+  }
   const report = await runAB({
-    cases: loadCases(args.cases!),
+    cases,
+    split,
     a: parseVariant(args.a!),
     b: args.b.map(parseVariant),
     repeat: args.repeat,
@@ -698,8 +894,9 @@ if (import.meta.main) {
     const reportPath = args.out ?? args.stamp.replace(/\.proposal\.md$/, "") + ".ab-report.json";
     if (!args.out) writeFileSync(reportPath, json + "\n");
     const dryRun = !!process.env.HOWDAH_STUB;
-    const { score, verdict } = stampLine(report, { dryRun });
-    stampEval(args.stamp, score, verdict, reportPath, gateOf(report, { dryRun }));
+    const gate = gateOf(report, { dryRun, rubricTrusted });
+    const { score, verdict } = stampLine(report, { dryRun, gate });
+    stampEval(args.stamp, score, verdict, reportPath, gate);
     console.error(`stamped ${args.stamp} (report: ${reportPath})`);
   }
   console.log(args.json ? json : formatReport(report));

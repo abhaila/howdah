@@ -1,0 +1,39 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-126: Feature co-pilot B1b-2 — Question my drawing, the question loop on the Feature page",
+    "work": "Linear ticket HOW-126 (https://linear.app/<workspace>/issue/HOW-126). Read it in full with the Linear tools; its Problem/Fix/Done-when (or Acceptance) is the definition of done. Put \"HOW-126\" in the PR title.\n\nDesign: docs/designs/feature-copilot.md on main — CP-1, CP-2, CP-6, 'What the operator sees', 'How a session works', and the 'Eng review (2026-12-13)' decision ledger (D3 feature launch helper, D5 copilot.history as context, D7 generations copilot--<id>--g<n>, R6b structured answers). These decisions are binding. HOW-125 (PR #75) is merged: build on its awaitsAnswer, awaiting-answer park, answer suffix, page_scoped and mid-turn-ask refusal; do not re-implement them. HOW-124 (PR #73) is merged: feature:scene must call its structural-check function in core/feature.ts. HOW-116 (PR #74) is merged and added the Review tab under web/app/feature; integrate with it rather than around it. Test plan: ~/.gstack/projects/<user>-howdah/<user>-main-eng-review-test-plan-20261213-221429.md. UI work must pass tools/visual analyze.py STANDARDS: PASS. Unverified: whether a read-only codex turn can read the run-dir PNG; prove it or fall back to text-only on codex and say so in the PR.\n\nOther runs build in parallel tonight (Feature Review tab HOW-116 in web/app/feature + Where-lens fold; co-pilot engine HOW-125 in engine/run.ts, engine/replay.ts, core/template.ts, engine/attention.ts, engine/control.ts, the claude/codex ask paths). Stay out of those areas unless the ticket requires it, and keep the diff focused so merges stay clean.\n\nFollow CLAUDE.md's load-bearing invariants. If the ticket is too big for one PR, deliver the smallest complete slice that meets \"Done when\", and list what is left in the PR description under \"Not done here\"."
+  },
+  "repo": {
+    "sha": "d6f50a35ba6ee6d3882e1efee8d73e1239da8741",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./core/copilot.test.ts ./core/graph-spec.test.ts ./graphs/builder.test.ts ./graphs/question-feature.test.ts ./graphs/spec-equivalence.test.ts ./reviser/eval/copilot.eval.test.ts ./web/app/feature/copilot-page.test.tsx ./web/app/feature/feature-page.test.tsx ./web/copilot.test.ts",
+    "fromCommit": {
+      "sha": "66e0da242c1b6a17d9a54616949e51da284f0392",
+      "paths": [
+        "core/copilot.test.ts",
+        "core/graph-spec.test.ts",
+        "graphs/builder.test.ts",
+        "graphs/question-feature.test.ts",
+        "graphs/spec-equivalence.test.ts",
+        "reviser/eval/copilot.eval.test.ts",
+        "web/app/feature/copilot-page.test.tsx",
+        "web/app/feature/feature-page.test.tsx",
+        "web/copilot.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxmgh3yc",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1; failed implementation.report@1; parked attempt-failed @implementation.report; CONFLICTS @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #81, commit 66e0da242c1b), run against the agent's tree",
+  "split": "train"
+}

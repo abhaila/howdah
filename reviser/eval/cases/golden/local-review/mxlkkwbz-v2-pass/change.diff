@@ -1,0 +1,1025 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index c744039..e54afb7 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -90,6 +90,8 @@ bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes
+ bun cli/main.ts resolve-effect <run-id> <effect> happened|not-happened [--node <n>]
+                                              # HOW-3: attest to an ambiguous side effect, then resume
+ bun cli/main.ts resume|pause|abort <run-id>  # pause/abort also interrupt a PROVEN live runner mid-turn
++bun cli/main.ts resume <run-id> --graph pinned|current   # HOW-90: answer a graph-changed park — continue on the
++                                             # graph the run started on, or migrate to the current one
+ bun cli/main.ts steer <run-id> <text> [--node <step>]   # HOW-47: say something to a live agent; lands at its next tool call
+                                              # --node: which branch, when parallel steps are live (HOW-73)
+ bun cli/main.ts stop <run-id> [--node <step>]           # HOW-48: soft pause — the agent stops at its next tool call
+@@ -325,6 +327,19 @@ Break one of these and the design stops working, so check them before changing t
+   `{{> id }}` includes are expanded at pin time, so the pinned file is the text that is hashed
+   and reconstructed; `run-started.pinned_includes` records every included prompt's version,
+   and the library, proposals (stale-base) and reviser are include-aware.
++- **Runs pin their graph at start, too (HOW-90).** `run-started.graph_hash` is `proposalHash`
++  over `shapeOf()` minus the description (`engine/graph-pin.ts`); the shape goes to
++  `graph-shape.json` and, for a spec graph, the spec to `graph.json` in the run dir. Resume
++  compares the expected hash (the latest `graph-chosen`, else the start's) with the graph it is
++  about to run and, on a mismatch, parks `graph-changed` with a step-by-step diff BEFORE any
++  logged write is replayed — a renamed step or key used to throw. The operator answers with
++  `resume <run> --graph pinned` (rebuild the start's spec; spec graphs only) or `--graph current`
++  (migrate; refused while a dry run of the replay says the log does not fit), appended as
++  `graph-chosen`, and every later resume runs on that choice. A jump is NOT an answer — it
++  resumes, and would park the same question again — so `jumpRefusal` refuses one (nothing
++  appended, CLI and viewer alike) while the run's graph differs from its pin and no choice is on
++  record, and checks a jump's target against the graph the resume will run. A log with no
++  `graph_hash` is never checked.
+ - **Context writes publish on success.** `ContextStore` buffers writes during an attempt and
+   publishes on `endAttempt("succeeded")`. Scope is declared per output and decides what a
+   re-visit does: `sticky` (old value stays visible), `cleared` (veiled during the attempt,
+diff --git a/cli/main.ts b/cli/main.ts
+index 9796914..b41f7ce 100644
+--- a/cli/main.ts
++++ b/cli/main.ts
+@@ -31,6 +31,7 @@ import { existsSync, readdirSync, writeFileSync } from "node:fs";
+ import { loadRunReport } from "../web/report";
+ import { join } from "node:path";
+ import { Engine, pinnedHarness } from "../engine/run";
++import { chooseGraph, resumeGraph, type GraphChoice } from "../engine/graph-pin";
+ import { liveExecutors, stubExecutors } from "../engine/executors";
+ import { EventLog, readLog } from "../log/write";
+ import { AttentionCenter, notifierStatus, osNotifier, writeHeartbeat, type NotifierStatus } from "../engine/attention";
+@@ -239,12 +240,14 @@ function raiseParkAttention(runId: string) {
+ }
+ 
+ /**
+- * `resume <run> [--force]`. When another runner holds the run: a genuine live runner owns it
++ * `resume <run> [--force] [--graph pinned|current]`. When another runner holds the run: a genuine live runner owns it
+  * (exit 0, nothing to do); a holder that is NOT this run's runner (a legacy lock naming some
+  * other process) raises attention and exits 1 naming `--force`, which breaks such a lock but
+  * never a genuine runner's (engine/control.ts forceReleaseRunner).
++ * `--graph pinned|current` (HOW-90) answers a `graph-changed` park: it is recorded as
++ * `graph-chosen` (engine/graph-pin.ts chooseGraph) and every later resume honours it.
+  */
+-export async function resumeCommand(runId: string, opts: { force?: boolean } = {}): Promise<void> {
++export async function resumeCommand(runId: string, opts: { force?: boolean; graph?: GraphChoice } = {}): Promise<void> {
+   const runDir = join(runsDir, runId);
+   if (opts.force) {
+     const refused = forceReleaseRunner(runDir);
+@@ -265,8 +268,15 @@ export async function resumeCommand(runId: string, opts: { force?: boolean } = {
+         : `run ${runId} uses unknown graph "${replayed.started!.graph}"`,
+     );
+   }
++  // HOW-90: the operator's answer to a graph-changed park goes on the record first, and every
++  // resume after it — this one, `up`, a reply route, a jump — runs on the graph it chose
++  if (opts.graph) {
++    const chosen = chooseGraph(runDir, opts.graph, graph);
++    if (!chosen.ok) throw new Error(chosen.message);
++  }
++  const runGraph = resumeGraph(runDir, readLog(path), graph);
+   const pinned = pinnedHarness(readLog(path));
+-  const engine: Engine = new Engine(graph, {
++  const engine: Engine = new Engine(runGraph, {
+     dir: runDir,
+     executors: executors(),
+     promptsDir: promptSearchPath(base, ROOT),
+@@ -665,7 +675,10 @@ if (import.meta.main) {
+       resolveEffectCommand(args[0] ?? "", args[1] ?? "", args[2] ?? "", node);
+     }
+     else if (verb === "resume") {
+-      const id = rest.find((a) => a !== "--force" && a !== "--harness" && rest[rest.indexOf(a) - 1] !== "--harness") ?? "";
++      const { value: graphFlag, rest: restNoGraph } = takeFlag(rest, "--graph");
++      if (graphFlag !== undefined && graphFlag !== "pinned" && graphFlag !== "current")
++        throw new Error(`--graph takes pinned or current, not "${graphFlag}"`);
++      const id = restNoGraph.find((a) => a !== "--force" && a !== "--harness" && restNoGraph[restNoGraph.indexOf(a) - 1] !== "--harness") ?? "";
+       const harnessFlag = rest.indexOf("--harness");
+       const harness = harnessFlag >= 0 ? rest[harnessFlag + 1] : undefined;
+       if (harness !== undefined) {
+@@ -675,7 +688,7 @@ if (import.meta.main) {
+         new EventLog(join(runDir, "run.jsonl")).append({ type: "harness-pinned", harness, by: "operator" });
+       }
+       clearControl(join(runsDir, id));
+-      await resumeCommand(id, { force: rest.includes("--force") });
++      await resumeCommand(id, { force: rest.includes("--force"), ...(graphFlag ? { graph: graphFlag } : {}) });
+     }
+     else if (verb === "pause") {
+       const runDir = join(runsDir, rest[0] ?? "");
+diff --git a/cli/resume-graph.test.ts b/cli/resume-graph.test.ts
+new file mode 100644
+index 0000000..9be962b
+--- /dev/null
++++ b/cli/resume-graph.test.ts
+@@ -0,0 +1,79 @@
++/**
++ * HOW-90: `howdah resume <run> --graph pinned|current` through the real entrypoint. A run whose
++ * recorded graph hash is not the current graph's parks `graph-changed` on a plain resume, and
++ * the flag is refused — non-zero, nothing appended — when it cannot be honoured.
++ */
++import { describe, expect, test } from "bun:test";
++import { mkdtempSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { EventLog, readLog } from "../log/write";
++
++const MAIN = join(import.meta.dir, "main.ts");
++
++/** a quick-task run that started on a graph whose hash is not today's, with nothing pinned */
++function changedRun() {
++  const home = mkdtempSync(join(tmpdir(), "howdah-resume-graph-"));
++  const path = join(home, "runs", "r1", "run.jsonl");
++  new EventLog(path).append({ type: "run-started", graph: "quick-task", inputs: { goal: "g" }, pinned_prompts: {}, graph_hash: "not-the-current-graph" });
++  return { home, events: () => readLog(path) };
++}
++
++async function resume(home: string, args: string[]) {
++  const proc = Bun.spawn(["bun", MAIN, "resume", "r1", ...args], {
++    env: { ...process.env, HOWDAH_HOME: home, HOWDAH_STUB: "1" },
++    stdout: "pipe",
++    stderr: "pipe",
++  });
++  await proc.exited;
++  return { code: proc.exitCode, stdout: await new Response(proc.stdout).text(), stderr: await new Response(proc.stderr).text() };
++}
++
++describe("howdah resume --graph (CLI, HOW-90)", () => {
++  test("a plain resume on a changed graph parks graph-changed, naming both choices", async () => {
++    const run = changedRun();
++    const r = await resume(run.home, []);
++    expect(r.code).toBe(0);
++    const park = run.events().find((e) => e.type === "attention-raised");
++    expect(park).toMatchObject({ code: "graph-changed", node: "quick-task.work" });
++    expect(park?.type === "attention-raised" && park.reason).toContain("--graph current");
++  }, 20000);
++
++  test("--graph pinned with no pinned spec is refused and appends nothing", async () => {
++    const run = changedRun();
++    const r = await resume(run.home, ["--graph", "pinned"]);
++    expect(r.code).toBe(1);
++    expect(r.stderr).toContain("cannot be rebuilt");
++    expect(run.events().map((e) => e.type)).toEqual(["run-started"]);
++  }, 20000);
++
++  test("--graph takes only pinned or current", async () => {
++    const run = changedRun();
++    const r = await resume(run.home, ["--graph", "newest"]);
++    expect(r.code).toBe(1);
++    expect(r.stderr).toContain("--graph takes pinned or current");
++  }, 20000);
++
++  test("--graph current migrates a run whose log fits, on the record", async () => {
++    const run = changedRun();
++    await resume(run.home, ["--graph", "current"]);
++    expect(run.events().find((e) => e.type === "graph-chosen")).toMatchObject({ use: "current", from_hash: "not-the-current-graph" });
++    expect(run.events().some((e) => e.type === "attention-raised" && e.code === "graph-changed")).toBe(false);
++  }, 20000);
++
++  test("jump on a graph-changed run is refused, names --graph, and appends nothing", async () => {
++    const run = changedRun();
++    await resume(run.home, []); // parks graph-changed
++    const before = run.events().length;
++    const proc = Bun.spawn(["bun", MAIN, "jump", "r1", "quick-task.work"], {
++      env: { ...process.env, HOWDAH_HOME: run.home, HOWDAH_STUB: "1" },
++      stdout: "pipe",
++      stderr: "pipe",
++    });
++    await proc.exited;
++    expect(proc.exitCode).not.toBe(0);
++    expect(await new Response(proc.stderr).text()).toContain("--graph current");
++    expect(run.events()).toHaveLength(before);
++    expect(run.events().some((e) => e.type === "operator-jump")).toBe(false);
++  }, 20000);
++});
+diff --git a/core/park-summary.ts b/core/park-summary.ts
+index eaf3ece..4e923ac 100644
+--- a/core/park-summary.ts
++++ b/core/park-summary.ts
+@@ -51,6 +51,7 @@ const BY_CODE: Record<ParkCode, (node: string) => ParkSummary> = {
+   "acceptance-unmet": () => ({ label: "Publish?", title: "Some acceptance criteria are not proven.", hint: "Retry the step to publish with them disclosed, or go back and prove them." }),
+   "no-progress": (n) => ({ label: "No progress", title: `${n} changed nothing since its last visit.`, hint: "Reply with what to change, steer it, or jump onward." }),
+   "repair-stalled": () => ({ label: "Repair stalled", title: "The pull request still needs the same repair and nothing new has arrived.", hint: "Act on the pull request, then retry the probe." }),
++  "graph-changed": () => ({ label: "Graph changed", title: "The graph changed since this run started.", hint: "Continue on the pinned graph or migrate to the current one." }),
+ };
+ 
+ const isCode = (c: unknown): c is ParkCode => typeof c === "string" && Object.prototype.hasOwnProperty.call(BY_CODE, c);
+diff --git a/engine/control.ts b/engine/control.ts
+index 67cd69e..3c71a0f 100644
+--- a/engine/control.ts
++++ b/engine/control.ts
+@@ -48,6 +48,7 @@ import { ContextStore } from "../core/context";
+ import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
+ import { EventLog, readLog } from "../log/write";
+ import { rendersReply, replayState, type ReplayedState } from "./replay";
++import { expectedGraphHash, graphHash, pinnedGraph, resumeGraph } from "./graph-pin";
+ import { AttentionCenter, type Notifier } from "./attention";
+ import { inspectLock, pidAlive as lockPidAlive, processCommand, processStart, releaseHeld, tryAcquireLock, unlinkQuiet, type Holder } from "../log/lockfile";
+ import { asksOfRound, clockTime, currentProposal, decisionKind, findDecision, nextSeq, roundComments } from "./slice-decision";
+@@ -239,7 +240,9 @@ export function jumpMissingReads(graph: Graph<any>, replayed: ReplayedState, nod
+  * The whole jump precheck, shared by `howdah jump` and the viewer's jump route: the viewer
+  * spawns the jump detached (f8c8d96 — `jump` resumes the run, so waiting on it would hold the
+  * request for the whole run), so it must refuse in-process first, or every refusal below
+- * would vanish silently. The CLI re-checks when the spawned jump runs.
++ * would vanish silently. The CLI re-checks when the spawned jump runs. HOW-90: a jump never
++ * answers a graph-changed question (it is refused until a `--graph` choice is on record), and
++ * its target is validated against the graph the resume will run.
+  */
+ export function jumpRefusal(
+   runDir: string,
+@@ -251,11 +254,30 @@ export function jumpRefusal(
+   const path = join(runDir, "run.jsonl");
+   if (!existsSync(path)) return { ok: false, message: `unknown run: ${basename(runDir)}` };
+   if (runnerAlive(runDir)) return { ok: false, message: "runner is live — pause or abort first, then jump" };
+-  const replayed = replayState(readLog(path));
++  const events = readLog(path);
++  const replayed = replayState(events);
+   if (!replayed.started) return { ok: false, message: "empty run" };
+   if (replayed.finished) return { ok: false, message: `run already finished (${replayed.finished.outcome})` };
+-  const graph = graphs[replayed.started.graph];
+-  if (!graph) return { ok: false, message: `unknown graph ${replayed.started.graph}` };
++  const current = graphs[replayed.started.graph];
++  if (!current) return { ok: false, message: `unknown graph ${replayed.started.graph}` };
++  // HOW-90: a jump resumes, and resume parks graph-changed before it applies the jump — so while
++  // the graph differs from the run's pin and no --graph choice answers it, a jump would be an
++  // operator-jump appended for nothing. Refuse it, whatever the run is parked on. Past this
++  // point the target is checked against the graph the resume will RUN (the pinned one after
++  // `--graph pinned`), not merely the registry's.
++  const graph = resumeGraph(runDir, events, current);
++  const expected = expectedGraphHash(events);
++  if (expected !== null && expected !== graphHash(graph)) {
++    const run = basename(runDir);
++    const choices = [
++      ...(pinnedGraph(runDir, events) ? [`\`resume ${run} --graph pinned\``] : []),
++      `\`resume ${run} --graph current\``,
++    ];
++    return {
++      ok: false,
++      message: `the graph "${current.def.name}" changed since this run started — choose first: ${choices.join(" or ")}, then jump`,
++    };
++  }
+   const def = graph.def.nodes[node];
+   if (!def) return { ok: false, message: `unknown node "${node}" — have: ${Object.keys(graph.def.nodes).join(", ")}` };
+   if (def.kind === "terminal") return { ok: false, message: "cannot jump to a terminal node" };
+@@ -418,6 +440,13 @@ export const REPLY_RULES: Readonly<Record<ParkCode, Rule>> = {
+       `reply on the PR, re-request review or dismiss the stale review (or re-run the check), then Retry this step ` +
+       `(\`resume ${run}\`); or \`jump ${run} <repair-step> "<what to change>"\` to make a change; or \`abort ${run}\``,
+   }),
++  // HOW-90: words cannot pick a graph — the operator chooses one explicitly, on the record
++  "graph-changed": ({ run }) => ({
++    accept: false,
++    message:
++      `the graph changed since this run started; \`resume ${run} --graph pinned\` to continue on the graph it started on, ` +
++      `or \`resume ${run} --graph current\` to migrate to the current one; or \`abort ${run}\``,
++  }),
+   // HOW-51: a reply cannot meet a criterion; a waiver (a decision) or a re-review can
+   "acceptance-unmet": ({ run, gatedOnAcceptance }) => (gatedOnAcceptance === false ? {
+     // HOW-72: parked at a gate the graph no longer has — resuming publishes and discloses
+diff --git a/engine/graph-pin.test.ts b/engine/graph-pin.test.ts
+new file mode 100644
+index 0000000..49dc0d6
+--- /dev/null
++++ b/engine/graph-pin.test.ts
+@@ -0,0 +1,305 @@
++/**
++ * HOW-90: a run pins its graph at start, and a resume on a graph that changed parks
++ * `graph-changed` with a diff instead of throwing "unknown node" or a ContextError. The operator
++ * then continues on the pinned graph or migrates (`graph-chosen`); a pre-HOW-90 log (no
++ * `graph_hash`) resumes exactly as before.
++ */
++import { describe, expect, test } from "bun:test";
++import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { buildGraph, type GraphSpec } from "../core/graph-spec";
++import { Engine, type AttemptResult } from "./run";
++import {
++  chooseGraph, describeShapeChange, expectedGraphHash, graphHash, graphShape, migrationProblems, readPinnedShape, resumeGraph,
++} from "./graph-pin";
++import { EventLog, readLog } from "../log/write";
++import { jumpRefusal, replyVerdict } from "./control";
++
++const base = (): GraphSpec => ({
++  version: 1,
++  name: "pin-test",
++  description: "one line",
++  entry: "t.a",
++  inputs: ["goal"],
++  fields: [
++    { key: "goal", kind: "text", scope: "sticky" },
++    { key: "summary", kind: "text", scope: "sticky" },
++    { key: "result", kind: "text", scope: "sticky" },
++  ],
++  nodes: [
++    { id: "t.a", kind: "agent", prompt: "t.a", reads: ["goal"], writes: ["summary"] },
++    { id: "t.b", kind: "agent", prompt: "t.b", reads: ["summary"], writes: ["result"] },
++    { id: "done", kind: "terminal", outcome: "success" },
++  ],
++  edges: [{ from: "t.a", to: "t.b" }, { from: "t.b", to: "done" }],
++});
++
++/** the same graph after an edit that renames step t.a → t.a2 and key summary → brief */
++const renamed = (): GraphSpec => ({
++  ...base(),
++  entry: "t.a2",
++  fields: [
++    { key: "goal", kind: "text", scope: "sticky" },
++    { key: "brief", kind: "text", scope: "sticky" },
++    { key: "result", kind: "text", scope: "sticky" },
++  ],
++  nodes: [
++    { id: "t.a2", kind: "agent", prompt: "t.a2", reads: ["goal"], writes: ["brief"] },
++    { id: "t.b", kind: "agent", prompt: "t.b2", reads: ["brief"], writes: ["result"] },
++    { id: "done", kind: "terminal", outcome: "success" },
++  ],
++  edges: [{ from: "t.a2", to: "t.b" }, { from: "t.b", to: "done" }],
++});
++
++/** a compatible edit: a step added after t.b */
++const extended = (): GraphSpec => ({
++  ...base(),
++  fields: [...base().fields, { key: "note", kind: "text", scope: "sticky" }],
++  nodes: [
++    ...base().nodes.filter((n) => n.id !== "done"),
++    { id: "t.c", kind: "agent", prompt: "t.c", reads: ["result"], writes: ["note"] },
++    { id: "done", kind: "terminal", outcome: "success" },
++  ],
++  edges: [{ from: "t.a", to: "t.b" }, { from: "t.b", to: "t.c" }, { from: "t.c", to: "done" }],
++});
++
++function promptsDir(): string {
++  const dir = mkdtempSync(join(tmpdir(), "howdah-pin-prompts-"));
++  const write = (id: string, body: string) => writeFileSync(join(dir, `${id}.md`), `---\nid: ${id}\nversion: 1\n---\n${body}\n`);
++  write("t.a", "Do {{ context.goal }}.");
++  write("t.a2", "Do {{ context.goal }}.");
++  write("t.b", "Use {{ context.summary }}.");
++  write("t.b2", "Use {{ context.brief }}.");
++  write("t.c", "Note {{ context.result }}.");
++  return dir;
++}
++
++const ok = (writes: Record<string, unknown>): AttemptResult => ({ status: "succeeded", writes });
++const WRITES: Record<string, Record<string, unknown>> = { "t.a": { summary: "s" }, "t.a2": { brief: "s" }, "t.b": { result: "r" }, "t.c": { note: "n" } };
++
++/** t.a succeeds, t.b fails: the run parks at t.b with summary published */
++async function parkedRun(): Promise<{ dir: string; prompts: string }> {
++  const dir = mkdtempSync(join(tmpdir(), "howdah-pin-run-"));
++  const prompts = promptsDir();
++  const e = new Engine(buildGraph(base()), {
++    dir, promptsDir: prompts,
++    executors: { agent: async ({ nodeId }) => (nodeId === "t.b" ? { status: "failed", writes: {} } : ok(WRITES[nodeId] ?? {})) },
++  });
++  expect(await e.start({ goal: "g" })).toMatchObject({ state: "parked", node: "t.b", code: "attempt-failed" });
++  return { dir, prompts };
++}
++
++const engineOn = (spec: GraphSpec | ReturnType<typeof buildGraph>, dir: string, prompts: string) =>
++  new Engine("def" in spec ? spec : buildGraph(spec), { dir, promptsDir: prompts, executors: { agent: async ({ nodeId }) => ok(WRITES[nodeId] ?? {}) } });
++
++describe("graphHash", () => {
++  test("equal for the same graph, blind to key order and to the description", () => {
++    const a = buildGraph(base());
++    const reverseKeys = (v: unknown): unknown =>
++      Array.isArray(v) ? v.map(reverseKeys)
++        : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reverseKeys(x)]))
++        : v;
++    const reordered = buildGraph(reverseKeys(base()) as GraphSpec);
++    expect(graphHash(reordered)).toBe(graphHash(a));
++    expect(graphHash(buildGraph({ ...base(), description: "different words" }))).toBe(graphHash(a));
++  });
++
++  test("differs when a step or a key is renamed, or a step added", () => {
++    const a = graphHash(buildGraph(base()));
++    expect(graphHash(buildGraph(renamed()))).not.toBe(a);
++    expect(graphHash(buildGraph(extended()))).not.toBe(a);
++  });
++
++  test("describeShapeChange names what moved", () => {
++    const lines = describeShapeChange(graphShape(buildGraph(base())), graphShape(buildGraph(renamed())));
++    expect(lines).toContain("entry step: t.a → t.a2");
++    expect(lines).toContain("step added: t.a2");
++    expect(lines).toContain("step removed: t.a");
++    expect(lines.some((l) => l.startsWith("step changed: t.b (") && l.includes("prompt") && l.includes("writes") === false)).toBe(true);
++    expect(lines).toContain("route removed: t.a → t.b");
++  });
++});
++
++describe("a run pins its graph at start", () => {
++  test("run-started carries the hash, and the shape and spec are in the run dir", async () => {
++    const { dir } = await parkedRun();
++    const started = readLog(join(dir, "run.jsonl")).find((e) => e.type === "run-started");
++    expect(started?.type === "run-started" && started.graph_hash).toBe(graphHash(buildGraph(base())));
++    expect(JSON.parse(readFileSync(join(dir, "graph.json"), "utf8"))).toEqual(base());
++    expect(readPinnedShape(dir)).toEqual(JSON.parse(JSON.stringify(graphShape(buildGraph(base())))));
++  });
++});
++
++describe("resume on a graph that changed (HOW-90 done-when)", () => {
++  test("parks graph-changed with a diff instead of throwing — no ContextError, no unknown node", async () => {
++    const { dir, prompts } = await parkedRun();
++    const result = await engineOn(renamed(), dir, prompts).resume();
++    expect(result).toMatchObject({ state: "parked", code: "graph-changed", node: "t.b" });
++    const reason = result.state === "parked" ? result.reason : "";
++    expect(reason).toContain("step removed: t.a");
++    expect(reason).toContain("--graph pinned");
++    expect(reason).toContain("--graph current");
++    // nothing ran on the changed graph, and nothing was re-pinned for it
++    const events = readLog(join(dir, "run.jsonl"));
++    expect(events.filter((e) => e.type === "node-started" && e.node === "t.a2")).toEqual([]);
++    expect(events.filter((e) => e.type === "prompts-pinned")).toEqual([]);
++    expect(existsSync(join(dir, "prompts", "t.a2.md"))).toBe(false);
++  });
++
++  test("an unchanged graph resumes as before", async () => {
++    const { dir, prompts } = await parkedRun();
++    expect(await engineOn(base(), dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
++  });
++
++  test("a log with no graph_hash (pre-HOW-90) is never checked", async () => {
++    const { dir, prompts } = await parkedRun();
++    const path = join(dir, "run.jsonl");
++    const lines = readFileSync(path, "utf8").split("\n").map((l) => {
++      if (!l.includes('"run-started"')) return l;
++      const e = JSON.parse(l);
++      delete e.graph_hash;
++      return JSON.stringify(e);
++    });
++    writeFileSync(path, lines.join("\n"));
++    expect(expectedGraphHash(readLog(path))).toBeNull();
++    // a compatible edit resumes straight through, exactly as before HOW-90
++    expect(await engineOn(extended(), dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
++    expect(readLog(path).some((e) => e.type === "attention-raised" && e.code === "graph-changed")).toBe(false);
++  });
++});
++
++describe("the operator's choice", () => {
++  test("--graph pinned: the run continues on the graph it started on, and stays there", async () => {
++    const { dir, prompts } = await parkedRun();
++    const current = buildGraph(renamed());
++    expect(await engineOn(current, dir, prompts).resume()).toMatchObject({ code: "graph-changed" });
++
++    expect(chooseGraph(dir, "pinned", current)).toEqual({ ok: true, appended: true });
++    expect(chooseGraph(dir, "pinned", current)).toEqual({ ok: true, appended: false }); // a repeat appends nothing
++    const path = join(dir, "run.jsonl");
++    const g = resumeGraph(dir, readLog(path), current);
++    expect(graphHash(g)).toBe(graphHash(buildGraph(base())));
++    expect(await engineOn(g, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
++    expect(readLog(path).filter((e) => e.type === "graph-chosen")).toEqual([
++      expect.objectContaining({ use: "pinned", hash: graphHash(buildGraph(base())) }),
++    ]);
++  });
++
++  test("--graph current is refused while the log does not fit the current graph", async () => {
++    const { dir } = await parkedRun();
++    const current = buildGraph(renamed());
++    const problems = migrationProblems(current, readLog(join(dir, "run.jsonl")));
++    expect(problems.some((p) => p.includes('"t.a"'))).toBe(true);
++    const r = chooseGraph(dir, "current", current);
++    expect(r.ok).toBe(false);
++    expect(!r.ok && r.message).toContain("cannot migrate");
++    expect(readLog(join(dir, "run.jsonl")).some((e) => e.type === "graph-chosen")).toBe(false);
++  });
++
++  test("--graph current on a compatible edit migrates, and later resumes do not re-park", async () => {
++    const { dir, prompts } = await parkedRun();
++    const current = buildGraph(extended());
++    expect(await engineOn(current, dir, prompts).resume()).toMatchObject({ code: "graph-changed" });
++    expect(chooseGraph(dir, "current", current)).toEqual({ ok: true, appended: true });
++    const path = join(dir, "run.jsonl");
++    expect(graphHash(resumeGraph(dir, readLog(path), current))).toBe(graphHash(current));
++    expect(await engineOn(current, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
++    expect(readLog(path).filter((e) => e.type === "node-started" && e.node === "t.c")).toHaveLength(1);
++  });
++
++  test("a pre-HOW-90 run cannot choose: it has nothing pinned", async () => {
++    const { dir } = await parkedRun();
++    const path = join(dir, "run.jsonl");
++    writeFileSync(path, readFileSync(path, "utf8").replace(/,"graph_hash":"[^"]*"/, ""));
++    const r = chooseGraph(dir, "pinned", buildGraph(base()));
++    expect(r.ok).toBe(false);
++  });
++});
++
++/**
++ * HOW-90 review: a jump resumes, and resume parks graph-changed before it applies the jump —
++ * so a jump is never offered as an answer, and is refused (nothing appended) until a --graph
++ * choice is on record. After one, the target is checked against the graph the resume runs.
++ */
++describe("jump on a run whose graph changed", () => {
++  const registry = (g: ReturnType<typeof buildGraph>) => ({ "pin-test": g });
++  const lineCount = (dir: string) => readFileSync(join(dir, "run.jsonl"), "utf8").split("\n").filter(Boolean).length;
++
++  test("neither the park nor the reply refusal offers a jump", async () => {
++    const { dir, prompts } = await parkedRun();
++    const current = buildGraph(renamed());
++    const result = await engineOn(current, dir, prompts).resume();
++    const reason = result.state === "parked" ? result.reason : "";
++    expect(reason).toContain("--graph current");
++    expect(reason).toContain("abort");
++    expect(reason).not.toContain("jump");
++    const verdict = replyVerdict(readLog(join(dir, "run.jsonl")), "r", registry(current));
++    expect(verdict).toMatchObject({ accept: false, code: "graph-changed" });
++    const message = verdict && !verdict.accept ? verdict.message : "";
++    expect(message).toContain("--graph pinned");
++    expect(message).toContain("--graph current");
++    expect(message).not.toContain("jump");
++  });
++
++  test("is refused, naming --graph, until a choice is made — and appends nothing", async () => {
++    const { dir, prompts } = await parkedRun();
++    const current = buildGraph(renamed());
++    await engineOn(current, dir, prompts).resume();
++    const before = lineCount(dir);
++    const r = jumpRefusal(dir, "t.b", registry(current));
++    expect(r.ok).toBe(false);
++    expect(!r.ok && r.message).toContain("--graph pinned");
++    expect(!r.ok && r.message).toContain("--graph current");
++    expect(lineCount(dir)).toBe(before);
++  });
++
++  test("is refused on an edited graph even when the run is parked for another reason", async () => {
++    const { dir } = await parkedRun(); // parked attempt-failed, never resumed on the edit
++    const r = jumpRefusal(dir, "t.b", registry(buildGraph(extended())));
++    expect(r.ok).toBe(false);
++    expect(!r.ok && r.message).toContain("--graph current");
++  });
++
++  test("after --graph pinned, the target is checked against the pinned graph", async () => {
++    const { dir, prompts } = await parkedRun();
++    const current = buildGraph(renamed());
++    await engineOn(current, dir, prompts).resume();
++    expect(chooseGraph(dir, "pinned", current)).toMatchObject({ ok: true });
++    const onlyPinned = jumpRefusal(dir, "t.a", registry(current));
++    expect(onlyPinned.ok).toBe(true);
++    expect(onlyPinned.ok && graphHash(onlyPinned.graph)).toBe(graphHash(buildGraph(base())));
++    const onlyCurrent = jumpRefusal(dir, "t.a2", registry(current));
++    expect(onlyCurrent.ok).toBe(false);
++    expect(!onlyCurrent.ok && onlyCurrent.message).toContain('unknown node "t.a2"');
++  });
++
++  test("after --graph current, a jump resumes from its target without re-parking", async () => {
++    const { dir, prompts } = await parkedRun();
++    const current = buildGraph(extended());
++    await engineOn(current, dir, prompts).resume();
++    expect(chooseGraph(dir, "current", current)).toMatchObject({ ok: true });
++    const r = jumpRefusal(dir, "t.c", registry(current));
++    expect(r.ok).toBe(false); // t.c reads result, which t.b has not written yet
++    expect(!r.ok && r.message).toContain("context missing result");
++    const ok2 = jumpRefusal(dir, "t.b", registry(current));
++    expect(ok2.ok).toBe(true);
++    const path = join(dir, "run.jsonl");
++    new EventLog(path).append({ type: "operator-jump", to: "t.b", reset_budgets: true });
++    const g = resumeGraph(dir, readLog(path), current);
++    expect(await engineOn(g, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
++    const events = readLog(path);
++    expect(events.filter((e) => e.type === "attention-raised" && e.code === "graph-changed")).toHaveLength(1);
++    expect(events.filter((e) => e.type === "node-started" && e.node === "t.c")).toHaveLength(1);
++  });
++
++  test("a pre-HOW-90 log gets only the checks it always had", async () => {
++    const { dir } = await parkedRun();
++    const path = join(dir, "run.jsonl");
++    writeFileSync(path, readFileSync(path, "utf8").replace(/,"graph_hash":"[^"]*"/, ""));
++    const g = buildGraph(extended());
++    expect(jumpRefusal(dir, "t.b", registry(g)).ok).toBe(true);
++    const r = jumpRefusal(dir, "t.nope", registry(g));
++    expect(!r.ok && r.message).toContain('unknown node "t.nope"');
++  });
++});
+diff --git a/engine/graph-pin.ts b/engine/graph-pin.ts
+new file mode 100644
+index 0000000..35aa1be
+--- /dev/null
++++ b/engine/graph-pin.ts
+@@ -0,0 +1,219 @@
++/**
++ * HOW-90: a run pins its GRAPH at start, the way OV-2 pins its prompts.
++ *
++ * `run-started` used to record only the graph's NAME, and resume loaded whatever graph had
++ * that name today and pushed the logged writes through ITS declarations. Rename a step or a
++ * context key and every parked run of that graph threw ("unknown node", a ContextError) on
++ * resume; a smaller edit silently changed routing or scopes under a run the validator had
++ * proved against a different graph.
++ *
++ * Now:
++ *   - start records `run-started.graph_hash` — `proposalHash` over `graphShape()`, which is
++ *     `graphs/spec-shape.ts` `shapeOf()` (everything about a compiled graph the engine can
++ *     observe) minus the top-level description — and writes the shape to `graph-shape.json`
++ *     and, for a graph built from a `GraphSpec`, the spec to `graph.json`, so the exact graph
++ *     can be rebuilt with `buildGraph` and a mismatch can be explained step by step;
++ *   - resume compares the expected hash with the graph it is about to run and, on a mismatch,
++ *     parks `graph-changed` with a readable diff BEFORE any logged write is replayed, so it
++ *     never throws;
++ *   - the operator chooses, on the record (`graph-chosen`, the Temporal-versioning
++ *     equivalent): continue on the PINNED graph (rebuilt from `graph.json`), or MIGRATE to the
++ *     current one — refused while a dry run of the replay says the log does not fit it.
++ *
++ * A log with no `graph_hash` (written before HOW-90) is never checked: it resumes as before.
++ * Node-specific (fs) on purpose — the engine and the CLI are its only callers.
++ */
++import { existsSync, readFileSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import type { Graph } from "../core/graph";
++import type { Scope } from "../core/context";
++import { buildGraph, type GraphSpec } from "../core/graph-spec";
++import { canonicalJson, proposalHash } from "../core/proposal";
++import { ContextStore } from "../core/context";
++import { shapeOf } from "../graphs/spec-shape";
++import type { LoggedEvent } from "../log/events";
++import { replayState } from "./replay";
++import { EventLog } from "../log/write";
++
++/** the pseudo-writer of a run's inputs in the ContextStore */
++export const INPUTS_NODE = "__inputs__";
++
++export const GRAPH_SHAPE_FILE = "graph-shape.json";
++export const GRAPH_SPEC_FILE = "graph.json";
++
++export type GraphShape = ReturnType<typeof shapeOf>;
++
++/** what the hash covers: the engine-observable shape. The description is prose, not behaviour. */
++export function graphShape(g: Graph<any>): Omit<GraphShape, "description"> {
++  const { description: _description, ...rest } = shapeOf(g);
++  return rest;
++}
++
++export function graphHash(g: Graph<any>): string {
++  return proposalHash(graphShape(g));
++}
++
++/** write the shape (always) and the spec (when the graph has one) into the run dir */
++export function pinGraph(runDir: string, g: Graph<any>): void {
++  writeFileSync(join(runDir, GRAPH_SHAPE_FILE), JSON.stringify(graphShape(g), null, 2) + "\n");
++  if (g.def.spec) writeFileSync(join(runDir, GRAPH_SPEC_FILE), JSON.stringify(g.def.spec, null, 2) + "\n");
++}
++
++/** the hash the run was started on, or null for a pre-HOW-90 log */
++export function startedGraphHash(events: readonly LoggedEvent[]): string | null {
++  const started = events.find((e) => e.type === "run-started");
++  return started?.type === "run-started" ? (started.graph_hash ?? null) : null;
++}
++
++export function latestGraphChoice(events: readonly LoggedEvent[]): Extract<LoggedEvent, { type: "graph-chosen" }> | null {
++  const c = events.findLast((e) => e.type === "graph-chosen");
++  return c?.type === "graph-chosen" ? c : null;
++}
++
++/** the hash resume must find: the operator's latest choice, else the start's; null = never checked */
++export function expectedGraphHash(events: readonly LoggedEvent[]): string | null {
++  return latestGraphChoice(events)?.hash ?? startedGraphHash(events);
++}
++
++/** the pinned graph, rebuilt from `graph.json` — only if it still hashes to what the run started on */
++export function pinnedGraph(runDir: string, events: readonly LoggedEvent[]): Graph<any> | null {
++  const path = join(runDir, GRAPH_SPEC_FILE);
++  const want = startedGraphHash(events);
++  if (want === null || !existsSync(path)) return null;
++  try {
++    const g = buildGraph(JSON.parse(readFileSync(path, "utf8")) as GraphSpec);
++    if (graphHash(g) !== want) return null;
++    g.validateOrThrow();
++    return g;
++  } catch {
++    return null;
++  }
++}
++
++/** the graph a resume runs on: the pinned one when the operator chose it, else the current one */
++export function resumeGraph(runDir: string, events: readonly LoggedEvent[], current: Graph<any>): Graph<any> {
++  if (latestGraphChoice(events)?.use !== "pinned") return current;
++  return pinnedGraph(runDir, events) ?? current;
++}
++
++/** the ContextStore declarations a graph implies, with its inputs written by INPUTS_NODE */
++export function contextDeclarations(g: Graph<any>): Record<string, { scope: Scope; writer: string[] }> {
++  const declared = g.declarations() as Record<string, { scope: Scope; writer: string[] }>;
++  for (const k of g.def.inputs) {
++    const existing = declared[k];
++    if (existing) existing.writer.push(INPUTS_NODE);
++    else declared[k] = { scope: "sticky", writer: [INPUTS_NODE] };
++  }
++  return declared;
++}
++
++/**
++ * Would resuming this log on `g` work? A dry run of exactly what resume does before it moves:
++ * the position exists, every input is supplied, and every logged write re-applies through the
++ * graph's declarations. Each problem is a sentence; empty = safe to migrate.
++ */
++export function migrationProblems(g: Graph<any>, events: readonly LoggedEvent[]): string[] {
++  const replayed = replayState([...events]);
++  if (!replayed.started) return ["the run has no run-started event"];
++  const problems: string[] = [];
++  const nodes = g.def.nodes;
++  const position = replayed.position?.node;
++  if (position !== undefined && !nodes[position]) problems.push(`the run stands at step "${position}", which ${g.def.name} no longer has`);
++  const inputs = replayed.started.inputs;
++  for (const k of g.def.inputs) if (!(k in inputs)) problems.push(`${g.def.name} needs input "${k}", which this run was never given`);
++  for (const f of replayed.finishes)
++    if (!nodes[f.node]) {
++      problems.push(`the run finished step "${f.node}", which ${g.def.name} no longer has`);
++    }
++  if (problems.length) return problems;
++  try {
++    const ctx = new ContextStore<any>(contextDeclarations(g));
++    ctx.beginAttempt(INPUTS_NODE, 0);
++    for (const k of g.def.inputs) ctx.set(k, inputs[k]);
++    ctx.endAttempt("succeeded");
++    for (const f of replayed.finishes) {
++      ctx.beginAttempt(f.node, f.visit);
++      for (const [k, v] of Object.entries(f.writes)) ctx.set(k, v);
++      ctx.endAttempt(f.status);
++    }
++  } catch (err) {
++    problems.push(`the run's logged writes do not fit ${g.def.name}: ${err instanceof Error ? err.message : String(err)}`);
++  }
++  return problems;
++}
++
++/** the shape the run was started on, if it was written */
++export function readPinnedShape(runDir: string): GraphShape | null {
++  const path = join(runDir, GRAPH_SHAPE_FILE);
++  if (!existsSync(path)) return null;
++  try {
++    return JSON.parse(readFileSync(path, "utf8")) as GraphShape;
++  } catch {
++    return null;
++  }
++}
++
++type EdgeRow = GraphShape["edges"][number];
++const edgeKey = (e: EdgeRow) => `${e.from} → ${e.to}${e.label ? ` [${e.label}]` : ""}`;
++const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
++
++/** what changed between the pinned shape and the current one, one line per difference */
++export function describeShapeChange(pinned: Omit<GraphShape, "description"> | null, current: Omit<GraphShape, "description">): string[] {
++  if (!pinned) return ["the run's pinned graph shape was not found, so the change cannot be itemised"];
++  const out: string[] = [];
++  if (pinned.entry !== current.entry) out.push(`entry step: ${pinned.entry} → ${current.entry}`);
++  const [inA, inB] = [new Set(pinned.inputs), new Set(current.inputs)];
++  for (const k of inB) if (!inA.has(k)) out.push(`input added: ${k}`);
++  for (const k of inA) if (!inB.has(k)) out.push(`input removed: ${k}`);
++  if (!same(pinned.defaults, current.defaults)) out.push("graph defaults changed");
++  const [nA, nB] = [pinned.nodes as Record<string, Record<string, unknown>>, current.nodes as Record<string, Record<string, unknown>>];
++  for (const id of Object.keys(nB)) if (!(id in nA)) out.push(`step added: ${id}`);
++  for (const id of Object.keys(nA)) if (!(id in nB)) out.push(`step removed: ${id}`);
++  for (const id of Object.keys(nA)) {
++    const [a, b] = [nA[id], nB[id]];
++    if (!a || !b || same(a, b)) continue;
++    const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((f) => !same(a[f], b[f])).sort();
++    out.push(`step changed: ${id} (${fields.join(", ")})`);
++  }
++  const eA = new Map(pinned.edges.map((e) => [edgeKey(e), e]));
++  const eB = new Map(current.edges.map((e) => [edgeKey(e), e]));
++  for (const [k] of eB) if (!eA.has(k)) out.push(`route added: ${k}`);
++  for (const [k] of eA) if (!eB.has(k)) out.push(`route removed: ${k}`);
++  for (const [k, a] of eA) {
++    const b = eB.get(k);
++    if (b && !same(a, b)) out.push(`route changed: ${k} (${a.reads && !same(a.reads, b.reads) ? "reads" : "rank"})`);
++  }
++  if (!out.length && pinned.name !== current.name) out.push(`name: ${pinned.name} → ${current.name}`);
++  return out.length ? out : ["the graph changed in a way this summary does not itemise"];
++}
++
++export type GraphChoice = "pinned" | "current";
++
++/**
++ * Record the operator's answer to a `graph-changed` park (`resume <run> --graph pinned|current`).
++ * Refused, naming why, when the pinned graph cannot be rebuilt or the log does not fit the
++ * current graph. A repeat of the choice already in force appends nothing.
++ */
++export function chooseGraph(runDir: string, use: GraphChoice, current: Graph<any>): { ok: true; appended: boolean } | { ok: false; message: string } {
++  const log = new EventLog(join(runDir, "run.jsonl"));
++  const events = log.read();
++  const started = startedGraphHash(events);
++  if (started === null) return { ok: false, message: "this run started before graphs were pinned (no graph hash on record) — it always resumes on the current graph" };
++  let hash: string;
++  if (use === "pinned") {
++    if (!pinnedGraph(runDir, events))
++      return { ok: false, message: `the graph this run started on cannot be rebuilt (no ${GRAPH_SPEC_FILE} in the run dir, or it no longer matches) — migrate with --graph current, jump, or abort` };
++    hash = started;
++  } else {
++    const problems = migrationProblems(current, events);
++    if (problems.length)
++      return { ok: false, message: `cannot migrate to the current "${current.def.name}":\n${problems.map((p) => `  - ${p}`).join("\n")}` };
++    hash = graphHash(current);
++  }
++  const appended = log.appendIf((now) => {
++    const latest = latestGraphChoice(now);
++    if (latest ? latest.use === use && latest.hash === hash : use === "current" && started === hash) return null;
++    return { type: "graph-chosen", use, hash, from_hash: expectedGraphHash(now) ?? started };
++  });
++  return { ok: true, appended: appended !== null };
++}
+diff --git a/engine/late-pin.test.ts b/engine/late-pin.test.ts
+index dc1b868..0d1f926 100644
+--- a/engine/late-pin.test.ts
++++ b/engine/late-pin.test.ts
+@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { defineGraph } from "../core/graph";
+ import { Engine, type AttemptResult } from "./run";
++import { chooseGraph } from "./graph-pin";
+ import { reconstructRender } from "../prompts/library";
+ import { deriveDetail } from "../web/derive";
+ 
+@@ -66,6 +67,9 @@ test("a jump into a step the graph gained after the run started pins its prompt
+   second.log.append({ type: "node-started", node: "implement", visit: 2, attempt_id: "implement#2" });
+   second.log.append({ type: "node-finished", node: "implement", visit: 2, status: "succeeded", writes: { summary: "built it" } });
+   second.log.append({ type: "operator-jump", to: "report", reset_budgets: true });
++  // HOW-90: resuming on a graph that changed parks graph-changed until the operator migrates
++  expect(await second.resume()).toMatchObject({ state: "parked", code: "graph-changed" });
++  expect(chooseGraph(dir, "current", after())).toEqual({ ok: true, appended: true });
+   expect(await second.resume()).toEqual({ state: "finished", outcome: "success" });
+ 
+   expect(rendered[0]).toStartWith("report: Map the change for g: built it");
+diff --git a/engine/run.ts b/engine/run.ts
+index 76a7be1..e2c3991 100644
+--- a/engine/run.ts
++++ b/engine/run.ts
+@@ -70,7 +70,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { agentConfigOf, hasTools, nodeReads, resolveAgentConfigLayers, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
+ import { basename } from "node:path";
+-import { ContextStore, type Scope } from "../core/context";
++import { ContextStore } from "../core/context";
++import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
+ import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
+ import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness } from "../core/harnesses";
+ import { EventLog } from "../log/write";
+@@ -351,7 +352,6 @@ function enteredByJump(events: readonly LoggedEvent[], node: string): boolean {
+   return false;
+ }
+ 
+-const INPUTS_NODE = "__inputs__";
+ 
+ /**
+  * Failures that are never evidence of a spent allowance, whatever the transcript says, so
+@@ -491,6 +491,8 @@ export class Engine {
+     this.inputs = inputs;
+     const { pinned, includes } = this.pinPrompts();
+     this.pinnedIncludes = includes;
++    // HOW-90: the graph is pinned beside the prompts, and its hash goes on the record
++    pinGraph(this.opts.dir, this.graph);
+     this.log.append({
+       type: "run-started",
+       graph: this.graph.def.name,
+@@ -499,6 +501,7 @@ export class Engine {
+       inputs,
+       pinned_prompts: pinned,
+       ...(Object.keys(includes).length ? { pinned_includes: includes } : {}),
++      graph_hash: graphHash(this.graph),
+       cwd: this.opts.cwd,
+       folder_kind: this.opts.folderKind,
+       overrides: this.opts.overrides,
+@@ -513,6 +516,12 @@ export class Engine {
+     if (!replayed.started) throw new EngineError("resume() before start(): empty log");
+     if (replayed.finished) return { state: "finished", outcome: replayed.finished.outcome };
+ 
++    // HOW-90: a graph that is not the one this run started on (or last chose) parks here, before
++    // a single logged write is pushed through its declarations — a renamed step or key would
++    // otherwise throw. A pre-HOW-90 log has no hash and is never checked.
++    const changed = this.graphChanged(replayed);
++    if (changed) return changed;
++
+     this.inputs = replayed.started.inputs;
+     this.pinnedIncludes = { ...(replayed.started.pinned_includes ?? {}) };
+     for (const e of this.log.read()) if (e.type === "prompts-pinned") Object.assign(this.pinnedIncludes, e.pinned_includes ?? {});
+@@ -574,6 +583,33 @@ export class Engine {
+     return this.loop(position.node);
+   }
+ 
++  /** HOW-90: the graph-changed park, or null when the graph is the one the run expects */
++  private graphChanged(replayed: ReturnType<typeof replayState>): RunState | null {
++    const events = this.log.read();
++    const expected = expectedGraphHash(events);
++    const actual = graphHash(this.graph);
++    if (expected === null || expected === actual) return null;
++    const run = basename(this.opts.dir);
++    const pinnedShape = readPinnedShape(this.opts.dir);
++    // the itemised diff is against the START's shape; after a migration it is only a hash change
++    const diff = expected === startedGraphHash(events)
++      ? describeShapeChange(pinnedShape, graphShape(this.graph))
++      : [`graph ${expected.slice(0, 12)} → ${actual.slice(0, 12)} since the last --graph choice`];
++    // no jump here: a jump resumes on the same unanswered graph and would park this again, so
++    // jumpRefusal refuses one until a --graph choice is on record
++    const remedies = [
++      ...(pinnedGraph(this.opts.dir, events) ? [`\`resume ${run} --graph pinned\` to continue on the graph this run started on`] : []),
++      `\`resume ${run} --graph current\` to migrate to the graph as it is now (refused if the run's state does not fit it)`,
++      `\`abort ${run}\``,
++    ];
++    const reason =
++      `graph "${this.graph.def.name}" changed since this run started:\n` +
++      diff.map((d) => `  - ${d}`).join("\n") +
++      `\nTo go on: ${remedies.join("; or ")}.`;
++    const node = replayed.position?.node ?? this.graph.def.entry;
++    return this.park(node, replayed.visits[node] ?? 0, "graph-changed", reason);
++  }
++
+   /**
+    * HOW-89: resume from a step whose visit finished successfully but whose edge was never
+    * written. Takes no visit and no step: the context route() reads is exactly what the original
+@@ -1664,13 +1700,7 @@ export class Engine {
+   // ---- plumbing ----------------------------------------------------------------
+ 
+   private freshContext(): void {
+-    const declared = this.graph.declarations() as Record<string, { scope: Scope; writer: string[] }>;
+-    for (const k of this.graph.def.inputs) {
+-      const existing = declared[k];
+-      if (existing) existing.writer.push(INPUTS_NODE);
+-      else declared[k] = { scope: "sticky", writer: [INPUTS_NODE] };
+-    }
+-    this.ctx = new ContextStore(declared);
++    this.ctx = new ContextStore(contextDeclarations(this.graph));
+   }
+ 
+   private seedInputs(inputs: Record<string, unknown>): void {
+diff --git a/graphs/implement-ticket.test.ts b/graphs/implement-ticket.test.ts
+index 2b3b13c..d492ca4 100644
+--- a/graphs/implement-ticket.test.ts
++++ b/graphs/implement-ticket.test.ts
+@@ -311,6 +311,10 @@ describe("implement-ticket's acceptance contract is disclosed, not a gate (HOW-7
+     const parked = await engineFor(dir, script, prompts, {}, gated).start(INPUTS);
+     expect(parked).toMatchObject({ state: "parked", node: "delivery.publish", code: "acceptance-unmet" });
+     expect(started(engineFor(dir, script, prompts).log.read(), "delivery.publish")).toEqual([]);
++    // runs parked at the old gate predate HOW-90, so their run-started carries no graph_hash and
++    // resume never compares graphs; a run started since would park graph-changed here instead
++    const log = join(dir, "run.jsonl");
++    writeFileSync(log, readFileSync(log, "utf8").replace(/,"graph_hash":"[^"]*"/, ""));
+ 
+     // a fresh process on the CURRENT graph: resume() resolves the park and there is no gate
+     const resumed = engineFor(dir, script, prompts);
+diff --git a/log/events.ts b/log/events.ts
+index e211812..2a72eb6 100644
+--- a/log/events.ts
++++ b/log/events.ts
+@@ -96,7 +96,15 @@ export type ParkCode =
+    * has no prompt to reach: the reason names what is outstanding and the remedies — act on the
+    * PR, then retry the probe (a plain resume), jump to the repair with an instruction, or abort.
+    */
+-  | "repair-stalled";
++  | "repair-stalled"
++  /**
++   * HOW-90: the graph this run would resume on is not the one it started on (or last chose) —
++   * its `graph_hash` differs (engine/graph-pin.ts). Raised by resume BEFORE any logged write is
++   * replayed, so a renamed step or key parks instead of throwing. A reply cannot fix it: the
++   * operator chooses `resume <run> --graph pinned` (continue on the pinned graph) or
++   * `--graph current` (migrate), recorded as `graph-chosen`; or jumps / aborts.
++   */
++  | "graph-changed";
+ 
+ export type ResolutionSource = "operator" | "resume";
+ 
+@@ -149,6 +157,24 @@ export type RunEvent =
+        * every prompt it included (transitively) — the pinned text is the expansion of all of them
+        */
+       pinned_includes?: Record<string, Record<string, number>>;
++      /**
++       * HOW-90: `proposalHash` of the graph's engine-observable shape at start
++       * (engine/graph-pin.ts graphHash); the shape and, for a spec graph, the spec itself are
++       * pinned in the run dir. Absent = a log written before HOW-90 — never checked on resume.
++       */
++      graph_hash?: string;
++    }
++  | {
++      /**
++       * HOW-90: the operator's answer to a `graph-changed` park. `pinned` = continue on the graph
++       * the run started on (rebuilt from the run dir's graph.json); `current` = migrate to the
++       * graph as it is now. `hash` is what every later resume expects; `from_hash` what it
++       * expected before. The latest one wins.
++       */
++      type: "graph-chosen";
++      use: "pinned" | "current";
++      hash: string;
++      from_hash: string;
+     }
+   | {
+       /**
+diff --git a/web/derive.ts b/web/derive.ts
+index 409f6a7..b329708 100644
+--- a/web/derive.ts
++++ b/web/derive.ts
+@@ -855,6 +855,9 @@ export function deriveLogRows(events: LoggedEvent[]): LogRow[] {
+           summary: `pinned on resume (the graph gained a step) · ${Object.entries(e.pinned_prompts).map(([id, v]) => `${id} v${v}`).join(", ")}` };
+       case "harness-pinned":
+         return { ...base, node: null, visit: null, kind: "operator", depth: 0, summary: `harness pinned to ${e.harness}` };
++      case "graph-chosen":
++        return { ...base, node: null, visit: null, kind: "operator", depth: 0,
++          summary: e.use === "pinned" ? `continuing on the pinned graph · ${e.hash.slice(0, 12)}` : `migrated to the current graph · ${e.from_hash.slice(0, 12)} → ${e.hash.slice(0, 12)}` };
+       default: {
+         const never: never = e;
+         throw new Error(`unhandled event type in deriveLogRows: ${JSON.stringify(never)}`);
+diff --git a/web/web.test.ts b/web/web.test.ts
+index e8ccc7d..c9bcfd1 100644
+--- a/web/web.test.ts
++++ b/web/web.test.ts
+@@ -497,6 +497,18 @@ describe("server API", () => {
+     }
+   });
+ 
++  // HOW-90: a jump resumes, and resume would park graph-changed again before applying it — so
++  // until a --graph choice is on record the route refuses with the CLI's words, appending nothing
++  test("jump on a run whose graph changed since start is refused, naming --graph", async () => {
++    const id = "jump-graph-changed";
++    const log = new EventLog(join(runsDir, id, "run.jsonl"), fixedClock());
++    log.append({ type: "run-started", graph: "write-doc", inputs: { goal: "g" }, pinned_prompts: { "doc.draft": 1 }, graph_hash: "not-the-current-graph" });
++    const r = await fetch(url(`/api/runs/${id}/jump`), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ node: "doc.draft" }) });
++    expect(r.status).toBe(400);
++    expect(((await r.json()) as any).error).toContain("--graph current");
++    expect(readLog(join(runsDir, id, "run.jsonl")).map((e) => e.type)).toEqual(["run-started"]);
++  });
++
+   // Rebase reconciliation: f8c8d96's pause interrupt goes through the same identity check as
+   // abort — a legacy runner.pid naming an unrelated live process is never signalled.
+   test("pause never signals a runner.pid holder it cannot prove is this run's runner", async () => {

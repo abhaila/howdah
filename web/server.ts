@@ -101,7 +101,7 @@ import { agentConfigOf, type Graph } from "../core/graph";
 import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
 import { PromptStore } from "../prompts/store";
 import {
-  appendFeedback, promptDetail, promptSummaries, reconstructRender, repoRoot,
+  acceptedVersions, appendFeedback, promptDetail, promptSummaries, reconstructRender, renderVersionKey, repoRoot, scanRuns, versionOutcomes,
   type LibraryPaths,
 } from "../prompts/library";
 import { acceptProposal, EvalGateError, listProposals, proposalsDir, rejectProposal, viewProposal } from "../prompts/proposals";
@@ -673,21 +673,35 @@ export function createHowdahServer(opts: ServerOpts) {
       if (url.pathname === "/api/prompts") {
         return json(promptSummaries(libraryPaths(opts), Object.values(GRAPHS), promptStore));
       }
-      const pm = url.pathname.match(/^\/api\/prompts\/([^/]+)(\/feedback)?$/);
+      const pm = url.pathname.match(/^\/api\/prompts\/([^/]+)(\/feedback|\/by-version)?$/);
       if (pm) {
         const id = decodeURIComponent(pm[1]!);
         // the id indexes a file path: only ids the store actually lists may be used
         if (!promptStore.list().includes(id)) return json({ error: "unknown prompt" }, 404);
+        /**
+         * HOW-100: the "since accept" panel — outcomes per version of this prompt, clean runs
+         * only, with n and intervals. Its own read-only route because it scans every run log,
+         * which listing the proposal queue must not do.
+         */
+        if (pm[2] === "/by-version") {
+          const lp = libraryPaths(opts);
+          return json(versionOutcomes(scanRuns(lp.runsDir), id, acceptedVersions(proposalsDir(root), id)));
+        }
         if (pm[2] === "/feedback" && req.method === "POST") {
           const body = (await req.json()) as Partial<import("../prompts/library").FeedbackInput>;
           try {
+            const run = String(body.run ?? "");
+            const rendered_hash = String(body.rendered_hash ?? "");
+            // HOW-100: the entry is tied to the version of the text it judged, read from the run
+            const version_key = renderVersionKey(opts.runsDir, run, rendered_hash);
             const entry = appendFeedback(join(root, "feedback"), id, {
-              run: String(body.run ?? ""),
+              run,
               node: String(body.node ?? ""),
               visit: Number(body.visit),
               note: String(body.note ?? ""),
               verdict: body.verdict as "accept" | "reject",
-              rendered_hash: String(body.rendered_hash ?? ""),
+              rendered_hash,
+              ...(version_key ? { version_key } : {}),
             });
             return json({ ok: true, entry }, 201);
           } catch (err) {

@@ -1,0 +1,38 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-116: Feature Canvas 2 — Review: the Where lens, decisions and Present",
+    "work": "Linear ticket HOW-116: Feature Canvas 2 — Review: the Where lens, decisions and Present (https://linear.app/<workspace>/issue/HOW-116). Read it in full with the Linear tools; its Acceptance list is the definition of done. Put \"HOW-116\" in the PR title. Parent HOW-109.\n\nDesign: docs/designs/feature-canvas.md — FC-6, FC-7, FCD-5, FCD-9, ledger R7, R8, R16, tasks T13 and DT8, and the 2026-12-13 note \"Boxes are drawn at the operator's level\". Phases 2a/2b/2c of FC-6 may be separate commits.\n\nBinding input — docs/designs/feature-canvas-s3.md (merged #70), section \"How should the lens show it\" and \"What this means for the build\" → PR 2. Build exactly that:\n1. An always-visible untagged figure per change next to the picture, never behind a toggle (\"54% of this change has no box\"), computed from the tags as given; never fill in box status by matching names (FC-5).\n2. Two always-drawn lanes for untagged work: \"How we check it\" (tests, test stand-ins) and \"Behind the scenes\" (helpers, wiring, docs, settings text). The lane comes from the report's `none_kind` field (`check` | `internal`), which HOW-115 (#71, merged) added to implementation.report — read it, never guess the lane from file names. Keep `outside the picture` (agent said none) and `unassigned` (no tag / unknown slug) apart; unassigned is a gap, not filed into a lane.\n3. Drawn boxes no component claimed are marked \"reached as a neighbour\" or \"not touched\".\n4. Neighbours read off unbound arrows are \"link unproven\" (R8), never drawn links.\n\nAlready merged and usable: HOW-114 (Feature page Plan/Build), HOW-122 (#69, run↔feature), HOW-115 (#71, plan-feature with a feature, children tagged with box ids, none_kind). Reuse core/feature.ts's Where-lens fold and featureRuns; do not add a second way to find a feature's runs.\n\nOut of scope: the Feature co-pilot (HOW-123 — docs/designs/feature-copilot.md is not on main; ignore it), QA / Proof lens (3a/3b).\n\nDESIGN.md binds: never amber; red only for a failed run. A UI change is not done until tools/visual analyze.py reports STANDARDS: PASS and the captures were looked at — seed a feature with built runs covering every FC-6 state and both lanes."
+  },
+  "repo": {
+    "sha": "a3f15a80467e8017b8b83a5eabd939edb41fc514",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./core/feature-adr.test.ts ./core/feature-where.test.ts ./core/feature.test.ts ./web/app/feature/feature-page.test.tsx ./web/app/feature/overlay.test.tsx ./web/app/feature/where.test.tsx ./web/feature-proof.test.ts ./web/feature.test.ts",
+    "fromCommit": {
+      "sha": "13822d4aa877d09c3c81d428e3e8fadd3bc00c15",
+      "paths": [
+        "core/feature-adr.test.ts",
+        "core/feature-where.test.ts",
+        "core/feature.test.ts",
+        "web/app/feature/feature-page.test.tsx",
+        "web/app/feature/overlay.test.tsx",
+        "web/app/feature/where.test.tsx",
+        "web/feature-proof.test.ts",
+        "web/feature.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxmb8t34",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1; CONFLICTS @1; CI_FAILED @3; CI_FAILED @5"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #74, commit 13822d4aa877), run against the agent's tree",
+  "split": "train"
+}

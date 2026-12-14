@@ -40,6 +40,13 @@
  * not judged — and the reflection gets a `BEHAVIOURAL EVIDENCE` block summarising them ("in 7
  * of 9 visits this prompt's node ran verification 3+ times after its last edit"). The block is
  * left out entirely when no run has tool data, so a prompt with none reads exactly as before.
+ * Retired and held-out evidence (HOW-100): an entry an ACCEPTED proposal was already built from
+ * is addressed (prompts/feedback-addressed.ts) and is dropped before reflecting — the script says
+ * how many and by which version. Every proposal it drafts lists the entries it DID reflect on as
+ * `feedback_from`, which is what makes the next accept retire them. And no feedback entry or
+ * trajectory from a run in the golden set's HELD-OUT split (reviser/eval/split.ts) is ever read,
+ * because those runs are what an A/B scores the result on.
+ *
  * Under HOWDAH_STUB=1 no model is called: the reflection prompt is written next to where the
  * proposal would go and the script exits, which is how the pipeline is tested without tokens.
  */
@@ -50,6 +57,8 @@ import { expandIncludes, frontMatterField, isPartialId, splitFrontMatter } from 
 import { readLog } from "../log/write";
 import { deriveProfile, type TrajectoryProfile, type TrajectoryData } from "../log/trajectory";
 import { howdahHome } from "../config/config";
+import { addressedFeedback, feedbackKey, type AddressedBy } from "../prompts/feedback-addressed";
+import { heldoutRuns } from "./eval/split";
 
 const ROOT = join(dirname(new URL(import.meta.url).pathname), "..");
 
@@ -75,6 +84,31 @@ export function loadFeedback(id: string, root = ROOT): Array<Record<string, unkn
     .split("\n")
     .filter((l) => l.trim())
     .map((l) => JSON.parse(l));
+}
+
+/**
+ * HOW-100: the feedback a new revision may reflect on — minus entries an accepted proposal was
+ * already built from (`addressed`, with the version that addressed each), minus entries from a
+ * held-out run (`heldout`). Pure, so the rule is testable without a repo.
+ */
+export function usableFeedback(
+  feedback: Array<Record<string, unknown>>,
+  addressed: Map<string, AddressedBy>,
+  heldout: ReadonlySet<string>,
+): { kept: Array<Record<string, unknown>>; addressed: Array<{ entry: Record<string, unknown>; by: AddressedBy }>; heldout: number } {
+  const kept: Array<Record<string, unknown>> = [];
+  const gone: Array<{ entry: Record<string, unknown>; by: AddressedBy }> = [];
+  let held = 0;
+  for (const f of feedback) {
+    if (heldout.has(String(f.run))) {
+      held++;
+      continue;
+    }
+    const by = addressed.get(feedbackKey(f as any));
+    if (by) gone.push({ entry: f, by });
+    else kept.push(f);
+  }
+  return { kept, addressed: gone, heldout: held };
 }
 
 /** A proposal a human rejected — the reviser's negative example (HOW-99). */
@@ -176,11 +210,12 @@ export function evidenceSource(id: string, evidenceFrom: string | undefined, roo
  * (directly, or — for an includer's evidence — as the prompt that did). Visits with no tool data
  * are returned too, as `no-data`, so the summary can say how many there were.
  */
-export function loadProfiles(promptId: string, home = howdahHome()): TrajectoryProfile[] {
+export function loadProfiles(promptId: string, home = howdahHome(), exclude: ReadonlySet<string> = new Set()): TrajectoryProfile[] {
   const runs = join(home, "runs");
   if (!existsSync(runs)) return [];
   const out: TrajectoryProfile[] = [];
   for (const run of readdirSync(runs).sort()) {
+    if (exclude.has(run)) continue; // HOW-100: a held-out run is never evidence for the reviser
     const path = join(runs, run, "run.jsonl");
     if (!existsSync(path)) continue;
     const events = readLog(path);
@@ -279,9 +314,18 @@ THEN: output the complete revised prompt between the markers <<<REVISED and REVI
 }
 
 /** The proposal file: front-matter (with base_includes when the prompt includes others) + body. */
-export function proposalFile(id: string, version: number, included: IncludedPrompt[], revised: string, created = new Date().toISOString()): string {
+export function proposalFile(
+  id: string,
+  version: number,
+  included: IncludedPrompt[],
+  revised: string,
+  created = new Date().toISOString(),
+  /** HOW-100: the feedback keys this revision reflected on (prompts/feedback-addressed.ts) */
+  feedbackFrom: readonly string[] = [],
+): string {
   const baseIncludes = included.length ? `base_includes: ${JSON.stringify(Object.fromEntries(included.map((p) => [p.id, p.version])))}\n` : "";
-  return `---\nid: ${id}\nbase_version: ${version}\n${baseIncludes}proposed_version: ${version + 1}\nstatus: pending\ncreated: ${created}\n---\n${revised}`;
+  const from = feedbackFrom.length ? `feedback_from: ${JSON.stringify(feedbackFrom)}\n` : "";
+  return `---\nid: ${id}\nbase_version: ${version}\n${baseIncludes}proposed_version: ${version + 1}\n${from}status: pending\ncreated: ${created}\n---\n${revised}`;
 }
 
 function runClaude(prompt: string): string {
@@ -333,9 +377,21 @@ if (import.meta.main) {
   }
   const { version, body } = loadPrompt(id, root);
   const included = includedPrompts(id, body, root);
-  const feedback = loadFeedback(source, root);
+  const all = loadFeedback(source, root);
+  const heldout = heldoutRuns(root);
+  const usable = usableFeedback(all, addressedFeedback(out), heldout);
+  const feedback = usable.kept;
+  if (usable.heldout) console.error(`skipped ${usable.heldout} feedback entr${usable.heldout === 1 ? "y" : "ies"} from held-out golden runs (reviser/eval/cases/golden/split.json)`);
+  if (usable.addressed.length) {
+    const byVersion = new Map<string, number>();
+    for (const { by } of usable.addressed) {
+      const k = `${by.id} v${by.proposed_version ?? "?"}`;
+      byVersion.set(k, (byVersion.get(k) ?? 0) + 1);
+    }
+    console.error(`dropped ${usable.addressed.length} feedback entr${usable.addressed.length === 1 ? "y" : "ies"} already addressed: ${[...byVersion].map(([k, n]) => `${n} by ${k}`).join(", ")}`);
+  }
   if (feedback.length === 0) {
-    console.error(`no feedback recorded for ${source} — nothing to revise from`);
+    console.error(all.length ? `every feedback entry for ${source} is addressed or held out — nothing to revise from` : `no feedback recorded for ${source} — nothing to revise from`);
     process.exit(1);
   }
   const instancesText = instances ? readFileSync(instances, "utf8") : undefined;
@@ -344,7 +400,7 @@ if (import.meta.main) {
   console.error(
     `revising ${id} v${version} from ${feedback.length} feedback entr${feedback.length === 1 ? "y" : "ies"}${source !== id ? ` on ${source}` : ""}${rejected.length ? ` and ${rejected.length} rejected proposal${rejected.length === 1 ? "" : "s"}` : ""}…`,
   );
-  const behaviour = summariseProfiles(loadProfiles(source));
+  const behaviour = summariseProfiles(loadProfiles(source, howdahHome(), heldout));
   const reflectionPrompt = buildReflection(id, version, body, feedback, { instances: instancesText, included, evidenceFrom: source, behaviour, rejected });
   if (process.env.HOWDAH_STUB) {
     // no tokens: show what the model WOULD have been asked, and stop
@@ -367,7 +423,7 @@ if (import.meta.main) {
   mkdirSync(out, { recursive: true });
   const stem = proposalStem(id, version + 1, out);
   const proposalPath = join(out, `${stem}.proposal.md`);
-  writeFileSync(proposalPath, proposalFile(id, version, included, revised));
+  writeFileSync(proposalPath, proposalFile(id, version, included, revised, undefined, feedback.map((f) => feedbackKey(f as any))));
   const diff = unifiedDiff(body, revised, proposalPath);
   writeFileSync(join(out, `${stem}.diff`), diff);
   // the reflection is the model's stated reason for the change — the evidence a human judges

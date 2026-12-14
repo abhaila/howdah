@@ -129,6 +129,8 @@ export interface JoinedOutcome {
   verdict_downstream?: string;
   terminal_outcome?: OutcomeEvent["terminal_outcome"];
   error?: string;
+  /** HOW-100: absent = unknown (a pre-HOW-100 log), [] = clean */
+  interventions?: OutcomeEvent["interventions"];
 }
 
 /** Fold all prompt-outcome writes per rendered_hash; last write per field wins. */
@@ -140,6 +142,7 @@ export function outcomesByHash(events: LoggedEvent[]): Map<string, JoinedOutcome
     if (e.verdict_downstream !== undefined) prev.verdict_downstream = e.verdict_downstream;
     if (e.terminal_outcome !== undefined) prev.terminal_outcome = e.terminal_outcome;
     if (e.error !== undefined) prev.error = e.error;
+    if (e.interventions !== undefined) prev.interventions = e.interventions;
     out.set(e.rendered_hash, prev);
   }
   return out;

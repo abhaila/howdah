@@ -1,0 +1,35 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-103: the system map resolves TypeScript imports beyond relative paths",
+    "work": "Linear ticket HOW-103 (https://linear.app/<workspace>/issue/HOW-103). Read it in full with the Linear tools; its Problem/Fix/Done-when (or Acceptance) is the definition of done. Put \"HOW-103\" in the PR title.\n\nScope tonight: the smallest slice that meets Done-when — path-alias (tsconfig paths) and workspace-package import edges on a fixture, plus precision/recall per edge kind reported in CI against a compiler tier. Prefer the tsc API (typescript is already a dependency) over adding scip-typescript unless the ticket's evidence demands it; any new dependency must pass CLAUDE.md's admission test. The map never presents a guess as fact (CLAUDE.md map invariant). Use --store with a scratch dir when testing. Leave PageRank and the A/B arm as 'Not done here' unless cheap.\n\nOther runs build in parallel tonight (Feature Review tab HOW-116 in web/app/feature + Where-lens fold; co-pilot engine HOW-125 in engine/run.ts, engine/replay.ts, core/template.ts, engine/attention.ts, engine/control.ts, the claude/codex ask paths). Stay out of those areas unless the ticket requires it, and keep the diff focused so merges stay clean.\n\nFollow CLAUDE.md's load-bearing invariants. If the ticket is too big for one PR, deliver the smallest complete slice that meets \"Done when\", and list what is left in the PR description under \"Not done here\"."
+  },
+  "repo": {
+    "sha": "13822d4aa877d09c3c81d428e3e8fadd3bc00c15",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./map/score.test.ts ./map/select.test.ts ./map/ts-imports.test.ts ./map/ts-resolve.test.ts ./map/ts-workspace.test.ts",
+    "fromCommit": {
+      "sha": "32e888c7ba91b8e91310a092f121ea14d660218a",
+      "paths": [
+        "map/score.test.ts",
+        "map/select.test.ts",
+        "map/ts-imports.test.ts",
+        "map/ts-resolve.test.ts",
+        "map/ts-workspace.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxmfc0go",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1; failed delivery.probe_pr@1; parked executor-threw @delivery.probe_pr; operator jump to delivery.publish"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #76, commit 32e888c7ba91), run against the agent's tree",
+  "split": "heldout"
+}

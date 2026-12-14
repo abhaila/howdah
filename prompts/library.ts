@@ -14,6 +14,14 @@
  * "how has this prompt actually been doing" is a scan of the run logs, never a tally
  * someone has to remember to increment.
  *
+ * HOW-100: a rescued run is never scored for the prompt. Each terminal outcome carries the run's
+ * `interventions` (log/intervention.ts); `tally` adds CLEAN counts beside the old ones, and
+ * `versionOutcomes` — the proposal screen's "since accept" panel — counts clean runs only, with
+ * n and intervals, and says how many runs it left out and why. A log from before HOW-100 has no
+ * flag and is counted UNKNOWN, never clean. Feedback is tied to the version it judged
+ * (`version_key`, written at filing time and derived for legacy entries) and is ADDRESSED once an
+ * accepted proposal lists it (prompts/feedback-addressed.ts) — derived, never stored.
+ *
  * reconstructRender() answers the question the log deliberately does not store: what did
  * the agent ACTUALLY read? The rendered text is recomputed from the pinned template plus
  * the recorded context, then PROVEN by re-hashing to the recorded rendered_hash. An
@@ -42,6 +50,10 @@ import { deriveHandoff } from "../engine/handoff";
 import { outcomesByHash } from "../log/coalesce";
 import { readLog } from "../log/write";
 import { PromptStore, PromptStoreError } from "./store";
+import { interventionClean, INTERVENTION_KINDS, type InterventionKind } from "../log/intervention";
+import { usageByVisit } from "../log/usage";
+import { bootstrapCI, mean, median, wilson } from "../reviser/eval/stats";
+import { addressedFeedback, feedbackKey, type AddressedBy } from "./feedback-addressed";
 
 // ---- shape ---------------------------------------------------------------------
 
@@ -67,6 +79,12 @@ export interface FeedbackEntry {
   note: string;
   verdict: Verdict;
   rendered_hash: string;
+  /**
+   * HOW-100: the version of the text this entry judged (`versionKey` of its render), written
+   * when it is filed. Absent on entries filed before HOW-100 — those derive it from the run's
+   * render where the run is still on disk, and otherwise read as an unknown version.
+   */
+  version_key?: string;
 }
 
 /** One render of this prompt, with whatever outcome has since joined onto its hash. */
@@ -88,6 +106,10 @@ export interface OutcomeRow {
   verdict_downstream?: string;
   terminal_outcome?: "success" | "failed" | "aborted";
   error?: string;
+  /** HOW-100: how the run was rescued; absent = unknown (no terminal yet, or a pre-HOW-100 log) */
+  interventions?: InterventionKind[];
+  /** HOW-100: true clean, false intervened, null unknown — never read an unknown as clean */
+  clean: boolean | null;
 }
 
 export interface PromptSummary {
@@ -99,7 +121,15 @@ export interface PromptSummary {
   /** direct feedback; `indirect` = feedback on includers' renders that carried this prompt */
   feedback: { count: number; rejects: number; last_at: string | null; indirect: number };
   /** every render that carried this prompt's text; `indirect` of them via an includer */
-  outcomes: { renders: number; success: number; failed: number; aborted: number; pending: number; indirect: number };
+  outcomes: {
+    renders: number; success: number; failed: number; aborted: number; pending: number; indirect: number;
+    /** HOW-100: successes on runs nobody rescued */
+    clean_success: number;
+    /** HOW-100: ended renders on clean runs — the denominator for clean_success */
+    clean_ended: number;
+    /** HOW-100: ended renders whose log predates the intervention flag */
+    unknown_clean: number;
+  };
   proposals: { pending: number; total: number };
 }
 
@@ -110,7 +140,7 @@ export interface PromptDetail extends PromptSummary {
   /** commits touching prompts/<id>.md, newest first — [] outside a git repo */
   history: Array<{ sha: string; at: string; subject: string }>;
   /** this prompt's own feedback, each joined to the version of the text it judged */
-  feedback_entries: Array<FeedbackEntry & { version_key?: string }>;
+  feedback_entries: Array<FeedbackEntry & { version_key?: string; addressed_by?: AddressedBy }>;
   /** feedback filed on includers' renders that carried this prompt — labelled with `via` */
   indirect_feedback: Array<FeedbackEntry & { via: string; version_key?: string }>;
   /** direct and indirect (`via`) rows */
@@ -177,6 +207,8 @@ export interface FeedbackInput {
   verdict: Verdict;
   rendered_hash: string;
   at?: string;
+  /** HOW-100: the judged render's version (`renderVersionKey`), when the caller could find it */
+  version_key?: string;
 }
 
 /**
@@ -201,6 +233,7 @@ export function appendFeedback(feedbackDir: string, id: string, input: FeedbackI
     note,
     verdict: input.verdict,
     rendered_hash: input.rendered_hash,
+    ...(input.version_key ? { version_key: input.version_key } : {}),
   };
   mkdirSync(feedbackDir, { recursive: true });
   appendFileSync(feedbackPath(feedbackDir, id), JSON.stringify(entry) + "\n");
@@ -238,6 +271,23 @@ export function versionKey(prompt: string, version: number, includes?: Record<st
 type Render = Extract<LoggedEvent, { type: "prompt-rendered" }>;
 
 /**
+ * HOW-100: the version key of the render `renderedHash` in run `run` — what a feedback entry is
+ * tied to when it is filed. undefined when the run or the render is not on disk.
+ */
+export function renderVersionKey(runsDir: string, run: string, renderedHash: string): string | undefined {
+  if (!run || run.includes("/") || run.includes("..")) return undefined;
+  const path = join(runsDir, run, "run.jsonl");
+  if (!existsSync(path)) return undefined;
+  try {
+    for (const e of readLog(path))
+      if (e.type === "prompt-rendered" && e.rendered_hash === renderedHash) return versionKey(e.prompt, e.prompt_version, e.includes);
+  } catch {
+    /* an unreadable log leaves the version unknown */
+  }
+  return undefined;
+}
+
+/**
  * Outcome rows for one prompt id, across every run, oldest render first: renders OF it
  * (direct) and renders of prompts that included it (indirect, `via` the includer).
  */
@@ -262,6 +312,8 @@ export function outcomeRows(scans: RunScan[], id: string): OutcomeRow[] {
         verdict_downstream: o?.verdict_downstream,
         terminal_outcome: o?.terminal_outcome,
         error: o?.error,
+        ...(o?.interventions !== undefined ? { interventions: o.interventions } : {}),
+        clean: o?.terminal_outcome === undefined ? null : interventionClean(o.interventions),
       });
     }
   }
@@ -269,9 +321,15 @@ export function outcomeRows(scans: RunScan[], id: string): OutcomeRow[] {
 }
 
 function tally(rows: OutcomeRow[]): PromptSummary["outcomes"] {
-  const t = { renders: rows.length, success: 0, failed: 0, aborted: 0, pending: 0, indirect: 0 };
+  const t = { renders: rows.length, success: 0, failed: 0, aborted: 0, pending: 0, indirect: 0, clean_success: 0, clean_ended: 0, unknown_clean: 0 };
   for (const r of rows) {
     if (r.via !== undefined) t.indirect++;
+    if (r.terminal_outcome !== undefined) {
+      if (r.clean === true) {
+        t.clean_ended++;
+        if (r.terminal_outcome === "success") t.clean_success++;
+      } else if (r.clean === null) t.unknown_clean++;
+    }
     if (r.terminal_outcome === "success") t.success++;
     else if (r.terminal_outcome === "failed") t.failed++;
     else if (r.terminal_outcome === "aborted") t.aborted++;
@@ -284,6 +342,149 @@ function tallyByVersion(rows: OutcomeRow[]): Record<string, PromptSummary["outco
   const groups = new Map<string, OutcomeRow[]>();
   for (const r of rows) groups.set(r.version_key, [...(groups.get(r.version_key) ?? []), r]);
   return Object.fromEntries([...groups].map(([k, rs]) => [k, tally(rs)]));
+}
+
+// ---- HOW-100: outcomes by version, clean runs only ------------------------------------
+
+/** a rate with its Wilson 95% interval; `ci95` null when n is 0 */
+export interface RateStat {
+  k: number;
+  n: number;
+  ci95: [number, number] | null;
+}
+
+/** a per-run mean with its seeded bootstrap 95% interval */
+export interface MeanStat {
+  n: number;
+  mean: number | null;
+  ci95: [number, number] | null;
+}
+
+export interface VersionOutcome {
+  /** the prompt's own version (`prompt_version`) */
+  version: number;
+  /** when the proposal that made this version was accepted; null for a version not made by one */
+  accepted_at: string | null;
+  /** distinct runs that rendered this version */
+  runs: number;
+  /** runs still going — no terminal outcome yet */
+  pending: number;
+  /** ended runs nobody rescued: the only runs counted below */
+  clean_runs: number;
+  /** ended runs whose log predates the flag — left out, never counted as clean */
+  unknown: number;
+  /** ended runs left out because they were rescued, and how (a run may count under several kinds) */
+  intervened: number;
+  intervened_by: Record<InterventionKind, number>;
+  /** clean runs that ended in success */
+  success: RateStat;
+  /** visits of the step beyond its first, per clean run — how many times review sent it round */
+  loops: MeanStat;
+  /** USD spent on this prompt's visits, per clean run whose cost is complete */
+  cost: MeanStat & { median: number | null; partial: number };
+}
+
+export interface VersionOutcomes {
+  id: string;
+  versions: VersionOutcome[];
+}
+
+/** proposed_version → accepted_at, over this prompt's accepted proposals */
+export function acceptedVersions(proposalsDir: string, id: string): Map<number, string | null> {
+  const out = new Map<number, string | null>();
+  if (!existsSync(proposalsDir)) return out;
+  for (const f of readdirSync(proposalsDir)) {
+    if (!f.startsWith(`${id}.v`) || !f.endsWith(".proposal.md")) continue;
+    const { frontmatter } = splitFrontMatter(readFileSync(join(proposalsDir, f), "utf8"));
+    if (frontMatterField(frontmatter, "id") !== id || frontMatterField(frontmatter, "status") !== "accepted") continue;
+    const v = Number(frontMatterField(frontmatter, "proposed_version"));
+    if (Number.isInteger(v)) out.set(v, frontMatterField(frontmatter, "accepted_at"));
+  }
+  return out;
+}
+
+/**
+ * The "since accept" panel (HOW-100 Fix step 6): for each version of `id` that ran, success rate,
+ * reject loops and cost — over CLEAN runs only, each with its n and a 95% interval — and how many
+ * runs were left out and why. Direct renders only: an includer's run says little about a
+ * version of the included text on its own, and the library detail already shows those.
+ */
+export function versionOutcomes(scans: RunScan[], id: string, accepted: Map<number, string | null> = new Map()): VersionOutcomes {
+  type Acc = { runs: Set<string>; pending: number; unknown: number; intervened: number; by: Record<InterventionKind, number>; success: number; clean: number; loops: number[]; costs: number[]; partial: number };
+  const groups = new Map<number, Acc>();
+  const acc = (v: number): Acc => {
+    let a = groups.get(v);
+    if (!a) {
+      a = { runs: new Set(), pending: 0, unknown: 0, intervened: 0, by: Object.fromEntries(INTERVENTION_KINDS.map((k) => [k, 0])) as Record<InterventionKind, number>, success: 0, clean: 0, loops: [], costs: [], partial: 0 };
+      groups.set(v, a);
+    }
+    return a;
+  };
+  for (const { run, events } of scans) {
+    // the visits that rendered this prompt in this run, per version
+    const visits = new Map<number, Map<string, number>>(); // version → node → max visit
+    const visitKeys = new Map<number, Set<string>>(); // version → node@visit
+    for (const e of events) {
+      if (e.type !== "prompt-rendered" || e.prompt !== id) continue;
+      const nodes = visits.get(e.prompt_version) ?? new Map<string, number>();
+      nodes.set(e.node, Math.max(nodes.get(e.node) ?? 0, e.visit));
+      visits.set(e.prompt_version, nodes);
+      const keys = visitKeys.get(e.prompt_version) ?? new Set<string>();
+      keys.add(`${e.node}@${e.visit}`);
+      visitKeys.set(e.prompt_version, keys);
+    }
+    if (!visits.size) continue;
+    // the run's terminal outcome — every terminal prompt-outcome of one run carries the same one
+    const terminal = events.find((e): e is Extract<LoggedEvent, { type: "prompt-outcome" }> => e.type === "prompt-outcome" && e.terminal_outcome !== undefined);
+    const usage = usageByVisit(events);
+    for (const [version, nodes] of visits) {
+      const a = acc(version);
+      a.runs.add(run);
+      if (!terminal) {
+        a.pending++;
+        continue;
+      }
+      const clean = interventionClean(terminal.interventions);
+      if (clean === null) {
+        a.unknown++;
+        continue;
+      }
+      if (!clean) {
+        a.intervened++;
+        for (const k of terminal.interventions ?? []) a.by[k]++;
+        continue;
+      }
+      a.clean++;
+      if (terminal.terminal_outcome === "success") a.success++;
+      a.loops.push(Math.max(...nodes.values()) - 1);
+      const keys = visitKeys.get(version)!;
+      let cost = 0;
+      let complete = true;
+      for (const u of usage) {
+        if (!keys.has(`${u.node}@${u.visit}`)) continue;
+        if (u.partial || u.cost_usd === null) complete = false;
+        else cost += u.cost_usd;
+      }
+      if (complete) a.costs.push(cost);
+      else a.partial++;
+    }
+  }
+  const versions = [...groups]
+    .sort(([x], [y]) => x - y)
+    .map(([version, a]): VersionOutcome => ({
+      version,
+      accepted_at: accepted.get(version) ?? null,
+      runs: a.runs.size,
+      pending: a.pending,
+      clean_runs: a.clean,
+      unknown: a.unknown,
+      intervened: a.intervened,
+      intervened_by: a.by,
+      success: { k: a.success, n: a.clean, ci95: wilson(a.success, a.clean) },
+      loops: { n: a.loops.length, mean: mean(a.loops), ci95: bootstrapCI(a.loops, { seed: 100 }) },
+      cost: { n: a.costs.length, mean: mean(a.costs), ci95: bootstrapCI(a.costs, { seed: 100 }), median: median(a.costs), partial: a.partial },
+    }));
+  return { id, versions };
 }
 
 /**
@@ -449,6 +650,7 @@ export function promptDetail(
 ): PromptDetail {
   const d = dirs(paths);
   const index = libraryIndex(scanRuns(d.runs), d.feedback, store.list());
+  const addressed = addressedFeedback(d.proposals);
   const file = store.load(id);
   const { frontmatter } = splitFrontMatter(readFileSync(store.path(id), "utf8"));
   const rows = outcomeRows(index.scans, id);
@@ -461,7 +663,10 @@ export function promptDetail(
     history: promptHistory(d.root, id),
     feedback_entries: (index.feedback.get(id) ?? readFeedback(d.feedback, id)).map((f) => {
       const r = index.renders.get(f.rendered_hash);
-      return r ? { ...f, version_key: versionKey(r.prompt, r.prompt_version, r.includes) } : f;
+      const by = addressed.get(feedbackKey(f));
+      // the version written at filing wins; a legacy entry derives it from its render
+      const version_key = f.version_key ?? (r ? versionKey(r.prompt, r.prompt_version, r.includes) : undefined);
+      return { ...f, ...(version_key ? { version_key } : {}), ...(by ? { addressed_by: by } : {}) };
     }),
     indirect_feedback: indirectFeedback(index, id),
     outcome_rows: rows,

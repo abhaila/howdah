@@ -1,0 +1,1196 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index f1a2eb4..2a73fa0 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -501,8 +501,17 @@ Break one of these and the design stops working, so check them before changing t
+   the native one. A browser can report `granted` while the OS shows nothing, so permission alone
+   is not the claim: until the operator answers yes to a test in Settings (`lib/notify.ts`
+   `notifyDelivers`) the beat says `notify: false` and BOTH paths ring, which is the safe failure.
+-  A skipped banner records `notified_via: "viewer"`; the watchdog rings through the OS once
+-  the viewer is gone, so `kill -9` on the browser cannot swallow an ask.
++  A skipped banner records `notified_via: "viewer"`. HOW-94: ONLY THE FIRST RING may be left to
++  the viewer — a reminder (`Notification.reminder`, any ring of a record that rang before)
++  always goes through the OS, because an open tab is no proof anyone is in front of it. The
++  viewer acknowledges each ask it showed (`POST /api/attention/ack`, a guarded write;
++  `web/app/lib/attention-ack.ts`), and a viewer-left ring not acknowledged within
++  `VIEWER_ACK_MS` (60s) is due at once, so the watchdog rings it through the OS and `kill -9` on
++  the browser cannot swallow an ask. A record nobody acknowledged after
++  `SLACK_ESCALATE_AFTER_MS` (15 min) is posted ONCE to config.json `slackWebhook` by the
++  watchdog (`escalated_at`; a failed post retries next tick; no webhook, nothing posted) —
++  Slack is in no first-ring notifier list. Records, the heartbeat and viewer.json are written
++  temp-then-rename (`engine/atomic-write.ts`) and `pending()` skips a torn record.
+ - **Human gates read decision events, never `attention-resolved`.** `resume()` auto-resolves
+   every standing park, so an approval that trusted `attention-resolved` would let any resume
+   through. `engine/slice-decision.ts` is the only place that answers "what is the current
+diff --git a/engine/atomic-write.ts b/engine/atomic-write.ts
+new file mode 100644
+index 0000000..fbda8b1
+--- /dev/null
++++ b/engine/atomic-write.ts
+@@ -0,0 +1,26 @@
++/**
++ * Write a small file so a reader never sees half of it (HOW-94).
++ *
++ * Attention records, the heartbeat and viewer.json are read by OTHER processes — the
++ * watchdog, the viewer's server, the engine — at any moment. A plain `writeFileSync`
++ * truncates and then fills, so a reader landing in between parsed a torn record and
++ * `pending()` threw for the whole inbox. Writing a sibling temp file and `rename`-ing it into
++ * place is atomic on one filesystem: a reader sees the old file or the new one, never a mix.
++ *
++ * The temp name ends in `.tmp`, never `.json`, so a directory scan that filters on `.json`
++ * (AttentionCenter.pending) cannot pick one up mid-write.
++ */
++import { renameSync, rmSync, writeFileSync } from "node:fs";
++
++let seq = 0;
++
++export function writeFileAtomic(path: string, text: string): void {
++  const tmp = `${path}.${process.pid}-${++seq}.tmp`;
++  try {
++    writeFileSync(tmp, text);
++    renameSync(tmp, path);
++  } catch (e) {
++    rmSync(tmp, { force: true });
++    throw e;
++  }
++}
+diff --git a/engine/attention-escalation.test.ts b/engine/attention-escalation.test.ts
+new file mode 100644
+index 0000000..236589a
+--- /dev/null
++++ b/engine/attention-escalation.test.ts
+@@ -0,0 +1,171 @@
++// HOW-94's escalation tests: the missed-acknowledgement re-ring (VIEWER_ACK_MS) and the Slack
++// step (SLACK_ESCALATE_AFTER_MS, slackNotifier). They are kept apart from attention.test.ts on
++// purpose. That file is HOW-94's reproduction file (HOW-85): verify:run puts HEAD's copy of it
++// into the merge-base checkout. A test file that imports an export the base does not have fails
++// to load there, before any assertion runs, and that proves nothing. So tests that need exports
++// HOW-94 added live here. The helpers are copied rather than shared, because a shared helper module
++// would also have to exist at base.
++import { describe, expect, test } from "bun:test";
++import { mkdtempSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { AttentionCenter, SLACK_ESCALATE_AFTER_MS, slackNotifier, VIEWER_ACK_MS, type Notification } from "./attention";
++import { check } from "../watchdog/check";
++import { EventLog } from "../log/write";
++
++const dir = () => mkdtempSync(join(tmpdir(), "howdah-attn-"));
++
++/** a run parked on an ask: the state a pending attention record is supposed to describe */
++function seedParked(runsDir: string, id: string, node = "implement"): EventLog {
++  const log = new EventLog(join(runsDir, id, "run.jsonl"));
++  log.append({ type: "run-started", graph: "implement-ticket", inputs: { goal: "g" }, pinned_prompts: {} });
++  log.append({ type: "node-started", node, visit: 1, attempt_id: `${node}#1` });
++  log.append({ type: "attention-raised", node, visit: 1, reason: "needs your reply" });
++  return log;
++}
++
++describe("a ring left to the viewer must be acknowledged (HOW-94)", () => {
++  const t0 = new Date("2026-11-12T10:00:00Z");
++  const at = (ms: number) => new Date(t0.getTime() + ms);
++
++  test("HOW-94: a ring left to the viewer and never acknowledged is re-rung through the OS", async () => {
++    const attn = join(dir(), "attention");
++    let now = t0;
++    let viewerOpen = true;
++    const rung: Notification[] = [];
++    // stands in for makeOsNotifier: defers a first ring while the viewer is open, never a reminder
++    const notifier = async (x: Notification) => { if (viewerOpen && !x.reminder) return "viewer" as const; rung.push(x); };
++    const center = new AttentionCenter(attn, [notifier], { clock: () => now });
++    await center.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
++    expect(rung).toEqual([]);
++
++    // 20s later: inside the acknowledgement window — nothing is known yet, so nothing is due
++    now = at(20_000);
++    expect(await center.reRaise(30 * 60_000)).toEqual([]);
++
++    // a minute later nobody acknowledged it: due NOW, not at the 30-minute mark — and the tab
++    // is STILL open and beating, which HOW-68's rule took as proof of delivery
++    now = at(VIEWER_ACK_MS);
++    const due = await center.reRaise(30 * 60_000);
++    expect(due.map((r) => r.id)).toEqual(["r:n:1"]);
++    await center.notify(due);
++    expect(rung.map((x) => x.title)).toEqual(["Howdah needs you — r · n"]);
++    expect(rung[0]!.reminder).toBe(true);
++    expect(center.pending()[0]!.notified_via).toBeUndefined(); // delivered by the OS now
++
++    // whereas one the viewer ACKNOWLEDGED was shown: no early re-ring
++    const center2 = new AttentionCenter(join(dir(), "attention"), [async () => "viewer" as const], { clock: () => now });
++    now = t0;
++    await center2.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
++    now = at(5_000);
++    expect(center2.acknowledge("r:n:1")).toBe(true);
++    expect(center2.pending()[0]!.acknowledged_at).toBe(at(5_000).toISOString());
++    now = at(5 * 60_000);
++    expect(await center2.reRaise(30 * 60_000)).toEqual([]);
++    now = at(31 * 60_000); // the ordinary reminder still comes round
++    expect((await center2.reRaise(30 * 60_000)).map((r) => r.id)).toEqual(["r:n:1"]);
++  });
++});
++
++describe("watchdog check()", () => {
++  describe("Slack escalation (HOW-94)", () => {
++    const t0 = new Date("2026-12-01T09:00:00Z");
++    const at = (ms: number) => new Date(t0.getTime() + ms);
++    const HOOK = "https://hooks.slack.test/services/T/B/x";
++
++    /** a home with one run parked on an ask, its record raised (and rung) at t0 */
++    async function seeded(ringer: Notification[] = []) {
++      const base = dir();
++      const attentionDir = join(base, "attention");
++      seedParked(join(base, "runs"), "run-s", "implement");
++      const center = new AttentionCenter(attentionDir, [async (x) => void ringer.push(x)], { clock: () => t0, viewerBase: "http://localhost:4711" });
++      await center.raise({ run: "run-s", node: "implement", visit: 1, reason: "needs your reply" });
++      const posts: { url: string; init: RequestInit }[] = [];
++      let status = 200;
++      const fetch = (async (url: string, init: RequestInit) => {
++        posts.push({ url, init });
++        return new Response("ok", { status });
++      }) as unknown as typeof globalThis.fetch;
++      const tick = (now: Date, extra: Partial<Parameters<typeof check>[0]> = {}) =>
++        check({
++          attentionDir,
++          heartbeatPath: join(base, "heartbeat.json"),
++          notifiers: [async () => {}],
++          clock: () => now,
++          viewerBase: "http://localhost:4711",
++          slackWebhook: HOOK,
++          fetch,
++          env: {},
++          ...extra,
++        });
++      return { base, attentionDir, center, posts, tick, setStatus: (s: number) => { status = s; } };
++    }
++
++    test("an unacknowledged record is posted to Slack once, after 15 minutes", async () => {
++      const { attentionDir, posts, tick } = await seeded();
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS - 60_000))).escalated).toEqual([]); // 14 min: not yet
++      expect(posts).toHaveLength(0);
++
++      const r = await tick(at(SLACK_ESCALATE_AFTER_MS));
++      expect(r.escalated).toEqual(["run-s:implement:1"]);
++      expect(posts).toHaveLength(1);
++      expect(posts[0]!.url).toBe(HOOK);
++      expect(posts[0]!.init.method).toBe("POST");
++      const text = (JSON.parse(String(posts[0]!.init.body)) as { text: string }).text;
++      expect(text).toContain("Howdah needs you — run-s · implement");
++      expect(text).toContain("needs your reply");
++      expect(text).toContain("waiting 15m");
++      expect(text).toContain("http://localhost:4711/run/run-s#needs-input");
++      const center = new AttentionCenter(attentionDir, []);
++      expect(center.pending()[0]!.escalated_at).toBe(at(SLACK_ESCALATE_AFTER_MS).toISOString());
++
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS + 60_000))).escalated).toEqual([]); // once
++      expect(posts).toHaveLength(1);
++    });
++
++    test("no webhook set: nothing is posted", async () => {
++      const { posts, tick } = await seeded();
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { slackWebhook: undefined })).escalated).toEqual([]);
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { slackWebhook: "   " })).escalated).toEqual([]);
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { slackWebhook: null })).escalated).toEqual([]);
++      expect(posts).toHaveLength(0);
++    });
++
++    test("an acknowledged record is not escalated", async () => {
++      const { center, posts, tick } = await seeded();
++      center.acknowledge("run-s:implement:1");
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS * 2))).escalated).toEqual([]);
++      expect(posts).toHaveLength(0);
++    });
++
++    test("a refused post leaves it unescalated, and the next tick retries", async () => {
++      const { posts, tick, setStatus } = await seeded();
++      setStatus(500);
++      const failed = await tick(at(SLACK_ESCALATE_AFTER_MS));
++      expect(failed.escalated).toEqual([]);
++      expect(failed.escalateError).toContain("500");
++      setStatus(200);
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS + 60_000))).escalated).toEqual(["run-s:implement:1"]);
++      expect(posts).toHaveLength(2);
++    });
++
++    test("a stub run or HOWDAH_NOTIFY=off posts nothing to Slack (HOW-106)", async () => {
++      const { posts, tick } = await seeded();
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { env: { HOWDAH_STUB: "1" } })).escalated).toEqual([]);
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS), { env: { HOWDAH_NOTIFY: "off" } })).escalated).toEqual([]);
++      expect(posts).toHaveLength(0);
++    });
++
++    test("a record whose run stopped waiting is resolved, never posted", async () => {
++      const { base, posts, tick } = await seeded();
++      new EventLog(join(base, "runs", "run-s", "run.jsonl")).append({ type: "run-finished", outcome: "success" });
++      expect((await tick(at(SLACK_ESCALATE_AFTER_MS))).escalated).toEqual([]);
++      expect(posts).toHaveLength(0);
++    });
++
++    test("slackNotifier throws on a non-2xx answer", async () => {
++      const fetch = (async () => new Response("no", { status: 404 })) as unknown as typeof globalThis.fetch;
++      await expect(slackNotifier(HOOK, { fetch, env: {} })({ title: "t", body: "b", link: "l" })).rejects.toThrow("404");
++    });
++  });
++});
+diff --git a/engine/attention.test.ts b/engine/attention.test.ts
+index 21208b5..6901c5c 100644
+--- a/engine/attention.test.ts
++++ b/engine/attention.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, test } from "bun:test";
+-import { mkdtempSync, writeFileSync } from "node:fs";
++import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import {
+@@ -16,8 +16,11 @@ import {
+   writeHeartbeat,
+   type Notification,
+ } from "./attention";
++// HOW-85: this file is HOW-94's reproduction file, run at the merge-base with HEAD's copy put in, so it
++// must import only what existed before HOW-94. Tests that need HOW-94's new exports live in
++// attention-escalation.test.ts.
+ import { check } from "../watchdog/check";
+-import { presencePath, readPresence, VIEWER_FRESH_MS, viewerDelivers, viewerMissedIt, writePresence } from "./viewer-presence";
++import { presencePath, readPresence, VIEWER_FRESH_MS, viewerDelivers, writePresence } from "./viewer-presence";
+ import { EventLog } from "../log/write";
+ 
+ const dir = () => mkdtempSync(join(tmpdir(), "howdah-attn-"));
+@@ -168,6 +171,21 @@ describe("AttentionCenter", () => {
+   });
+ });
+ 
++describe("records are written whole and read tolerantly (HOW-94)", () => {
++  test("a torn record is skipped by pending(), not thrown, and no temp file is left behind", async () => {
++    const attn = join(dir(), "attention");
++    const center = new AttentionCenter(attn, [async () => {}], { clock: clockAt("2026-09-13T12:00:00Z") });
++    await center.raise({ run: "r", node: "n", visit: 1, reason: "x" });
++    center.acknowledge("r:n:1");
++    writeFileSync(join(attn, "torn_n_1.json"), '{"id":"torn:n:1","run":');
++    writeFileSync(join(attn, "null.json"), "null");
++    expect(center.pending().map((r) => r.id)).toEqual(["r:n:1"]);
++    expect(readdirSync(attn).filter((f) => f.endsWith(".tmp"))).toEqual([]);
++    // the watchdog tick survives it too
++    expect(await center.reRaise(30 * 60_000)).toEqual([]);
++  });
++});
++
+ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () => {
+   const t0 = new Date("2026-11-12T10:00:00Z");
+   const at = (ms: number) => new Date(t0.getTime() + ms);
+@@ -183,16 +201,6 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", ()
+     expect(viewerDelivers(beat, at(-5000))).toBe(false); // a beat from the future proves nothing
+   });
+ 
+-  test("viewerMissedIt: a viewer that never beat again after the ask was not there", () => {
+-    const deferred = t0.toISOString();
+-    const before = { at: at(-10_000).toISOString(), notify: true };
+-    const after = { at: at(15_000).toISOString(), notify: true };
+-    expect(viewerMissedIt(before, deferred, at(20_000))).toBe(false); // too early to tell
+-    expect(viewerMissedIt(before, deferred, at(VIEWER_FRESH_MS))).toBe(true);
+-    expect(viewerMissedIt(after, deferred, at(10 * 60_000))).toBe(false); // it beat afterwards: it got the ask
+-    expect(viewerMissedIt(null, deferred, at(VIEWER_FRESH_MS))).toBe(true);
+-  });
+-
+   test("presence round-trips through viewer.json, and a torn file is no viewer", () => {
+     const home = dir();
+     expect(readPresence(home)).toBeNull();
+@@ -228,7 +236,7 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", ()
+   test("a ring left to the viewer is durable, counts as notified, and says who was trusted", async () => {
+     const attn = join(dir(), "attention");
+     let now = t0;
+-    const center = new AttentionCenter(attn, [async () => "viewer" as const], { clock: () => now, presence: () => ({ at: t0.toISOString(), notify: true }) });
++    const center = new AttentionCenter(attn, [async () => "viewer" as const], { clock: () => now });
+     const r = await center.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
+     expect(r.notified_at).toBe(t0.toISOString());
+     expect(center.pending()[0]).toMatchObject({ id: "r:n:1", notified_via: "viewer" });
+@@ -238,40 +246,56 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", ()
+     expect(center.pending()[0]).toMatchObject({ notified_at: t0.toISOString(), notified_via: "viewer" });
+   });
+ 
+-  test("the watchdog rings through the OS once the viewer is shown to have been gone", async () => {
++  test("HOW-94: makeOsNotifier leaves only a FIRST ring to a fresh viewer", async () => {
++    const home = dir();
++    const spawned: string[][] = [];
++    const os = makeOsNotifier({ home, clock: () => at(1000), spawn: (a) => void spawned.push(a), which: () => null, env: {} });
++    writePresence(home, { notify: true }, () => t0);
++    expect(await os(n)).toBe("viewer");
++    expect(spawned).toHaveLength(0);
++    expect(await os({ ...n, reminder: true })).toBeUndefined();
++    expect(spawned).toHaveLength(1);
++  });
++
++  test("HOW-94: acknowledge is idempotent, ignores an unknown id, and a later ring keeps it", async () => {
++    let now = t0;
+     const attn = join(dir(), "attention");
++    const center = new AttentionCenter(attn, [async () => "viewer" as const], { clock: () => now });
++    expect(center.acknowledge("nope:n:1")).toBe(false);
++    const stale = await center.raise({ run: "r", node: "n", visit: 1, reason: "x" });
++    now = at(1000);
++    // the server process acknowledges while this process holds an older copy of the record
++    expect(new AttentionCenter(attn, [], { clock: () => now }).acknowledge("r:n:1")).toBe(true);
++    now = at(2000);
++    expect(center.acknowledge("r:n:1")).toBe(true);
++    expect(center.pending()[0]!.acknowledged_at).toBe(at(1000).toISOString()); // the first stands
++    now = at(31 * 60_000);
++    await center.notify(stale); // a reminder written from the old copy must not erase the ack
++    expect(center.pending()[0]!.acknowledged_at).toBe(at(1000).toISOString());
++    await center.raise({ run: "r", node: "n", visit: 1, reason: "y" }); // nor a re-raise
++    expect(center.pending()[0]!.acknowledged_at).toBe(at(1000).toISOString());
++  });
++
++  test("HOW-94: a reminder still rings through the OS while a viewer tab stays open", async () => {
++    // The operator dismissed the browser's one notification and walked away; the tab stays
++    // open, so the viewer keeps beating. The 30-minute reminder must still reach them.
++    const home = dir();
++    const spawned: string[][] = [];
+     let now = t0;
+-    let presence: { at: string; notify: boolean } | null = { at: at(-10_000).toISOString(), notify: true };
+-    let viewerOpen = true;
+-    const rung: string[] = [];
+-    const notifier = async (x: Notification) => { if (viewerOpen) return "viewer" as const; rung.push(x.title); };
+-    const center = new AttentionCenter(attn, [notifier], { clock: () => now, presence: () => presence });
+-    await center.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
+-    expect(rung).toEqual([]);
++    const os = makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null, env: {} });
++    const center = new AttentionCenter(join(home, "attention"), [os], { clock: () => now, viewerBase: "http://localhost:4711" });
+ 
+-    // 20s later: still inside the window — nothing is known yet, so nothing is due
+-    now = at(20_000);
+-    expect(await center.reRaise(30 * 60_000)).toEqual([]);
++    writePresence(home, { notify: true }, () => now);
++    await center.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
++    expect(spawned).toHaveLength(0); // the first ring is the browser's: fine
+ 
+-    // a minute later the viewer has not beaten since the ask: it was never there. Due NOW,
+-    // not at the 30-minute mark, and by now the notifier rings for real.
+-    now = at(60_000);
+-    viewerOpen = false;
++    now = at(31 * 60_000);
++    writePresence(home, { notify: true }, () => now); // the tab is still open and beating
+     const due = await center.reRaise(30 * 60_000);
+     expect(due.map((r) => r.id)).toEqual(["r:n:1"]);
+     await center.notify(due);
+-    expect(rung).toEqual(["Howdah needs you — r · n"]);
+-    expect(center.pending()[0]!.notified_via).toBeUndefined(); // delivered by the OS now
+-
+-    // whereas a viewer that DID beat after the ask delivered it: no early re-ring
+-    const center2 = new AttentionCenter(join(dir(), "attention"), [async () => "viewer" as const], { clock: () => now, presence: () => presence });
+-    now = t0;
+-    await center2.raise({ run: "r", node: "n", visit: 1, reason: "needs your reply" });
+-    presence = { at: at(15_000).toISOString(), notify: true };
+-    now = at(5 * 60_000);
+-    expect(await center2.reRaise(30 * 60_000)).toEqual([]);
+-    now = at(31 * 60_000); // the ordinary re-notify still comes round
+-    expect((await center2.reRaise(30 * 60_000)).map((r) => r.id)).toEqual(["r:n:1"]);
++    expect(spawned).toHaveLength(1); // the reminder went through the OS
++    expect(center.pending()[0]!.notified_via).toBeUndefined();
+   });
+ 
+   test("deep links follow the viewer's real port, not :4711", async () => {
+@@ -563,7 +587,7 @@ describe("a stub run or HOWDAH_NOTIFY=off posts no OS notification (HOW-106)", (
+   test("a suppressed ring is still recorded: durable, stamped, and not re-rung early", async () => {
+     const t0 = new Date("2026-01-01T00:00:00Z");
+     let now = t0;
+-    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const], { clock: () => now, presence: () => null });
++    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const], { clock: () => now });
+     const r = await center.raise({ run: "r", node: "n", visit: 1, reason: "agent executor not built yet" });
+     expect(r.notified_at).toBe(t0.toISOString());
+     expect(center.pending()[0]).toMatchObject({ id: "r:n:1", notified_at: t0.toISOString(), notified_via: "suppressed" });
+@@ -577,7 +601,7 @@ describe("a stub run or HOWDAH_NOTIFY=off posts no OS notification (HOW-106)", (
+   });
+ 
+   test("a ring is suppressed only when EVERY notifier suppressed it", async () => {
+-    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const, async () => {}], { presence: () => null });
++    const center = new AttentionCenter(join(dir(), "attention"), [async () => "suppressed" as const, async () => {}]);
+     await center.raise({ run: "r", node: "n", visit: 1, reason: "x" });
+     expect(center.pending()[0]!.notified_via).toBeUndefined(); // Slack (say) still delivered it
+   });
+diff --git a/engine/attention.ts b/engine/attention.ts
+index 20ce3fc..130988d 100644
+--- a/engine/attention.ts
++++ b/engine/attention.ts
+@@ -20,11 +20,23 @@
+  *      executor's permission ask and the park that follows it are one situation. And a
+  *      record whose run stopped needing a human is resolved by the watchdog rather than
+  *      re-rung forever; see engine/attention-inbox.ts for who answers that question.
++ *
++ * HOW-94 added the fourth, because the D18 deferral (engine/viewer-presence.ts) swallowed
++ * every reminder while a viewer tab stayed open:
++ *
++ *   4. Only the FIRST ring of a record may be left to the viewer. A reminder (any ring of a
++ *      record that already rang) always goes through the OS. And a first ring left to the
++ *      viewer must be ACKNOWLEDGED by it (`acknowledge`, POST /api/attention/ack) within
++ *      VIEWER_ACK_MS, or `reRaise` treats it as missed and the OS rings it. A record nobody
++ *      has acknowledged after SLACK_ESCALATE_AFTER_MS is escalated to the Slack webhook
++ *      (`escalate`, driven by watchdog/check.ts so it survives kill -9). Records are written
++ *      temp-then-rename (engine/atomic-write.ts) and `pending()` skips a torn one.
+  */
+-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { howdahHome, loadConfig } from "../config/config";
+-import { readPresence, viewerDelivers, viewerMissedIt, type ViewerPresence } from "./viewer-presence";
++import { writeFileAtomic } from "./atomic-write";
++import { readPresence, viewerDelivers, type ViewerPresence } from "./viewer-presence";
+ 
+ export interface AttentionRecord {
+   id: string; // `${run}:${node}:${visit}`
+@@ -39,20 +51,34 @@ export interface AttentionRecord {
+   /**
+    * `viewer` when the OS banner was skipped because an open viewer announces the ask itself
+    * (HOW-68 D18, engine/viewer-presence.ts). It still counts as notified — the browser's
+-   * notification is the delivery — but `reRaise` re-opens it the moment the viewer is shown
+-   * not to have been there, so the watchdog rings through the OS path after all.
++   * notification is the delivery — but `reRaise` re-opens it when the viewer has not
++   * acknowledged it within VIEWER_ACK_MS (HOW-94), so the watchdog rings through the OS path.
+    *
+    * `suppressed` when every notifier deliberately posted nothing because notifications are off
+    * in this process (HOW-106, `notificationsOff`). The ring is still RECORDED and stamped, so a
+    * test can assert it and the watchdog treats it as delivered under the usual re-ring timer.
+    */
+   notified_via?: "viewer" | "suppressed";
++  /**
++   * HOW-94: when an open viewer told the server it SHOWED this record (POST
++   * /api/attention/ack). It cancels the missed-viewer re-ring and the Slack escalation; it
++   * does not cancel the OS reminders, which always ring.
++   */
++  acknowledged_at?: string;
++  /** HOW-94: when the record was escalated to Slack; absent = never posted there */
++  escalated_at?: string;
+ }
+ 
+ export interface Notification {
+   title: string;
+   body: string;
+   link: string;
++  /**
++   * HOW-94: a ring of a record that has rung before. A reminder exists because the first ring
++   * was not acted on, so it is never left to the viewer — the browser does not notify twice
++   * for one ask, and an open tab is no proof anyone is in front of it.
++   */
++  reminder?: boolean;
+ }
+ 
+ /** where the viewer lives when nothing at all says otherwise — the base of every deep link */
+@@ -156,6 +182,7 @@ export function resolveViewerBase(home: string, env: Record<string, string | und
+  * D18: and it does not ring at all while an open viewer will announce the ask itself — see
+  * engine/viewer-presence.ts. It returns `"viewer"` then, so the record can say who was trusted
+  * with the delivery. `spawn` is injectable so the decision is testable without a banner.
++ * HOW-94: only a FIRST ring may be left to the viewer; a reminder always rings here.
+  *
+  * HOW-106: and it spawns nothing while `notificationsOff()` — it returns `"suppressed"` so the
+  * record still says it rang. This is the ONE place a banner is posted, and every call site
+@@ -172,7 +199,7 @@ export function makeOsNotifier(opts: {
+ } = {}): Notifier {
+   return async (n) => {
+     const home = opts.home ?? howdahHome();
+-    if (viewerDelivers(readPresence(home), opts.clock?.() ?? new Date())) return "viewer";
++    if (!n.reminder && viewerDelivers(readPresence(home), opts.clock?.() ?? new Date())) return "viewer";
+     if (notificationsOff(opts.env ?? process.env)) return "suppressed";
+     let sound = false;
+     try { sound = loadConfig(home).chime === true; } catch { /* deliver silently */ }
+@@ -183,12 +210,24 @@ export function makeOsNotifier(opts: {
+ 
+ export const osNotifier: Notifier = makeOsNotifier();
+ 
+-export const slackNotifier = (webhookUrl: string): Notifier => async (n) => {
+-  await fetch(webhookUrl, {
++/**
++ * The escalation step (HOW-94): one POST to the operator's Slack incoming webhook
++ * (config.json `slackWebhook`, set in Settings). It is not in any first-ring notifier list —
++ * watchdog/check.ts calls it through `AttentionCenter.escalate` for records nobody has
++ * acknowledged. A non-2xx answer THROWS, so the record stays unescalated and the next tick
++ * retries; notifications off (HOW-106) posts nothing and says so.
++ */
++export const slackNotifier = (
++  webhookUrl: string,
++  opts: { fetch?: typeof fetch; env?: Record<string, string | undefined> } = {},
++): Notifier => async (n) => {
++  if (notificationsOff(opts.env ?? process.env)) return "suppressed";
++  const res = await (opts.fetch ?? fetch)(webhookUrl, {
+     method: "POST",
+     headers: { "content-type": "application/json" },
+     body: JSON.stringify({ text: `*${n.title}*\n${n.body}\n${n.link}` }),
+   });
++  if (!res.ok) throw new Error(`Slack webhook answered ${res.status}`);
+ };
+ 
+ export function formatWait(sinceIso: string, now: Date): string {
+@@ -207,6 +246,16 @@ export function formatWait(sinceIso: string, now: Date): string {
+  */
+ export const NOTIFY_COOLDOWN_MS = 10 * 60_000;
+ 
++/**
++ * HOW-94: a first ring left to the viewer must be acknowledged inside this window. The viewer
++ * polls the inbox every 5s and acknowledges on the poll that announced it, so a minute is
++ * twelve chances; past it, nobody showed the ask and the OS rings it.
++ */
++export const VIEWER_ACK_MS = 60_000;
++
++/** HOW-94: a record nobody has acknowledged for this long is escalated to Slack, once */
++export const SLACK_ESCALATE_AFTER_MS = 15 * 60_000;
++
+ 
+ /**
+  * Nodes that name the HARNESS itself rather than a node of some run — `howdah:__harness__:1`,
+@@ -229,8 +278,6 @@ export class AttentionCenter {
+       viewerBase?: string;
+       clock?: () => Date;
+       notifyCooldownMs?: number;
+-      /** the viewer's presence, for `reRaise`; default: viewer.json beside the attention dir */
+-      presence?: () => ViewerPresence | null;
+     } = {},
+   ) {
+     mkdirSync(dir, { recursive: true });
+@@ -245,10 +292,6 @@ export class AttentionCenter {
+     return this.opts.viewerBase ?? resolveViewerBase(dirname(this.dir));
+   }
+ 
+-  private presence(): ViewerPresence | null {
+-    return this.opts.presence ? this.opts.presence() : readPresence(dirname(this.dir));
+-  }
+-
+   private path(id: string): string {
+     return join(this.dir, `${id.replace(/[^\w.-]/g, "_")}.json`);
+   }
+@@ -273,8 +316,10 @@ export class AttentionCenter {
+         : `${this.viewerBase()}/run/${input.run}#needs-input`,
+       ...(prior?.notified_at ? { notified_at: prior.notified_at } : {}),
+       ...(prior?.notified_via ? { notified_via: prior.notified_via } : {}),
++      ...(prior?.acknowledged_at ? { acknowledged_at: prior.acknowledged_at } : {}),
++      ...(prior?.escalated_at ? { escalated_at: prior.escalated_at } : {}),
+     };
+-    writeFileSync(this.path(id), JSON.stringify(record, null, 2));
++    this.write(record);
+     const cooldown = this.opts.notifyCooldownMs ?? NOTIFY_COOLDOWN_MS;
+     const rang = prior?.notified_at ? this.now().getTime() - new Date(prior.notified_at).getTime() : Infinity;
+     if (rang >= cooldown) await this.notify(record);
+@@ -296,19 +341,9 @@ export class AttentionCenter {
+   async notify(records: AttentionRecord | AttentionRecord[]): Promise<void> {
+     const list = Array.isArray(records) ? records : [records];
+     if (list.length === 0) return;
+-    const first = list[0]!;
+-    const one = (r: AttentionRecord) => `${r.run} · ${r.node}`;
+-    const n: Notification = list.length === 1
+-      ? {
+-          title: `Howdah needs you — ${one(first)}`,
+-          body: `${first.reason} · ${formatWait(first.raised_at, this.now())}`,
+-          link: first.deep_link,
+-        }
+-      : {
+-          title: `Howdah needs you — ${list.length} runs`,
+-          body: list.map((r) => `${one(r)} · ${formatWait(r.raised_at, this.now())}`).join(", "),
+-          link: `${this.viewerBase()}/attention`,
+-        };
++    // HOW-94: a batch holding any record that has rung before is a reminder, and a reminder is
++    // never left to the viewer (makeOsNotifier)
++    const n: Notification = { ...this.message(list), ...(list.some((r) => !!r.notified_at) ? { reminder: true } : {}) };
+     const results: (void | "viewer" | "suppressed")[] = [];
+     for (const fire of this.notifiers) results.push(await fire(n));
+     const suppressed = results.length > 0 && results.every((r) => r === "suppressed");
+@@ -325,10 +360,79 @@ export class AttentionCenter {
+       if (suppressed) r.notified_via = "suppressed";
+       else if (deferred) r.notified_via = "viewer";
+       else delete r.notified_via;
+-      writeFileSync(this.path(r.id), JSON.stringify(r, null, 2));
++      this.write(r);
+     }
+   }
+ 
++  /** the one wording of a ring — one record names itself, several are counted and link the inbox */
++  private message(list: AttentionRecord[]): Notification {
++    const first = list[0]!;
++    const one = (r: AttentionRecord) => `${r.run} · ${r.node}`;
++    return list.length === 1
++      ? {
++          title: `Howdah needs you — ${one(first)}`,
++          body: `${first.reason} · ${formatWait(first.raised_at, this.now())}`,
++          link: first.deep_link,
++        }
++      : {
++          title: `Howdah needs you — ${list.length} runs`,
++          body: list.map((r) => `${one(r)} · ${formatWait(r.raised_at, this.now())}`).join(", "),
++          link: `${this.viewerBase()}/attention`,
++        };
++  }
++
++  /**
++   * Write a record atomically, keeping the acknowledgement and escalation stamps that landed
++   * on disk meanwhile: the viewer's server acknowledges from ANOTHER process, and a ring
++   * written from a copy read before that must not erase it.
++   *
++   * The read and the rename are not locked across processes, so an acknowledgement that lands
++   * between them can still be lost. Accepted: the cost is one extra OS ring at the VIEWER_ACK_MS
++   * check, the safe failure, and a stamp is never wrongly SET. A lock would add a stale-lock
++   * failure mode to the path that must still ring after kill -9.
++   */
++  private write(r: AttentionRecord): void {
++    const disk = this.read(r.id);
++    if (disk?.acknowledged_at && !r.acknowledged_at) r.acknowledged_at = disk.acknowledged_at;
++    if (disk?.escalated_at && !r.escalated_at) r.escalated_at = disk.escalated_at;
++    writeFileAtomic(this.path(r.id), JSON.stringify(r, null, 2));
++  }
++
++  /**
++   * HOW-94: an open viewer showed this record. Idempotent — the first acknowledgement's time
++   * stands. False for an id with no record (answered and resolved meanwhile), which is not
++   * an error: there is nothing left to acknowledge.
++   */
++  acknowledge(id: string): boolean {
++    const r = this.read(id);
++    if (!r) return false;
++    if (r.acknowledged_at) return true;
++    r.acknowledged_at = this.now().toISOString();
++    this.write(r);
++    return true;
++  }
++
++  /**
++   * HOW-94: escalate every pending record nobody has acknowledged for `afterMs` — ONE message
++   * for the lot, through `notifier` (the Slack webhook) — and stamp `escalated_at` so it is
++   * posted once. A throw leaves them unstamped for the next tick. Returns the ids escalated.
++   */
++  async escalate(afterMs: number, notifier: Notifier): Promise<string[]> {
++    const now = this.now().getTime();
++    const list = this.pending().filter(
++      (r) => !r.acknowledged_at && !r.escalated_at && now - new Date(r.raised_at).getTime() >= afterMs,
++    );
++    if (list.length === 0) return [];
++    const result = await notifier(this.message(list));
++    if (result === "suppressed") return [];
++    const at = this.now().toISOString();
++    for (const r of list) {
++      r.escalated_at = at;
++      this.write(r);
++    }
++    return list.map((r) => r.id);
++  }
++
+   private read(id: string): AttentionRecord | null {
+     const path = this.path(id);
+     if (!existsSync(path)) return null;
+@@ -347,7 +451,16 @@ export class AttentionCenter {
+     if (!existsSync(this.dir)) return [];
+     return readdirSync(this.dir)
+       .filter((f) => f.endsWith(".json"))
+-      .map((f) => JSON.parse(readFileSync(join(this.dir, f), "utf8")) as AttentionRecord)
++      // HOW-94: a torn record is skipped, not thrown — one bad file must not take down the
++      // watchdog tick and the inbox for every other ask. The next raise rewrites it.
++      .flatMap((f) => {
++        try {
++          const r = JSON.parse(readFileSync(join(this.dir, f), "utf8")) as AttentionRecord | null;
++          return r && typeof r.id === "string" && typeof r.raised_at === "string" ? [r] : [];
++        } catch {
++          return [];
++        }
++      })
+       // raised_at ties within a millisecond, and readdir order is the filesystem's (APFS sorts,
+       // ext4 does not) — the id breaks the tie so the inbox reads the same everywhere
+       .sort((a, b) => a.raised_at.localeCompare(b.raised_at) || a.id.localeCompare(b.id));
+@@ -373,9 +486,11 @@ export class AttentionCenter {
+         this.resolve(r.id);
+         continue;
+       }
+-      // D18: a ring left to a viewer that then never beat again was delivered by nobody. It is
+-      // due NOW, and by then the presence is stale, so the notifier rings through the OS path.
+-      const missed = r.notified_via === "viewer" && !!r.notified_at && viewerMissedIt(this.presence(), r.notified_at, this.now());
++      // HOW-94: a ring left to the viewer that the viewer never acknowledged was shown by
++      // nobody (an open tab beating is no proof — HOW-68's rule read it as one). It is due NOW,
++      // and as a reminder it cannot be left to the viewer again, so it rings through the OS.
++      const missed = r.notified_via === "viewer" && !!r.notified_at && !r.acknowledged_at
++        && now - new Date(r.notified_at).getTime() >= VIEWER_ACK_MS;
+       if (!r.notified_at || missed || now - new Date(r.notified_at).getTime() >= reNotifyAfterMs) due.push(r);
+     }
+     return due;
+@@ -391,7 +506,7 @@ export interface Heartbeat {
+ 
+ export function writeHeartbeat(path: string, clock: () => Date = () => new Date(), pid = process.pid): void {
+   mkdirSync(dirname(path), { recursive: true });
+-  writeFileSync(path, JSON.stringify({ pid, at: clock().toISOString() } satisfies Heartbeat));
++  writeFileAtomic(path, JSON.stringify({ pid, at: clock().toISOString() } satisfies Heartbeat));
+ }
+ 
+ export function readHeartbeat(path: string): Heartbeat | null {
+diff --git a/engine/viewer-presence.ts b/engine/viewer-presence.ts
+index 3e124a8..75d1607 100644
+--- a/engine/viewer-presence.ts
++++ b/engine/viewer-presence.ts
+@@ -24,11 +24,15 @@
+  *     looking at the amber glyph and the count). The OS banner is skipped then too — a banner
+  *     over the screen that already says it is the alarm said twice.
+  *   - A viewer that closed just before the ask still looks fresh for up to VIEWER_FRESH_MS and
+- *     delivers nothing. `viewerMissedIt` is the proof the watchdog uses to ring through the OS
+- *     after all: a viewer that never beat again after the ask was not there to announce it.
++ *     delivers nothing — and an open tab nobody is in front of keeps beating forever. So
++ *     presence decides only the FIRST ring (HOW-94): the viewer must then acknowledge the
++ *     record it showed (POST /api/attention/ack), and one not acknowledged within
++ *     VIEWER_ACK_MS is re-rung through the OS by the watchdog (engine/attention.ts). Every
++ *     reminder rings through the OS whatever this file says.
+  */
+-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, readFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
++import { writeFileAtomic } from "./atomic-write";
+ 
+ export interface ViewerPresence {
+   /** when a viewer tab last said it was open */
+@@ -47,7 +51,7 @@ export const presencePath = (home: string): string => join(home, "viewer.json");
+ export function writePresence(home: string, p: { notify: boolean; base?: string }, clock: () => Date = () => new Date()): ViewerPresence {
+   const record: ViewerPresence = { at: clock().toISOString(), notify: p.notify, ...(p.base ? { base: p.base } : {}) };
+   mkdirSync(dirname(presencePath(home)), { recursive: true });
+-  writeFileSync(presencePath(home), JSON.stringify(record));
++  writeFileAtomic(presencePath(home), JSON.stringify(record));
+   return record;
+ }
+ 
+@@ -74,15 +78,3 @@ export function viewerDelivers(p: ViewerPresence | null, now: Date, freshMs = VI
+   const age = now.getTime() - new Date(p.at).getTime();
+   return age >= 0 && age <= freshMs;
+ }
+-
+-/**
+- * A notification was left to the viewer at `deferredAt`. Did the viewer turn out not to be
+- * there? Pure. Yes only when it has not beaten since the deferral AND a whole freshness window
+- * has passed — a beat after the deferral proves an open tab received the ask.
+- */
+-export function viewerMissedIt(p: ViewerPresence | null, deferredAt: string, now: Date, freshMs = VIEWER_FRESH_MS): boolean {
+-  const deferred = new Date(deferredAt).getTime();
+-  if (now.getTime() - deferred < freshMs) return false; // too early to tell
+-  if (!p || !p.notify) return true;
+-  return new Date(p.at).getTime() < deferred;
+-}
+diff --git a/watchdog/check.ts b/watchdog/check.ts
+index 1fd36fa..4d47f89 100644
+--- a/watchdog/check.ts
++++ b/watchdog/check.ts
+@@ -11,7 +11,13 @@
+  *      has not proven it alive either, and must leave the record standing.
+  *   2. Pending attention never delivered, or delivered longer than reNotifyAfterMs ago
+  *      → (re-)notify. This is what makes `kill -9` with attention pending still ring:
+- *      the record was written before the death; this process delivers it.
++ *      the record was written before the death; this process delivers it. A first ring left
++ *      to the viewer and not acknowledged by it within VIEWER_ACK_MS is due here too (HOW-94).
++ *   3. A record nobody has acknowledged after SLACK_ESCALATE_AFTER_MS, with a Slack webhook
++ *      set in config.json → ONE Slack post for the lot, once (HOW-94). Slack lives HERE and in
++ *      no first-ring notifier list (the CLI's, the executors') because escalation is about
++ *      time passing, and only this process ticks every minute and survives the engine's
++ *      kill -9. No webhook, nothing posted.
+  *
+  * What HOW-20 changed is step 2's arithmetic. It used to be "every pending record, every
+  * thirty minutes, one banner each", which for six parked runs — two of them long finished —
+@@ -29,8 +35,11 @@ import {
+   osNotifier,
+   pidAlive,
+   readHeartbeat,
++  SLACK_ESCALATE_AFTER_MS,
++  slackNotifier,
+   type Notifier,
+ } from "../engine/attention";
++import { loadConfig } from "../config/config";
+ import { stillNeedsHuman } from "../engine/attention-inbox";
+ 
+ /** the id of the one record that is about the harness itself, not about a run */
+@@ -49,6 +58,14 @@ export interface CheckOpts {
+   reNotifyAfterMs?: number;
+   clock?: () => Date;
+   viewerBase?: string;
++  /** HOW-94: the Slack incoming webhook to escalate to; absent or blank = no escalation */
++  slackWebhook?: string | null;
++  /** escalate a record nobody acknowledged after this long (default SLACK_ESCALATE_AFTER_MS) */
++  escalateAfterMs?: number;
++  /** injected for tests; default the global fetch */
++  fetch?: typeof fetch;
++  /** read for HOWDAH_STUB / HOWDAH_NOTIFY=off (HOW-106); default process.env */
++  env?: Record<string, string | undefined>;
+ }
+ 
+ export interface CheckResult {
+@@ -56,6 +73,10 @@ export interface CheckResult {
+   notified: string[]; // attention ids (re-)delivered this tick
+   /** records dropped because their run no longer waits for a human (HOW-20) */
+   resolved: string[];
++  /** records escalated to Slack this tick (HOW-94) */
++  escalated: string[];
++  /** why the Slack post failed this tick, if it did; the next tick retries */
++  escalateError?: string;
+ }
+ 
+ export async function check(opts: CheckOpts): Promise<CheckResult> {
+@@ -92,17 +113,34 @@ export async function check(opts: CheckOpts): Promise<CheckResult> {
+   // the harness record is exempt from the log probe (engine/attention.ts RUNLESS_NODES) and so
+   // survives this step by construction. Deliberate: it may only be resolved on PROOF that the
+   // harness came BACK — the fresh-heartbeat branch above — never on a tick that merely failed
+-  // to prove it dead. A recycled pid or a torn heartbeat (writeHeartbeat is not atomic) would
++  // to prove it dead. A recycled pid or a torn heartbeat (from before writes were atomic) would
+   // otherwise delete the only durable "the supervisor is down" record while it still is.
+   const due = await center.reRaise(reNotifyAfter, (r) => stillNeedsHuman(runsDir, r));
+   const after = new Set(center.pending().map((r) => r.id));
+   for (const id of before) if (!after.has(id)) resolved.push(id);
+   if (due.length > 0) await center.notify(due);
+-  return { harnessDead, notified: due.map((r) => r.id), resolved };
++
++  // 3. escalate what nobody has acknowledged (HOW-94). After step 2, so a record whose run
++  // stopped waiting has already been resolved and is never posted.
++  // A failed post is reported, never thrown: the records stay unescalated, the next tick
++  // retries, and Slack being down must not cost the rest of this tick's result.
++  const webhook = opts.slackWebhook?.trim();
++  let escalated: string[] = [];
++  let escalateError: string | undefined;
++  if (webhook) {
++    try {
++      escalated = await center.escalate(opts.escalateAfterMs ?? SLACK_ESCALATE_AFTER_MS, slackNotifier(webhook, { fetch: opts.fetch, env: opts.env }));
++    } catch (e) {
++      escalateError = e instanceof Error ? e.message : String(e);
++    }
++  }
++  return { harnessDead, notified: due.map((r) => r.id), resolved, escalated, ...(escalateError ? { escalateError } : {}) };
+ }
+ 
+ if (import.meta.main) {
+   const base = process.env.HOWDAH_HOME ?? join(homedir(), ".howdah");
++  let slackWebhook: string | undefined;
++  try { slackWebhook = loadConfig(base).slackWebhook ?? undefined; } catch { /* unreadable config: no escalation, the OS still rings */ }
+   const result = await check({
+     attentionDir: join(base, "attention"),
+     runsDir: join(base, "runs"),
+@@ -110,6 +148,7 @@ if (import.meta.main) {
+     notifiers: [osNotifier], // HOWDAH_STUB / HOWDAH_NOTIFY=off silence this ring inside osNotifier (HOW-106)
+     // no viewerBase: AttentionCenter resolves it (HOWDAH_PORT, else where a viewer last said
+     // it was) — launchd starts this with no HOWDAH_PORT, and :4711 was assumed regardless
++    slackWebhook,
+   });
+   console.log(JSON.stringify(result));
+ }
+diff --git a/web/app/attention-ack.test.ts b/web/app/attention-ack.test.ts
+new file mode 100644
+index 0000000..e20edd0
+--- /dev/null
++++ b/web/app/attention-ack.test.ts
+@@ -0,0 +1,51 @@
++/**
++ * HOW-94: which asks the viewer acknowledges as shown. Too few and the operator gets one extra
++ * OS ring (the safe failure); too many and an ask nobody saw is never re-rung or escalated.
++ */
++import { afterEach, describe, expect, test } from "bun:test";
++import { ackAttention, decideAck } from "@/lib/attention-ack";
++
++const items = [
++  { id: "a:plan:1", run: "a" },
++  { id: "b:build:2", run: "b" },
++];
++
++describe("decideAck", () => {
++  test("a visible, focused page acknowledges everything it lists — the operator is looking at it", () => {
++    expect(decideAck(items, [], { visible: true, focused: true }, new Set())).toEqual(["a:plan:1", "b:build:2"]);
++  });
++
++  test("otherwise only the asks a notification was posted for", () => {
++    expect(decideAck(items, ["b"], { visible: true, focused: false }, new Set())).toEqual(["b:build:2"]);
++    expect(decideAck(items, ["b"], { visible: false, focused: false }, new Set())).toEqual(["b:build:2"]);
++    expect(decideAck(items, [], { visible: false, focused: false }, new Set())).toEqual([]);
++  });
++
++  test("an id already sent this session is not sent again", () => {
++    expect(decideAck(items, ["a", "b"], { visible: false, focused: false }, new Set(["a:plan:1"]))).toEqual(["b:build:2"]);
++  });
++});
++
++describe("ackAttention", () => {
++  const real = globalThis.fetch;
++  afterEach(() => { globalThis.fetch = real; });
++
++  test("POSTs the ids as JSON to the guarded route, and a failure is swallowed", async () => {
++    const calls: { url: string; init: RequestInit }[] = [];
++    globalThis.fetch = (async (url: string, init: RequestInit) => {
++      calls.push({ url, init });
++      return new Response("{}", { status: 200 });
++    }) as unknown as typeof fetch;
++    expect(await ackAttention(["a:plan:1"])).toBe(true);
++    expect(calls[0]!.url).toBe("/api/attention/ack");
++    expect(calls[0]!.init.method).toBe("POST");
++    expect(new Headers(calls[0]!.init.headers).get("content-type")).toBe("application/json");
++    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ ids: ["a:plan:1"] });
++
++    expect(await ackAttention([])).toBe(true);
++    expect(calls).toHaveLength(1); // nothing to say, nothing sent
++
++    globalThis.fetch = (async () => { throw new Error("offline"); }) as unknown as typeof fetch;
++    expect(await ackAttention(["a:plan:1"])).toBe(false);
++  });
++});
+diff --git a/web/app/lib/attention-ack.ts b/web/app/lib/attention-ack.ts
+new file mode 100644
+index 0000000..51aac16
+--- /dev/null
++++ b/web/app/lib/attention-ack.ts
+@@ -0,0 +1,61 @@
++/**
++ * The viewer tells the server which asks it SHOWED (HOW-94).
++ *
++ * D18 (engine/viewer-presence.ts) lets an open, notifying viewer stand in for the OS banner on
++ * an ask's first ring. That trusted the tab's heartbeat as proof of delivery, and a tab nobody
++ * is in front of beats forever. Now the proof is an acknowledgement per attention record:
++ * POST /api/attention/ack. A first ring left to the viewer and not acknowledged within the
++ * engine's VIEWER_ACK_MS is re-rung through the OS by the watchdog, and a record nobody
++ * acknowledges is escalated to Slack.
++ *
++ * What counts as shown is decided here, purely:
++ *   - the page is visible AND focused: every listed record. The operator is looking at the
++ *     amber glyph and the count — the browser posts no notification then on purpose
++ *     (lib/notify.ts), so this is the only way that delivery is ever acknowledged.
++ *   - otherwise: only the records of runs a browser notification was actually posted for on
++ *     this poll (`observeAsks`' answer).
++ * An id already sent this session is not sent again. A failed POST is swallowed: it costs at
++ * most one OS ring, which is the safe failure.
++ */
++
++export interface AckItem {
++  /** the attention record's id */
++  id: string;
++  run: string;
++}
++
++/** Which record ids to acknowledge now. Pure. */
++export function decideAck(
++  items: readonly AckItem[],
++  announced: readonly string[],
++  env: { visible: boolean; focused: boolean },
++  sent: ReadonlySet<string>,
++): string[] {
++  const looking = env.visible && env.focused;
++  const runs = new Set(announced);
++  return items.filter((i) => !sent.has(i.id) && (looking || runs.has(i.run))).map((i) => i.id);
++}
++
++/** Send the acknowledgement. The write token is attached by `installApiToken` (lib/net.ts). */
++export async function ackAttention(ids: readonly string[]): Promise<boolean> {
++  if (ids.length === 0) return true;
++  try {
++    const r = await fetch("/api/attention/ack", {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify({ ids }),
++    });
++    return r.ok;
++  } catch {
++    return false;
++  }
++}
++
++/** what the page looks like right now, for `decideAck` */
++export function pageEnv(): { visible: boolean; focused: boolean } {
++  if (typeof document === "undefined") return { visible: false, focused: false };
++  return {
++    visible: document.visibilityState === "visible",
++    focused: typeof document.hasFocus === "function" ? document.hasFocus() : true,
++  };
++}
+diff --git a/web/app/lib/attention-sound.ts b/web/app/lib/attention-sound.ts
+index 65cc302..b7a5578 100644
+--- a/web/app/lib/attention-sound.ts
++++ b/web/app/lib/attention-sound.ts
+@@ -23,7 +23,7 @@
+  * run, with its name and what it is asking, under its own gate (permission, and the page not
+  * already being looked at). Two rules for "new" would be two chances to announce navigation.
+  */
+-import { notifyRuns } from "./notify";
++import { postRuns } from "./notify";
+ 
+ export interface Observation {
+   /** run ids this screen sees waiting on a human right now */
+@@ -84,14 +84,16 @@ if (typeof window !== "undefined") window.addEventListener(SETTINGS_CHANGED, ()
+ /**
+  * Record what a screen sees; play the sound if it is news and wanted, and post a browser
+  * notification for each run that is news (lib/notify.ts decides whether one may be shown).
++ * Resolves to the run ids a notification was posted for (HOW-94, lib/attention-ack.ts).
+  * The memory is read and written in ONE synchronous step, after the setting has loaded, so two
+  * screens observing at once cannot both call the same run new.
+  */
+-export async function observeAsks(o: Observation): Promise<void> {
++export async function observeAsks(o: Observation): Promise<string[]> {
+   const on = await chimeEnabled();
+   const seen = readSeen();
+   const news = decideNews(seen, o);
+   try { sessionStorage.setItem(SEEN_KEY, JSON.stringify(news.seen)); } catch { /* private window: nothing to remember */ }
+   if (decideRing(seen, o, on).ring) void new Audio("/chime.wav").play().catch(() => {});
+-  notifyRuns(news.fresh, o.info ?? {});
++  // HOW-94: the runs a notification was really posted for, so the shell can acknowledge them
++  return postRuns(news.fresh, o.info ?? {});
+ }
+diff --git a/web/app/lib/notify.ts b/web/app/lib/notify.ts
+index c241510..a247a12 100644
+--- a/web/app/lib/notify.ts
++++ b/web/app/lib/notify.ts
+@@ -101,15 +101,24 @@ function post(news: RunNews, onClick: () => void): boolean {
+   }
+ }
+ 
+-/** Post a notification for each run that is news, if one may be shown. Returns how many were. */
+-export function notifyRuns(fresh: readonly string[], info: Readonly<Record<string, { name: string; body: string; href?: string } | undefined>>): number {
+-  if (fresh.length === 0 || typeof document === "undefined") return 0;
++/**
++ * Post a notification for each run that is news, if one may be shown. Returns the ids of the
++ * runs a notification was actually posted for — what the viewer may then acknowledge to the
++ * server as shown (HOW-94, lib/attention-ack.ts).
++ */
++export function postRuns(fresh: readonly string[], info: Readonly<Record<string, { name: string; body: string; href?: string } | undefined>>): string[] {
++  if (fresh.length === 0 || typeof document === "undefined") return [];
+   const news = decideNotify(fresh, info, {
+     permission: notifyPermission(),
+     visible: document.visibilityState === "visible",
+     focused: typeof document.hasFocus === "function" ? document.hasFocus() : true,
+   });
+-  return news.filter((n) => post(n, () => navigate(n.href ?? runAskHref(n.id)))).length;
++  return news.filter((n) => post(n, () => navigate(n.href ?? runAskHref(n.id)))).map((n) => n.id);
++}
++
++/** Post a notification for each run that is news, if one may be shown. Returns how many were. */
++export function notifyRuns(fresh: readonly string[], info: Readonly<Record<string, { name: string; body: string; href?: string } | undefined>>): number {
++  return postRuns(fresh, info).length;
+ }
+ 
+ /** Settings' "Send a test notification": shown even while the page is focused — that is the point of a test. */
+diff --git a/web/app/main.tsx b/web/app/main.tsx
+index e73bf07..6515532 100644
+--- a/web/app/main.tsx
++++ b/web/app/main.tsx
+@@ -25,6 +25,7 @@ import { PROPOSALS_CHANGED } from "@/lib/types";
+ import { getJSON, installApiToken } from "@/lib/net";
+ import { navigate } from "@/lib/nav";
+ import { observeAsks } from "@/lib/attention-sound";
++import { ackAttention, decideAck, pageEnv } from "@/lib/attention-ack";
+ import { startPresence } from "@/lib/presence";
+ import { useRouteFocus } from "@/lib/page";
+ import { useMediaQuery } from "@/lib/hooks";
+@@ -219,6 +220,8 @@ export function App() {
+   // call the same run new on alternate polls.
+   const [waiting, setWaiting] = useState(0);
+   const listed = useRef<string[]>([]);
++  // HOW-94: record ids this tab has acknowledged as shown, so each is sent once
++  const acked = useRef<Set<string>>(new Set());
+   useEffect(() => startPresence(), []);
+   useEffect(() => {
+     const load = () => getJSON<InboxItem[]>("/api/attention").then((i) => {
+@@ -228,6 +231,13 @@ export function App() {
+         waiting: now,
+         cleared: listed.current.filter((id) => !now.includes(id)),
+         info: Object.fromEntries(i.map((x) => [x.run, { name: x.run, body: x.reason, ...(x.href === null ? { href: "/attention" } : {}) }])),
++      }).then((announced) => {
++        // HOW-94: tell the server which asks this tab showed; one it does not hear about is
++        // re-rung through the OS, and in time escalated to Slack
++        const ids = decideAck(i, announced, pageEnv(), acked.current);
++        if (ids.length === 0) return;
++        for (const id of ids) acked.current.add(id);
++        void ackAttention(ids).then((ok) => { if (!ok) for (const id of ids) acked.current.delete(id); });
+       });
+       listed.current = now;
+     }).catch(() => setWaiting(0));
+diff --git a/web/attention.test.ts b/web/attention.test.ts
+index b9d8dc3..9a98a5d 100644
+--- a/web/attention.test.ts
++++ b/web/attention.test.ts
+@@ -10,6 +10,8 @@ import { join } from "node:path";
+ import { EventLog } from "../log/write";
+ import { AttentionCenter } from "../engine/attention";
+ import { createHowdahServer } from "./server";
++import { API_TOKEN_HEADER } from "./api-token";
++import { shellToken, withApiToken } from "./test-token";
+ 
+ const base = mkdtempSync(join(tmpdir(), "howdah-attn-api-"));
+ const runsDir = join(base, "runs");
+@@ -58,3 +60,60 @@ describe("GET /api/attention", () => {
+     expect(res.status).toBe(403);
+   });
+ });
++
++/**
++ * HOW-94: the viewer acknowledges each ask it showed, so a first ring left to it can be
++ * proven delivered (or re-rung through the OS when it is not). An acknowledgement silences a
++ * ring, so it is a WRITE behind the normal guard: the token, a same-origin Origin, JSON.
++ */
++describe("POST /api/attention/ack (HOW-94)", () => {
++  const home = mkdtempSync(join(tmpdir(), "howdah-attn-ack-"));
++  const attn = join(home, "attention");
++  const server = createHowdahServer({ runsDir: join(home, "runs"), attentionDir: attn, port: 0, pollMs: 20 });
++  const url = `http://localhost:${server.port}/api/attention/ack`;
++  const tokenFetch = withApiToken(globalThis.fetch);
++  const ID = "run-a:implement:1";
++  const acked = () => new AttentionCenter(attn, []).pending().find((r) => r.id === ID)?.acknowledged_at;
++  afterAll(() => server.stop(true));
++
++  test("refused without the token, from a foreign origin, or as a form — the record stays unacknowledged", async () => {
++    await new AttentionCenter(attn, []).raise({ run: "run-a", node: "implement", visit: 1, reason: "needs your reply" });
++    const body = JSON.stringify({ ids: [ID] });
++
++    const noToken = await globalThis.fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
++    expect(noToken.status).toBe(401);
++
++    const token = await shellToken(`http://localhost:${server.port}`);
++    expect(token).not.toBeNull();
++    const foreign = await globalThis.fetch(url, {
++      method: "POST",
++      headers: { "content-type": "application/json", origin: "https://evil.test", [API_TOKEN_HEADER]: token! },
++      body,
++    });
++    expect(foreign.status).toBe(403);
++
++    const form = await tokenFetch(url, { method: "POST", headers: { "content-type": "text/plain" }, body });
++    expect(form.status).toBe(415);
++
++    expect(acked()).toBeUndefined();
++  });
++
++  test("a malformed body is a 400", async () => {
++    for (const bad of [{}, { ids: "x" }, { ids: [1] }, { ids: [""] }, { ids: Array.from({ length: 101 }, (_, i) => `r:n:${i}`) }]) {
++      const res = await tokenFetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(bad) });
++      expect(res.status).toBe(400);
++    }
++    expect(acked()).toBeUndefined();
++  });
++
++  test("with the token it stamps acknowledged_at, and an unknown id is skipped", async () => {
++    const res = await tokenFetch(url, {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify({ ids: [ID, "gone:node:1"] }),
++    });
++    expect(res.status).toBe(200);
++    expect(await res.json()).toEqual({ ok: true, acknowledged: [ID] });
++    expect(acked()).toBeDefined();
++  });
++});
+diff --git a/web/server.ts b/web/server.ts
+index bbaef1d..4932981 100644
+--- a/web/server.ts
++++ b/web/server.ts
+@@ -28,6 +28,7 @@
+  *   GET  /api/runs/:id/report      HOW-78: the run report, one self-contained HTML page derived from the log (?download=1 → attachment)
+  *   GET  /api/local-prompts/:id    HOW-22: the body of a prompt a builder graph owns
+  *   GET  /api/attention            HOW-20: the needs-you inbox — every pending ask with its run, reason and wait
++ *   POST /api/attention/ack        {ids} → HOW-94: the viewer showed these asks; stamps acknowledged_at (an unknown id is ignored)
+  *   GET  /api/ready                HOW-67: the quiet "Ready for you" tier — finished drafts neither saved nor discarded
+  *   (system-map 1a: the same engine/control.ts functions as the CLI verbs; 400 on a malformed
+  *   body, 409 {error, code} on a refusal)
+@@ -692,6 +693,22 @@ export function createHowdahServer(opts: ServerOpts) {
+ 
+       if (url.pathname === "/api/attention" && req.method === "GET")
+         return json(inboxItems({ runsDir: opts.runsDir, attentionDir: opts.attentionDir, readRunEvents: board.eventsWithoutChunks }));
++      /**
++       * HOW-94: the viewer says it SHOWED these attention records. A record whose first ring was
++       * left to the viewer and is not acknowledged within VIEWER_ACK_MS is re-rung through the OS
++       * by the watchdog, and an unacknowledged one is escalated to Slack. A POST, so
++       * guardRequest has already demanded the token, a same-origin Origin and a JSON body — an
++       * acknowledgement silences a ring, which is exactly what a supervised agent must not be
++       * able to do unasked. An id with no record (answered meanwhile) is skipped, not a 404.
++       */
++      if (url.pathname === "/api/attention/ack" && req.method === "POST") {
++        const body = (await req.json().catch(() => null)) as { ids?: unknown } | null;
++        const ids = body?.ids;
++        if (!Array.isArray(ids) || ids.length > 100 || !ids.every((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 512))
++          return json({ error: "ids must be an array of at most 100 attention record ids" }, 400);
++        const center = new AttentionCenter(opts.attentionDir, []);
++        return json({ ok: true, acknowledged: ids.filter((id) => center.acknowledge(id)) });
++      }
+       /**
+        * HOW-67: the QUIET tier — finished drafts nobody has saved or discarded. A separate route
+        * on purpose: /api/attention is the list the watchdog rings by, and keeping this out of it

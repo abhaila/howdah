@@ -1,0 +1,50 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-115: Feature Canvas 1b — plan-feature takes a feature, and launches exactly once",
+    "work": "Linear ticket HOW-115: Feature Canvas 1b — plan-feature takes a feature, and launches exactly once (https://linear.app/<workspace>/issue/HOW-115). Read it in full with the Linear tools; its Acceptance list is the definition of done. Put \"HOW-115\" in the PR title. Parent HOW-109.\n\nDesign: docs/designs/feature-canvas.md — FC-4, FC-5, FCD-4, the Decision ledger rows R6, R10, R11, R13, R16, R18, the Implementation Tasks T8–T12 and Design Implementation Task DT6, and the 2026-12-13 note \"Boxes are drawn at the operator's level\". Read docs/designs/feature-canvas-s3.md (merged in #70) before you start: its \"What this means for the build\" section binds this ticket:\n- Slices name boxes the same way as the S3 tagging: `none` is allowed and valued, never forced; neighbours count.\n- The R11 eval's \"every bound box is covered by some slice\" must treat three cases as covered: a box reached only as a neighbour, an outside service (e.g. Slack, Codex), and a Before box the work leaves alone. Score the fixtures in reviser/eval/cases/plan-feature/ (written by #70) fairly under those rules.\n- The report prompt asks, for a `none` component, which lane it is: `none_kind` of `check` (tests and test stand-ins) or `internal` (helpers, wiring, docs, settings text); test rows give no neighbours. Include that change to implementation.report if it falls inside R10/R13's additive-proof boundary; if it does not, say so in the PR and leave it for PR 2.\n\nAlready merged and usable: HOW-114 (Features, Plan/Build), HOW-119 (Plan→Build→Plan data-loss fix), HOW-122 (#69: Start a run from a feature, `inputs.feature` = {\"id\",\"boxes\"} through the launch route, featureRunTag, \"Part of <feature>\" chip). Reuse HOW-122's feature input shape and parser — 1b's children must be tagged exactly the way HOW-122 tags a single run. Do not add a second way.\n\nOut of scope: the Feature co-pilot (HOW-123, docs/designs/feature-copilot.md — not on main yet; ignore it), the Where lens (PR 2), QA (3a/3b).\n\nThe plan-feature eval spends tokens; run it once before merge as the ticket says and put its result in the PR. A UI change is not done until tools/visual analyze.py reports STANDARDS: PASS and the captures were looked at."
+  },
+  "repo": {
+    "sha": "7ea76066f399ab7d67efd39c87f419035d721a76",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./cli/feature.test.ts ./core/feature.test.ts ./core/graph-spec.test.ts ./core/run-report.test.ts ./engine/executors/catalog.test.ts ./engine/executors/feature-claim.test.ts ./engine/executors/launch.test.ts ./engine/optional-inputs.test.ts ./graphs/builder.test.ts ./graphs/feature-additive.test.ts ./graphs/implement-slice.test.ts ./graphs/plan-feature.e2e.test.ts ./graphs/plan-feature.test.ts ./graphs/slice-plan.test.ts ./graphs/spec-equivalence.test.ts ./reviser/eval/plan-feature.eval.test.ts ./web/app/feature/feature-page.test.tsx ./web/app/feature/overlay.test.tsx ./web/feature-launch.test.ts ./web/feature.test.ts",
+    "fromCommit": {
+      "sha": "0c99e055cf40be726bba77ff527c18e1fbe09346",
+      "paths": [
+        "cli/feature.test.ts",
+        "core/feature.test.ts",
+        "core/graph-spec.test.ts",
+        "core/run-report.test.ts",
+        "engine/executors/catalog.test.ts",
+        "engine/executors/feature-claim.test.ts",
+        "engine/executors/launch.test.ts",
+        "engine/optional-inputs.test.ts",
+        "graphs/builder.test.ts",
+        "graphs/feature-additive.test.ts",
+        "graphs/implement-slice.test.ts",
+        "graphs/plan-feature.e2e.test.ts",
+        "graphs/plan-feature.test.ts",
+        "graphs/slice-plan.test.ts",
+        "graphs/spec-equivalence.test.ts",
+        "reviser/eval/plan-feature.eval.test.ts",
+        "web/app/feature/feature-page.test.tsx",
+        "web/app/feature/overlay.test.tsx",
+        "web/feature-launch.test.ts",
+        "web/feature.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxm6r9ad",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1; review rejected @2"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #71, commit 0c99e055cf40), run against the agent's tree",
+  "split": "heldout"
+}

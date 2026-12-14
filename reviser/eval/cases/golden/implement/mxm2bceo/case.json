@@ -1,0 +1,34 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-94: Reminders are swallowed while a viewer is open, and the Slack setting does nothing",
+    "work": "Linear ticket HOW-94: Reminders are swallowed while a viewer is open, and the Slack setting does nothing (https://linear.app/<workspace>/issue/HOW-94). Put \"HOW-94\" in the PR title and link the ticket in the PR body. Read the ticket in full with the Linear tools if you can; the essentials are below.\n\nIn plain words: while a Howdah tab is open, the operator gets one notification for a waiting run; if they dismiss it and walk away, no reminder ever comes. And the Slack webhook in Settings is saved but never used.\n\nProblem: `makeOsNotifier` (engine/attention.ts ~146-152) returns \"viewer\" for every ring, reminders included, while a viewer heartbeat is fresh; the browser never notifies again for an id it already saw (web/app/lib/attention-sound.ts ~51-54). `slackNotifier` (attention.ts ~161) is defined but in no notifier list (watchdog/check.ts, cli/main.ts ~232, engine/executors/claude.ts ~242). The setting lives at web/server.ts ~681 and web/app/settings.tsx ~393.\n\nFix:\n1. Only the first ring may defer to the viewer; reminders always go through the OS.\n2. The viewer acknowledges to the server that it showed a given record id; a record not acknowledged within N seconds is treated as missed and goes through the OS.\n3. Wire Slack as the escalation step: post to Slack when a record is still unacknowledged after M minutes and a webhook is set.\nKeep CLAUDE.md's attention invariants (durable before delivered; the watchdog rings after kill -9; notified_via recorded). Also fix the small related issue in the ticket's notes: attention records written with plain writeFileSync should be written to a temp file then renamed, and `pending()` should not throw on a torn record.\nOut of scope: snooze/shelving (step 4 in the ticket).\n\n## Done when\n- A test with a fresh viewer heartbeat still sends a reminder through the OS.\n- A test shows an unacknowledged record escalates to a Slack post when a webhook is set, and nothing is posted when none is set.\n- The viewer's acknowledgement is a write through the normal API guard (token, origin), and a test covers it.\n\n## Spike S3 (HOW-112): tag your work with the operator's boxes\nBefore this run started, the operator drew this ticket as a Feature in Howdah, from the ticket's \"In plain words\" paragraph alone. The boxes are what the operator sees and uses, not code modules. The drawing is below. The operator may not know the code; that is expected.\n\nIn the PR description, add a section titled exactly `## Where this sits (S3)` with a table: one row per component you changed or added (a file, or a cohesive group of files with one job; tests get their own rows). Columns:\n- Component: the file(s).\n- Box: the ONE box slug from the drawing it belongs to, or `none` when no drawn box honestly fits (wiring, tests, internals). Never force a component into the nearest box: `none` is a correct, valued answer.\n- Neighbours: box slugs this component calls or is called by across a box boundary (would show as `reused`), or `-`.\n- Why: one short sentence in plain words.\nThen one line: what share of the changed lines sit under `none`.\n\nDo this as part of the report and publish steps; it changes no code. It is measured afterwards by HOW-112.\n\n### The operator's drawing (feature how-94-tbkrv3, revision 1)\nGoal: making notifications useful. The drawing has a \"Before\" half and an \"After\" half; tag against whichever box honestly fits (an \"after\" box for new behaviour).\nBoxes (slug: name):\n- dashboard: Dashboard            (before)\n- runs: Runs                      (before)\n- to-be-runs: To be - Runs        (after)\n- notifications-centre: Notifications centre   (after)\n- to-be-dashboard: To be - Dashboard           (after)\n- slack: Slack                    (after)\nArrows: runs -> dashboard (link; \"Notifications\"); dashboard -> runs (\"Acknowledged / not acknowledged\"); to-be-runs -> notifications-centre; notifications-centre -> to-be-runs (\"Back and forth comms to runs\"); notifications-centre -> to-be-dashboard (\"Messages sent\"); to-be-dashboard -> notifications-centre (\"Acknowledged\"); notifications-centre -> slack (\"For urgent things when not responding slack is messaged\")."
+  },
+  "repo": {
+    "sha": "020b130c497af234f5b1a3260572c759b9fc14b0",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./engine/attention-escalation.test.ts ./engine/attention.test.ts ./web/app/attention-ack.test.ts ./web/attention.test.ts",
+    "fromCommit": {
+      "sha": "3b29da11878e28468e3f03992474d10c4b4ce559",
+      "paths": [
+        "engine/attention-escalation.test.ts",
+        "engine/attention.test.ts",
+        "web/app/attention-ack.test.ts",
+        "web/attention.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxm2bceo",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #68, commit 3b29da11878e), run against the agent's tree",
+  "split": "train"
+}

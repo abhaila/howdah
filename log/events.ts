@@ -22,6 +22,7 @@ import type { PromptId } from "../core/prompt-ids";
 import type { Harness } from "../core/graph";
 import type { TurnUsage } from "../adapter/events";
 import type { DriftItem, DriftOutcome } from "../map/drift";
+import type { InterventionKind } from "./intervention";
 
 /** fields the writer stamps on every event */
 export interface Stamped {
@@ -483,6 +484,12 @@ export type RunEvent =
       /** set when the run itself ended — may arrive days later as a follow-up write */
       terminal_outcome?: RunOutcome;
       error?: string;
+      /**
+       * HOW-100: on a TERMINAL outcome, every way the run was rescued (log/intervention.ts
+       * runInterventions) — `[]` is a clean run. Absent on verdict-only outcomes and on every
+       * log written before HOW-100, which read as UNKNOWN, never as clean.
+       */
+      interventions?: InterventionKind[];
     }
   | {
       type: "node-finished";

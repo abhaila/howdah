@@ -29,6 +29,11 @@
  * required — it is recorded on the proposal and in the prompt's provenance. The dialog follows
  * Reject's contract: it closes before the POST, and the reason survives a refusal.
  *
+ * HOW-100: an accepted proposal shows "Since accept" — success, reject loops and cost per
+ * version over clean runs, each with n and an interval (screens/since-accept.tsx); a pending one
+ * shows the current version's figures as the baseline it would be judged against. The feedback
+ * list says which entries this revision was built from and which an accepted revision retired.
+ *
  * The audit's "unexplained 502 in the console on /proposals" was not this screen and not a
  * proposals route: every request this screen makes was traced and answers 200. See the report
  * of this change for what it was.
@@ -54,6 +59,7 @@ import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
 import { CODE, Hint, KeyHints, LIST_HINTS, LoadError, Screen, Section, SplitScreen } from "./frame";
 import { Diff, FeedbackEntry, LINK, PRE } from "./prompts";
+import { SinceAccept } from "./since-accept";
 
 /** a fact about the proposal that changes what may be done with it; the refusal is shown whole */
 function Notice({ tone = "plain", slot, children }: { tone?: "error" | "plain"; slot: string; children: React.ReactNode }) {
@@ -306,10 +312,29 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
                 : <Hint>No eval case for this prompt yet. Cases are authored at first feedback, so judge the diff.</Hint>}
           </Section>
 
+          {current.status !== "rejected" && (
+            <SinceAccept id={current.id} from={current.base_version} proposed={current.proposed_version} accepted={current.status === "accepted"} />
+          )}
+
           <Section title="Feedback this answers" count={current.feedback.length}>
             {current.feedback.length === 0
               ? <Hint>No feedback on file for {current.id}.</Hint>
-              : <div className="flex flex-col">{current.feedback.map((f, i) => <FeedbackEntry key={i} f={f} />)}</div>}
+              : (
+                <div className="flex flex-col">
+                  {current.feedback.map((f, i) => (
+                    <div key={i} className="flex flex-col">
+                      <FeedbackEntry f={f} />
+                      {/* HOW-100: which entries this revision was built from, and which are retired */}
+                      {(f.drafted_from || f.addressed_by) && (
+                        <Hint className="pb-2">
+                          {f.drafted_from ? "This revision was drafted from this entry. " : ""}
+                          {f.addressed_by ? `Addressed by v${f.addressed_by.proposed_version ?? "?"}, accepted ${fmtWhen(f.addressed_by.accepted_at)} — the reviser no longer reads it.` : ""}
+                        </Hint>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
           </Section>
 
           {current.reflection && (
