@@ -38,6 +38,7 @@
  * elements it is about, any other park in parkSummary's words, and `history` — the SAME
  * `foldCopilotHistory` feature:scene publishes to the turn (D5).
  */
+import { selfCommand } from "../install/assets";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseOperatorAnswer, type OperatorAnswer } from "../core/answer";
@@ -188,7 +189,7 @@ export function copilotLaunchRequest(featureId: string, featureName: string, ope
 }
 
 const defaultSpawn = (argv: string[]) =>
-  void Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), ...argv], { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
+  void Bun.spawn(selfCommand(argv), { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
 
 /**
  * Question my drawing, Send, Skip, Show me and I drew it (D3, D7). `body.answer` absent is a

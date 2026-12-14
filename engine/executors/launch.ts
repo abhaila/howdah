@@ -50,6 +50,7 @@
  * for the same reason `ServerOpts.spawnRun` and `CommandExecutorOpts.prProbe` have one: the
  * real thing starts an engine that spends tokens, so a test must never reach it.
  */
+import { selfCommand } from "../../install/assets";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AttemptResult, ExecArgs, Executor } from "../run";
@@ -202,8 +203,8 @@ export function launchBuiltinExecutor(opts: LaunchBuiltinOpts = {}): Executor {
     if ("status" in child) return child;
     const base = child.base;
 
-    const cliEntry = opts.cliEntry ?? join(import.meta.dir, "..", "..", "cli", "main.ts");
-    const spawn = opts.spawn ?? ((argv: string[]) => void Bun.spawn(["bun", cliEntry, ...argv], { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref());
+    const command = (argv: string[]) => (opts.cliEntry === undefined ? selfCommand(argv) : ["bun", opts.cliEntry, ...argv]);
+    const spawn = opts.spawn ?? ((argv: string[]) => void Bun.spawn(command(argv), { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref());
     const overrides = started?.type === "run-started" ? started.overrides : undefined;
 
     const result: LaunchResult = { launched: [], skipped: [] };

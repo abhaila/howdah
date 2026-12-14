@@ -24,6 +24,8 @@ import { Language as TSLanguage, Parser, Query } from "web-tree-sitter";
 import { adaptersFor, readQuery } from "./adapters";
 import { Collector, field, kids, line, endLine, named, tsStringValue, type N } from "./ast";
 import { normType } from "./keys";
+import { join } from "node:path";
+import { isInstalled, packageDir } from "../install/assets";
 import { grammarPath, type GrammarOverrides } from "./languages";
 import type { FileFacts, Language, OwnerRef, UnparsedRegion } from "./types";
 import { cmpStr } from "./util";
@@ -805,7 +807,10 @@ export type ParseOutcome = { ok: true; facts: FileFacts } | { ok: false; reason:
 
 let initOnce: Promise<void> | undefined;
 function initRuntime(): Promise<void> {
-  initOnce ??= Parser.init();
+  // HOW-141: bundled into the binary, the runtime can no longer find its .wasm beside its own
+  // script, so it is told where the unpacked copy is
+  const dir = isInstalled() ? packageDir("web-tree-sitter") : null;
+  initOnce ??= dir === null ? Parser.init() : Parser.init({ locateFile: (name: string) => join(dir, name) });
   return initOnce;
 }
 

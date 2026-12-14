@@ -14,6 +14,7 @@
  *       (base_includes — the text the reviser saw is no longer what runs), or the revision
  *       changes the prompt's `{{> id }}` lines without being marked a fork
  */
+import { assetRoot } from "../install/assets";
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { inputKeys, type Graph } from "../core/graph";
@@ -31,7 +32,7 @@ export class PromptStoreError extends Error {}
 const FM = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/;
 
 export class PromptStore {
-  constructor(readonly dir: string = join(dirname(dirname(new URL(import.meta.url).pathname)), "prompts")) {}
+  constructor(readonly dir: string = join(assetRoot(), "prompts")) {}
 
   path(id: string): string {
     return join(this.dir, `${id}.md`);
