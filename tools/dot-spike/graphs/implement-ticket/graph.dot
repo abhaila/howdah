@@ -1,0 +1,87 @@
+// implement-ticket, written as DOT (HOW-105 spike). Compiles to the Graph graphs/implement-ticket.ts
+// builds today — pinned against graphs/fixtures/feature-shapes.json by ../../dot-spike.test.ts.
+//
+// Each agent step's file is front matter only: an empty body means "the shared library prompt
+// prompts/<id>.md", because the delivery.* and ticket.* prompts are shared with three other graphs.
+// Order in this file is meaning in two places: a step's conditional edges are tried top to bottom,
+// and the edge list keeps the order graphs/implement-ticket.ts declares.
+digraph "implement-ticket" {
+  description = "Deliver one ticket through reviewed implementation and a merged PR"
+  permission_mode = auto
+  inputs = "goal, work"
+  optional_inputs = "feature=, qa_case="
+
+  start [shape=Mdiamond]
+
+  // ---- the implementation half ----
+  create_worktree [worktree=create, writes="worktree.verify_command:text:sticky, worktree.preview_paths:text:sticky, worktree.setup_command:text:sticky, worktree.preview_command:text:sticky"]
+  "implementation.criteria"  [prompt="implementation.criteria.md", read_only=true, class=implementation]
+  "implementation.plan"      [prompt="implementation.plan.md", class=implementation]
+  "implementation.reproduce" [prompt="implementation.reproduce.md", class=implementation]
+  "implementation.implement" [prompt="implementation.implement.md", class=implementation]
+  "verify.run"               [run="verify:run", reads="repro", writes="verify.result:json:per-visit", class=implementation]
+  "implementation.evidence"  [run="evidence:screenshot", writes="evidence.items:json:per-visit", class=implementation]
+  "qa.replay"                [run="qa:replay", reads="qa_case", writes="qa.result:json:sticky", class=implementation]
+  "qa.run"                   [prompt="qa.run.md", changes_files=false, browser=true, class=implementation]
+  "implementation.local_review" [prompt="implementation.local_review.md", read_only=true, class=implementation]
+  "implementation.plan_review"  [prompt="implementation.plan_review.md", max_visits=3, changes_files=false, class=implementation]
+  "implementation.report"       [prompt="implementation.report.md", read_only=true, class=implementation]
+  "implementation.implement_review" [prompt="implementation.implement_review.md", class=implementation]
+
+  // ---- the delivery half ----
+  "delivery.publish"     [prompt="delivery.publish.md", max_visits=5, changes_files=false, class=delivery]
+  "delivery.auto_merge"  [run="pr:auto-merge", reads="publication_summary", class=delivery]
+  "delivery.probe_pr"    [run="probe:pr", reads="publication_summary", class=delivery,
+                          writes="pr.state:choice:per-visit:OPEN|MERGED|CLOSED|CONFLICTS|CI_FAILED|CHANGES_REQUIRED, pr.review_activity:json:per-visit"]
+  "delivery.address_reviews"   [prompt="delivery.address_reviews.md", changes_files=false, class=delivery]
+  "delivery.fix_ci"            [prompt="delivery.fix_ci.md", changes_files=false, class=delivery]
+  "delivery.resolve_conflicts" [prompt="delivery.resolve_conflicts.md", changes_files=false, class=delivery]
+  "delivery.review_repairs"    [prompt="delivery.review_repairs.md", read_only=true, class=delivery,
+                                reviews_work_of="delivery.resolve_conflicts, delivery.fix_ci, delivery.address_reviews, delivery.revise_repairs"]
+  "delivery.revise_repairs"    [prompt="delivery.revise_repairs.md", max_visits=3, class=delivery]
+  "delivery.repair_check" [run="repair:changed", reads="repair_summary", writes="repair.changed:boolean:per-visit", class=delivery]
+  "delivery.verify"       [run="verify:run", writes="verify.result", class=delivery]
+  "delivery.wait"         [wait="5m", class=delivery]
+
+  complete_ticket [prompt="complete_ticket.md"]
+  cleanup_merged  [worktree=remove, writes="worktree.clean:boolean:per-visit"]
+  cleanup_closed  [worktree=remove, writes="worktree.clean"]
+  complete        [shape=Msquare, outcome=success]
+  closed          [shape=Msquare, outcome=aborted]
+  cleanup_pending [shape=Msquare, outcome=failed, label="Worktree retained to preserve local work"]
+
+  // ---- edges ----
+  start -> create_worktree -> "implementation.criteria" -> "implementation.plan" -> "implementation.reproduce"
+  "implementation.reproduce" -> "implementation.implement" -> "verify.run" -> "implementation.evidence" -> "qa.replay"
+  "qa.replay" -> "qa.run" [condition="qa.result.status=pending"]
+  "qa.replay" -> "implementation.local_review"
+  "qa.run" -> "implementation.local_review"
+  "implementation.local_review" -> "implementation.plan_review" [condition="review_verdict=reject"]
+  "implementation.local_review" -> "implementation.report"      [condition="review_verdict=pass"]
+  "implementation.report" -> "delivery.publish"
+  "implementation.plan_review" -> "implementation.implement_review" -> "verify.run"
+
+  "delivery.publish" -> "delivery.auto_merge" -> "delivery.probe_pr"
+  "delivery.probe_pr" -> complete_ticket              [condition="pr.state=MERGED"]
+  "delivery.probe_pr" -> cleanup_closed               [condition="pr.state=CLOSED"]
+  "delivery.probe_pr" -> "delivery.resolve_conflicts" [condition="pr.state=CONFLICTS"]
+  "delivery.probe_pr" -> "delivery.address_reviews"   [condition="pr.state=CHANGES_REQUIRED"]
+  "delivery.probe_pr" -> "delivery.fix_ci"            [condition="pr.state=CI_FAILED"]
+  "delivery.probe_pr" -> "delivery.wait"
+
+  "delivery.address_reviews" -> "delivery.repair_check"
+  "delivery.fix_ci" -> "delivery.repair_check"
+  "delivery.resolve_conflicts" -> "delivery.repair_check"
+  "delivery.repair_check" -> "delivery.wait" [condition="repair.changed is false"]
+  "delivery.repair_check" -> "delivery.verify" -> "delivery.review_repairs"
+  "delivery.review_repairs" -> "delivery.revise_repairs" [condition="review_verdict=reject"]
+  "delivery.review_repairs" -> "delivery.publish"        [condition="review_verdict=pass"]
+  "delivery.revise_repairs" -> "delivery.publish"
+  "delivery.wait" -> "delivery.probe_pr"
+
+  complete_ticket -> cleanup_merged
+  cleanup_merged -> complete [condition="worktree.clean is true"]
+  cleanup_merged -> cleanup_pending
+  cleanup_closed -> closed   [condition="worktree.clean is true"]
+  cleanup_closed -> cleanup_pending
+}
