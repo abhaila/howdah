@@ -26,7 +26,7 @@ import { claudeExecutor } from "../engine/executors/claude";
 import { commandExecutor, readWorktreeRecord, worktreeExecutor } from "../engine/executors/worktree";
 import { approvalExecutor } from "../engine/executors/approval";
 import { createHowdahServer } from "../web/server";
-import { saveConfig, type HowdahConfig } from "../config/config";
+import { loadConfig, saveConfig, trackerFor, type HowdahConfig, type Tracker } from "../config/config";
 import type { LoggedEvent } from "../log/events";
 import { sliceRepo, SLICE_GOAL, SLICE_WORK } from "./slice-fixture";
 import { withApiToken } from "../web/test-token";
@@ -73,7 +73,7 @@ const TICKETS = { tickets: [ticketFor("api-handler", 41), ticketFor("api-route",
 
 type Turn = { match: string; outputs?: Record<string, unknown> };
 
-function e2e(turns: Turn[]) {
+function e2e(turns: Turn[], opts: { tracker?: Tracker } = {}) {
   const home = mkdtempSync(join(tmpdir(), "howdah-plan-e2e-"));
   process.env.HOWDAH_HOME = home;
   const script = join(home, "script.json");
@@ -83,7 +83,9 @@ function e2e(turns: Turn[]) {
 
   const { dir: repo } = sliceRepo();
   const webRepo = sliceRepo().dir;
-  saveConfig({ repos: { api: { path: repo }, web: { path: webRepo } }, folders: {} } satisfies HowdahConfig, home);
+  // HOW-143: with no `tracker` these are workspaces registered before the setting — linear
+  const tracked = opts.tracker ? { tracker: opts.tracker } : {};
+  saveConfig({ repos: { api: { path: repo, ...tracked }, web: { path: webRepo, ...tracked } }, folders: {} } satisfies HowdahConfig, home);
   const runsDir = join(home, "runs");
   const runDir = join(runsDir, RUN_ID);
   const spawned: string[][] = [];
@@ -95,7 +97,8 @@ function e2e(turns: Turn[]) {
       folderKind: "repo",
       promptsDir: PROMPTS,
       executors: {
-        worktree: worktreeExecutor({ reposDir: join(home, "repos") }),
+        // the tracker is read from this run's own config, as cli/main.ts wires it
+        worktree: worktreeExecutor({ reposDir: join(home, "repos"), trackerFor: (p) => trackerFor(loadConfig(home), p) }),
         command: commandExecutor({
           map: { workers: 0 },
           launch: {
@@ -230,5 +233,38 @@ describe("plan-feature E2E (fake-claude, real map, real worktree, real decisions
     // the planning worktree was scratch and is gone; the children's are their own business
     expect(existsSync(record.path)).toBe(false);
     expect(readWorktreeRecord(run.runDir)).toBeNull();
+  }, 120000);
+
+  // HOW-143: "A run with tracker `none` completes … plan-feature without mentioning Linear", and
+  // "plan-feature writes its slices into the run without filing anything"
+  test("HOW-143: with no issue tracker the plan launches its slices with nothing filed and no Linear anywhere", async () => {
+    const unfiled = (id: string) => ({ slice_id: id, identifier: id, url: "", title: `Slice ${id}` });
+    const run = e2e([
+      { match: "plan.slices", outputs: { "plan.slices": PLAN_V1 } },
+      { match: "tickets", outputs: { tickets: { tickets: [unfiled("api-route"), unfiled("api-handler")] } } },
+    ], { tracker: "none" });
+
+    expect(await run.engine().start(START)).toMatchObject(AWAITING);
+    expect((await run.web.decide(true, currentRound(run.events()))).status).toBe(200);
+    expect(await run.engine().resume()).toEqual({ state: "finished", outcome: "success" });
+
+    // create_worktree published the setting, and nothing else told the steps about a tracker
+    const created = run.events().find((e) => e.type === "node-finished" && e.node === "create_worktree");
+    expect(created?.type === "node-finished" && created.writes).toEqual({ "tracker.github": "", "tracker.none": "none" });
+
+    // the ticket step was told to file nothing, and no prompt this run sent names Linear
+    const prompts = sentPrompts(run.home);
+    const ticketStep = prompts.find((p) => p.includes("## The approval"))!;
+    expect(ticketStep).toContain("## This workspace has no issue tracker");
+    expect(ticketStep).toContain("File NOTHING.");
+    expect(prompts.filter((p) => /linear/i.test(p))).toEqual([]);
+
+    // both slices launched, under their own ids, with no url line and no tracker named
+    expect(run.spawned.map((a) => flag(a, "--id"))).toEqual([`${RUN_ID}--api-route`, `${RUN_ID}--api-handler`]);
+    expect(run.spawned.map((a) => flag(a, "--name"))).toEqual(["api-route Slice api-route", "api-handler Slice api-handler"]);
+    const work = inputOf(run.spawned[0]!, "work")!;
+    expect(work.split("\n").slice(0, 3)).toEqual(["api-route: Slice api-route", "", "build the api-route half"]);
+    for (const argv of run.spawned) expect(argv.join("\n")).not.toMatch(/linear|https?:\/\//i);
+    expect(run.events().filter((e) => e.type === "run-spawned")).toHaveLength(2);
   }, 120000);
 });

@@ -167,6 +167,8 @@ function engineFor(id: string, o: TicketOpts): EngineT {
         if (d.writes && "worktree.preview_paths" in d.writes) w["worktree.preview_paths"] = "/, /login, /sign-in-failed";
         // HOW-15: create_worktree also publishes the environment contract ("" when unset), as live.ts does
         for (const k of ["worktree.setup_command", "worktree.preview_command"]) if (d.writes && k in d.writes) w[k] = "";
+        // HOW-143: and the workspace's issue tracker — linear, as a workspace registered before the setting
+        for (const k of ["tracker.linear", "tracker.github", "tracker.none"]) if (d.writes && k in d.writes) w[k] = k === "tracker.linear" ? "linear" : "";
         return ok(w);
       },
       command: async (a) => {

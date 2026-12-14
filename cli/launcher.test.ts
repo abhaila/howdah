@@ -7,7 +7,7 @@ import { graphCatalog } from "../graphs/index";
 import { parseDuration } from "../engine/executors";
 import { readLog } from "../log/write";
 import { createHowdahServer, launchArgs } from "../web/server";
-import { parseRunArgs, splitVerifyFlag } from "./main";
+import { parseRunArgs, splitTrackerFlag, splitVerifyFlag, trackerCheck } from "./main";
 import { withApiToken } from "../web/test-token";
 
 // HOW-81: every write to the viewer carries its token, read from the shell it serves
@@ -287,14 +287,14 @@ describe("workspace --verify", () => {
     const added = await cli(base, "workspace", "add", "api", dir, "--verify", "bun test --bail");
     expect(added.code).toBe(0);
     expect(added.stdout).toContain("(verify: bun test --bail)");
-    expect(loadConfig(base).repos.api).toEqual({ path: dir, verifyCommand: "bun test --bail" });
+    expect(loadConfig(base).repos.api).toEqual({ path: dir, verifyCommand: "bun test --bail", tracker: "none" });
 
     expect((await cli(base, "workspace", "verify", "api", "./gradlew", "test")).code).toBe(0);
     expect(loadConfig(base).repos.api?.verifyCommand).toBe("./gradlew test");
 
     const cleared = await cli(base, "workspace", "verify", "api");
     expect(cleared.stdout).toContain("not-checked");
-    expect(loadConfig(base).repos.api).toEqual({ path: dir });
+    expect(loadConfig(base).repos.api).toEqual({ path: dir, tracker: "none" });
   });
 
   test("--verify on a Plain folder, or with no command, is refused and nothing is saved", async () => {
@@ -318,11 +318,11 @@ describe("workspace --verify", () => {
     const set = await cli(base, "workspace", "setup", "api", "bun", "install", "--frozen-lockfile");
     expect(set.code).toBe(0);
     expect(set.stdout).toContain('setup command for "api": bun install --frozen-lockfile');
-    expect(loadConfig(base).repos.api).toEqual({ path: dir, setupCommand: "bun install --frozen-lockfile" });
+    expect(loadConfig(base).repos.api).toEqual({ path: dir, setupCommand: "bun install --frozen-lockfile", tracker: "none" });
 
     const cleared = await cli(base, "workspace", "setup", "api");
     expect(cleared.stdout).toContain('cleared the setup command for "api" — build steps will not be told one');
-    expect(loadConfig(base).repos.api).toEqual({ path: dir });
+    expect(loadConfig(base).repos.api).toEqual({ path: dir, tracker: "none" });
 
     const plain = mkdtempSync(join(tmpdir(), "howdah-plain-"));
     expect((await cli(base, "workspace", "add", "notes", plain)).code).toBe(0);
@@ -333,6 +333,86 @@ describe("workspace --verify", () => {
 
     const usage = await cli(base, "workspace", "nonsense");
     expect(usage.stderr).toContain("setup <name> [<cmd>]");
+  });
+
+  // HOW-143: the issue tracker is set at `workspace add`; a new workspace has none
+  test("HOW-143: add stores the tracker (none unless told), `workspace tracker` shows and changes it", async () => {
+    const base = mkdtempSync(join(tmpdir(), "howdah-cfg-"));
+    const dir = gitRepo();
+    const added = await cli(base, "workspace", "add", "api", dir);
+    expect(added.stdout).toContain("(tracker: none)");
+    expect(loadConfig(base).repos.api).toEqual({ path: dir, tracker: "none" });
+    expect((await cli(base, "workspace", "tracker", "api")).stdout).toContain('tracker for "api": none');
+
+    const gh = gitRepo();
+    expect((await cli(base, "workspace", "add", "web", gh, "--tracker", "github")).stdout).toContain("(tracker: github)");
+    expect(loadConfig(base).repos.web).toEqual({ path: gh, tracker: "github" });
+
+    const set = await cli(base, "workspace", "tracker", "api", "linear");
+    expect(set.code).toBe(0);
+    expect(set.stdout).toContain('tracker for "api": linear');
+    expect(loadConfig(base).repos.api?.tracker).toBe("linear");
+
+    const bad = await cli(base, "workspace", "tracker", "api", "jira");
+    expect(bad.code).not.toBe(0);
+    expect(bad.stderr).toContain('unknown tracker "jira" — it is one of linear, github, none');
+    expect(loadConfig(base).repos.api?.tracker).toBe("linear");
+  });
+
+  test("HOW-143: a workspace registered before the setting reads as linear, and says it is not set", async () => {
+    const base = mkdtempSync(join(tmpdir(), "howdah-cfg-"));
+    const dir = gitRepo();
+    saveConfig({ repos: { old: { path: dir } }, folders: {} }, base);
+    const shown = await cli(base, "workspace", "tracker", "old");
+    expect(shown.code).toBe(0);
+    expect(shown.stdout).toContain('tracker for "old": linear (not set');
+    expect(loadConfig(base).repos.old).toEqual({ path: dir }); // reading it writes nothing
+  });
+
+  test("HOW-143: --tracker on a Plain folder, or with a value that is not one of the three, is refused", async () => {
+    const base = mkdtempSync(join(tmpdir(), "howdah-cfg-"));
+    const plain = mkdtempSync(join(tmpdir(), "howdah-plain-"));
+    const r = await cli(base, "workspace", "add", "notes", plain, "--tracker", "github");
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain("--tracker needs a git repo");
+    expect(loadConfig(base).folders.notes).toBeUndefined();
+
+    const bad = await cli(base, "workspace", "add", "api", gitRepo(), "--tracker", "jira");
+    expect(bad.code).not.toBe(0);
+    expect(bad.stderr).toContain('--tracker takes one of linear, github, none (got "jira")');
+    expect(loadConfig(base).repos.api).toBeUndefined();
+
+    expect((await cli(base, "workspace", "add", "notes", plain)).code).toBe(0);
+    const folder = await cli(base, "workspace", "tracker", "notes", "github");
+    expect(folder.code).not.toBe(0);
+    expect(folder.stderr).toContain("only a repo workspace has an issue tracker");
+  });
+
+  test("HOW-143: splitTrackerFlag lifts the flag from anywhere", () => {
+    expect(splitTrackerFlag(["add", "--tracker", "github", "api", "/p"])).toEqual({ rest: ["add", "api", "/p"], tracker: "github" });
+    expect(splitTrackerFlag(["list"])).toEqual({ rest: ["list"] });
+    expect(() => splitTrackerFlag(["add", "api", "/p", "--tracker"])).toThrow("--tracker takes one of linear, github, none");
+  });
+
+  test("HOW-143: doctor's tracker row — only github is checkable, and an unset one says it is the old default", () => {
+    const gh = { installed: true, loggedIn: true };
+    expect(trackerCheck("api", "none", gh)).toEqual(["repo api tracker", true, "none — the goal is the ticket; nothing is filed"]);
+    expect(trackerCheck("api", "linear", gh)[1]).toBe(true);
+    expect(trackerCheck("api", "linear", gh)[2]).toContain("cannot check that connection");
+    const unset = trackerCheck("api", undefined, gh);
+    expect(unset[1]).toBe(true);
+    expect(unset[2]).toContain("linear (not set");
+    expect(unset[2]).toContain("howdah workspace tracker api linear|github|none");
+    expect(trackerCheck("api", "github", gh)).toEqual(["repo api tracker", true, "github — issues are read and filed through `gh`"]);
+    const out = trackerCheck("api", "github", { installed: true, loggedIn: false });
+    expect(out[1]).toBe(false);
+    expect(out[2]).toContain("gh auth login");
+    const missing = trackerCheck("api", "github", { installed: false, loggedIn: false });
+    expect(missing[1]).toBe(false);
+    expect(missing[2]).toContain("not on PATH");
+    const bad = trackerCheck("api", "jira", gh);
+    expect(bad[1]).toBe(false);
+    expect(bad[2]).toContain("linear, github, none");
   });
 
   test("splitVerifyFlag lifts the flag from anywhere", () => {

@@ -13,6 +13,7 @@ import { improveCodebase } from "./improve-codebase";
 import { Engine, type AttemptResult } from "../engine/run";
 import type { VerifyResult } from "../core/verify";
 import { replayState } from "../engine/replay";
+import { trackerFacts } from "../core/tracker";
 
 const PROMPTS = join(dirname(import.meta.dir), "prompts");
 const ok = (writes: Record<string, unknown> = {}): AttemptResult => ({ status: "succeeded", writes });
@@ -30,7 +31,7 @@ describe("improve-codebase verifies and keeps a contract (HOW-84)", () => {
       maxSteps: 40,
       executors: {
         worktree: async ({ nodeId }) =>
-          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
+          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...trackerFacts("linear") }),
         command: async ({ nodeId }) =>
           nodeId === "delivery.auto_merge"
             ? ok()
@@ -113,7 +114,7 @@ describe("improve-codebase caps a repair loop per cycle (HOW-108)", () => {
       maxSteps: 200,
       executors: {
         worktree: async ({ nodeId }) =>
-          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
+          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...trackerFacts("linear") }),
         command: async ({ nodeId }) => {
           if (nodeId === "delivery.auto_merge") return ok();
           if (nodeId === "delivery.repair_check") return ok({ "repair.changed": true });
@@ -184,7 +185,7 @@ function cycleScript(cycles: number) {
   let probes = 0;
   return {
     worktree: async ({ nodeId }: { nodeId: string }) =>
-      ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
+      ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...trackerFacts("linear") }),
     command: async ({ nodeId }: { nodeId: string }) => {
       if (nodeId === "delivery.auto_merge") return ok();
       if (nodeId === "delivery.repair_check") return ok({ "repair.changed": true });

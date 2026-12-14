@@ -61,6 +61,7 @@ import { normalizeRunName } from "../../core/run-name";
 import { CHILD_GRAPH_INPUT, STACKED_GRAPH, stackedGraphName, type DepRef } from "../../core/stack";
 import { describeDep, planFeatureOf, validateSlicePlan, type LaunchResult, type Slice, type SlicePlan, type SliceTicket } from "../../graphs/slice-plan";
 import { featureInput, featureRunTag } from "../../core/feature";
+import { TRACKER_NONE_KEY } from "../../core/tracker";
 import type { Registry } from "../../graphs/registry";
 import type { LoggedEvent } from "../../log/events";
 
@@ -300,6 +301,7 @@ function precheck(
   if (!validated.ok) return failed(`the approved plan in "${PLAN_KEY}" is not launchable: ${validated.errors.join("; ")}`);
   const plan = validated.plan;
 
+  const noTracker = typeof reads[TRACKER_NONE_KEY] === "string" && (reads[TRACKER_NONE_KEY] as string).trim() !== "";
   const tickets = readTickets(reads[TICKETS_KEY]);
   if (!tickets) return failed(`"${TICKETS_KEY}" is not { "tickets": [ { "slice_id", "identifier", "url" }, … ] } — nothing was launched`);
 
@@ -312,7 +314,9 @@ function precheck(
   for (const t of tickets) {
     if (!ids.has(t.slice_id)) return failed(`ticket ${t.identifier || "(unnamed)"} names slice "${t.slice_id}", which is not in the approved plan — nothing was launched`);
     if (!t.identifier.trim()) return failed(`the ticket for slice "${t.slice_id}" has no identifier — nothing was launched`);
-    if (!t.url.trim()) return failed(`ticket ${t.identifier} (slice "${t.slice_id}") has no url — nothing was launched`);
+    // HOW-143: a workspace with no issue tracker files nothing, so its "tickets" have no url —
+    // accepted only when the step was really told so (`tracker.none`, from create_worktree)
+    if (!t.url.trim() && !noTracker) return failed(`ticket ${t.identifier} (slice "${t.slice_id}") has no url — nothing was launched`);
   }
 
   const targets: Target[] = [];
@@ -462,7 +466,8 @@ function childGoal(slice: Slice, plan: SlicePlan): string {
  * "Ticket:", so this is the ticket, not a summary of one.
  */
 function childWork(slice: Slice, ticket: SliceTicket, plan: SlicePlan): string {
-  const parts = [`${ticket.identifier}: ${ticket.title ?? slice.title}`, ticket.url, "", slice.work, "", `How to verify:\n${slice.verify}`];
+  // HOW-143: with no tracker there is no url to print, and no blank line where one would be
+  const parts = [`${ticket.identifier}: ${ticket.title ?? slice.title}`, ...(ticket.url.trim() ? [ticket.url] : []), "", slice.work, "", `How to verify:\n${slice.verify}`];
   if (slice.depends_on.length)
     parts.push(
       "",

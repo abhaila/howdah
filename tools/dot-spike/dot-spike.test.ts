@@ -4,9 +4,9 @@
  * The equivalence is checked against what graphs/spec-equivalence.test.ts pins TODAY, read
  * straight from its fixtures and never regenerated:
  *   quick-task        fixtures/pre-spec-shapes.json      (unchanged since the B1 conversion)
- *   implement-ticket  fixtures/environment-shapes.json   (its shape moved on purpose in
- *                     HOW-115/117, then HOW-15's environment contract; spec-equivalence holds
- *                     it against that sibling today)
+ *   implement-ticket  fixtures/tracker-shapes.json       (its shape moved on purpose in
+ *                     HOW-115/117, then HOW-15's environment contract, then HOW-143's optional
+ *                     issue tracker; spec-equivalence holds it against that sibling today)
  * and the pre-spec fixture's own hash is re-asserted so "never regenerated" is checked here too.
  */
 import { describe, expect, test } from "bun:test";
@@ -26,7 +26,7 @@ const PROMPTS = join(REPO, "prompts");
 const FIXTURES = join(REPO, "graphs", "fixtures");
 const PRE_SPEC_TEXT = readFileSync(join(FIXTURES, "pre-spec-shapes.json"), "utf8");
 const PRE_SPEC = JSON.parse(PRE_SPEC_TEXT);
-const ENVIRONMENT_SHAPES = JSON.parse(readFileSync(join(FIXTURES, "environment-shapes.json"), "utf8"));
+const TRACKER_SHAPES = JSON.parse(readFileSync(join(FIXTURES, "tracker-shapes.json"), "utf8"));
 
 const compile = (name: string) => compileGraphDir(join(import.meta.dir, "graphs", name), { promptsDir: PROMPTS, root: REPO });
 const shape = (spec: GraphSpec) => JSON.parse(JSON.stringify(shapeOf(buildGraph(spec))));
@@ -49,9 +49,9 @@ describe("the converted graphs compile to the Graph spec-equivalence pins today"
     expect(bodies["quick-task.work"]).toBe(splitFrontMatter(readFileSync(join(PROMPTS, "quick-task.work.md"), "utf8")).body);
   });
 
-  test("implement-ticket: shape equals environment-shapes.json, and validates", () => {
+  test("implement-ticket: shape equals tracker-shapes.json, and validates", () => {
     const { spec } = compile("implement-ticket");
-    expect({ "implement-ticket": shape(spec) }).toEqual({ "implement-ticket": ENVIRONMENT_SHAPES["implement-ticket"] });
+    expect({ "implement-ticket": shape(spec) }).toEqual({ "implement-ticket": TRACKER_SHAPES["implement-ticket"] });
     expect(() => buildGraph(spec).validate()).not.toThrow();
   });
 

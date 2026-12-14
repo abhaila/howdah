@@ -23,6 +23,7 @@ import type { LoggedEvent } from "../log/events";
 import { saveConfig, type HowdahConfig } from "../config/config";
 import { sliceRepo, commitAll, SLICE_GOAL, SLICE_WORK } from "./slice-fixture";
 import { LAUNCH_PRODUCES, LAUNCH_READS, type WorkspaceLookup } from "../engine/executors/launch";
+import { trackerFacts, type Tracker } from "../core/tracker";
 
 const PROMPTS = join(dirname(import.meta.dir), "prompts");
 const ok = (writes: Record<string, unknown> = {}): AttemptResult => ({ status: "succeeded", writes });
@@ -63,6 +64,8 @@ interface Script {
   /** the planning worktree is dirty, so cleanup refuses to remove it */
   dirtyWorktree?: boolean;
   workspaces?: WorkspaceLookup;
+  /** HOW-143: the workspace's issue tracker, as create_worktree publishes it (default linear) */
+  tracker?: Tracker;
 }
 
 function planRun(script: Script = {}) {
@@ -95,7 +98,8 @@ function planRun(script: Script = {}) {
     featureClaim: { featuresDir: join(home, "features") },
   });
   const worktree: Executor = async ({ nodeId }) =>
-    ok(nodeId === "cleanup" ? { "worktree.clean": !script.dirtyWorktree } : {});
+    // HOW-143: create_worktree publishes the workspace's tracker as the two keys this graph reads
+    ok(nodeId === "cleanup" ? { "worktree.clean": !script.dirtyWorktree } : { "tracker.github": trackerFacts(script.tracker ?? "linear")["tracker.github"], "tracker.none": trackerFacts(script.tracker ?? "linear")["tracker.none"] });
   const engine = () =>
     new Engine(planFeature, {
       dir: runDir, cwd: repo, folderKind: "repo", promptsDir: PROMPTS,
@@ -180,7 +184,8 @@ describe("the graph itself", () => {
     expect(tickets?.kind === "agent" && tickets.requires?.approvalOf).toBe("plan.approve");
     const launch = planFeature.def.nodes["runs.launch"];
     expect(launch?.kind === "command" && launch.run).toBe("runs:launch");
-    expect(launch?.kind === "command" && launch.reads).toEqual(["plan.slices", "tickets"]);
+    // HOW-143: and `tracker.none`, so a ticket with no url is launchable only where nothing is filed
+    expect(launch?.kind === "command" && launch.reads).toEqual(["plan.slices", "tickets", "tracker.none"]);
   });
 
   /**
@@ -362,5 +367,27 @@ describe("the launcher's refusals park the run with nothing half-launched", () =
     expect((result as { reason: string }).reason).toContain('slice "web-delete" was approved but no ticket was raised for it');
     expect(run.spawned).toEqual([]);
     expect(run.events().some((e) => e.type === "run-spawned")).toBe(false);
+  }, 60000);
+
+  // HOW-143: a "ticket" with no url is what a workspace with NO tracker returns — and only there
+  test("HOW-143: unfiled tickets launch when the workspace has no tracker, and are refused when it has one", async () => {
+    const unfiled = { tickets: PLAN.slices.map((s) => ({ slice_id: s.id, identifier: s.id, url: "", title: s.title })) };
+
+    const none = planRun({ tickets: unfiled, tracker: "none" });
+    await none.engine().start(INPUTS);
+    approve(none.runDir);
+    expect(await none.engine().resume()).toEqual({ state: "finished", outcome: "success" });
+    expect(none.spawned.map((a) => flag(a, "--id"))).toEqual(["plan-run--api-delete", "plan-run--web-delete"]);
+    const tickets = none.prompts.find((p) => p.node === "tickets.create")!.prompt;
+    expect(tickets).toContain("File NOTHING.");
+    expect(none.prompts.filter((p) => /linear/i.test(p.prompt)).map((p) => p.node)).toEqual([]);
+
+    const linear = planRun({ tickets: unfiled });
+    await linear.engine().start(INPUTS);
+    approve(linear.runDir);
+    const refused = await linear.engine().resume();
+    expect(refused).toMatchObject({ state: "parked", node: "runs.launch", code: "attempt-failed" });
+    expect((refused as { reason: string }).reason).toContain('ticket api-delete (slice "api-delete") has no url');
+    expect(linear.spawned).toEqual([]);
   }, 60000);
 });

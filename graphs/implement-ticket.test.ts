@@ -16,11 +16,12 @@ import type { VerifyResult } from "../core/verify";
 import type { Graph } from "../core/graph";
 import { reconstructRender } from "../prompts/library";
 import { templateReads } from "../core/template-refs";
-import { renderNode } from "./feature-renders";
+import { pinnedBody, renderNode } from "./feature-renders";
 import { implementSlice } from "./implement-slice";
 import { improveCodebase } from "./improve-codebase";
 import { implementStacked } from "./implement-stacked";
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, expandIncludes, renderTemplate, splitFrontMatter } from "../core/template";
+import { trackerFacts } from "../core/tracker";
 
 const VERIFY_PASS: VerifyResult = { outcome: "pass", command: "bun test", exit_code: 0, commit: "abc123", dirty: false, output_tail: "12 pass" };
 
@@ -38,7 +39,7 @@ interface Script {
   repairReview?: () => "pass" | "reject";
   pr?: () => PrState;
   /** HOW-15: what create_worktree publishes from the workspace config (default: every key "") */
-  env?: Partial<Record<"worktree.verify_command" | "worktree.preview_paths" | "worktree.setup_command" | "worktree.preview_command", string>>;
+  env?: Partial<Record<"worktree.verify_command" | "worktree.preview_paths" | "worktree.setup_command" | "worktree.preview_command" | "tracker.linear" | "tracker.github" | "tracker.none", string>>;
 }
 
 /** stub every executor kind; agent prompts are recorded per `node@visit` */
@@ -48,7 +49,7 @@ function engineFor(dir: string, script: Script, prompts: Map<string, string>, ex
     promptsDir: PROMPTS,
     ...extra,
     executors: {
-      worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...script.env }),
+      worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...trackerFacts("linear"), ...script.env }),
       // verify, the evidence capture, the repair check and the probe are the command steps; each
       // publishes its own fact. HOW-75: every stubbed repair "changed" something, so the loops
       // below go round through review_repairs and publish as they always did
@@ -190,15 +191,23 @@ describe("the PR description discloses the harness's own test run (HOW-113)", ()
     expect(second).toContain("f1x0113");
   });
 
-  test("v6 is v5 plus exactly the new section — nothing else in the prompt moved", () => {
+  test("v6 is v5 plus exactly the new section — nothing else in the prompt moved (and v7 is v6 to a linear workspace)", () => {
     const body = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n/, "");
     const v5 = readFileSync(join(import.meta.dir, "fixtures", "delivery.publish.v5.md"), "utf8");
-    const v6 = readFileSync(join(PROMPTS, "delivery.publish.md"), "utf8");
+    const v7 = readFileSync(join(PROMPTS, "delivery.publish.md"), "utf8");
     expect(v5).toContain("version: 5\n");
-    expect(v6).toContain("version: 6\n");
+    expect(v7).toContain("version: 7\n");
+    // HOW-143: v7 wraps the two Linear sentences in `tracker.linear` blocks and adds GitHub
+    // twins. As a linear workspace renders it — that block's body kept, the others gone — it
+    // is v6's text, which is what the v5 comparison below was written against
+    const asLinear = (text: string) =>
+      text.replace(/\{\{#if context\.tracker\.linear\}\}([\s\S]*?)\{\{\/if\}\}/g, "$1").replace(/\{\{#if context\.tracker\.(github|none)\}\}[\s\S]*?\{\{\/if\}\}/g, "");
+    expect(body(v7)).toContain("{{#if context.tracker.linear}}");
+    const v6 = asLinear(body(v7));
+    expect(v6).not.toContain("tracker.");
     const section = /\n## The harness's own test run\n[\s\S]*?beside the findings\.\n/;
-    expect(body(v6)).toMatch(section);
-    expect(body(v6).replace(section, "")).toBe(body(v5));
+    expect(v6).toMatch(section);
+    expect(v6.replace(section, "")).toBe(body(v5));
   });
 
   test("a run that pinned v5 still reconstructs VERIFIED from its own pinned copy", async () => {
@@ -218,7 +227,7 @@ describe("the PR description discloses the harness's own test run (HOW-113)", ()
     expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true, text: sent });
   });
 
-  test("implement-stacked's publish pins the section through its include of delivery.publish@6", async () => {
+  test("implement-stacked's publish pins the section through its include of delivery.publish@7", async () => {
     const { implementStacked } = await import("./implement-stacked");
     const dir = tmp();
     const engine = new Engine(implementStacked, {
@@ -227,7 +236,7 @@ describe("the PR description discloses the harness's own test run (HOW-113)", ()
     });
     await engine.start({ ...INPUTS, deps: "[]" });
     const startedEv = engine.log.read().find((e) => e.type === "run-started");
-    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["stacked.publish_qa"]).toMatchObject({ "delivery.publish": 6 });
+    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["stacked.publish_qa"]).toMatchObject({ "delivery.publish": 7 });
     const pinned = readFileSync(join(dir, "prompts", "stacked.publish_qa.md"), "utf8");
     expect(pinned).toContain("## The harness's own test run\n");
     expect(pinned).toContain("\n{{ context.verify.result }}\n");
@@ -573,6 +582,60 @@ describe("HOW-15: the build step is told the workspace's environment contract, f
       expect([g.def.name, writers]).toEqual([g.def.name, [["create_worktree", "worktree"]]]);
       const reader = g.def.nodes["implementation.implement"] as { reads?: string[] };
       expect([g.def.name, reader.reads?.slice(-3)]).toEqual([g.def.name, ["worktree.verify_command", "worktree.setup_command", "worktree.preview_command"]]);
+    }
+  });
+});
+
+// HOW-143: "A run with tracker `none` completes implement-ticket … without mentioning Linear";
+// "`github` reads and creates issues through `gh`"; "`linear` renders exactly as before"
+describe("HOW-143: the workspace's issue tracker reaches the prompts as context", () => {
+  const TRACKER_STEPS = ["implementation.plan", "delivery.publish", "complete_ticket"];
+  async function finished(tracker: "linear" | "github" | "none") {
+    const dir = tmp();
+    const prompts = new Map<string, string>();
+    const engine = engineFor(dir, { localReview: () => "pass", pr: () => "MERGED", env: trackerFacts(tracker) }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    return { dir, prompts, events: engine.log.read() };
+  }
+
+  test("none: the whole run finishes and no prompt it sent names Linear or a ticketing tool", async () => {
+    const { dir, prompts, events } = await finished("none");
+    expect([...prompts.entries()].filter(([, text]) => /linear|gh issue/i.test(text)).map(([k]) => k)).toEqual([]);
+    expect(prompts.get("implementation.plan@1")).toContain("This workspace has no issue tracker: the goal and work scope above are the whole ticket");
+    expect(prompts.get("complete_ticket@1")).toContain("there is no ticket record to update");
+    // the setting is context, not a suffix: it is in context_read and the prompt reconstructs
+    for (const node of TRACKER_STEPS) {
+      const render = events.find((e): e is Extract<LoggedEvent, { type: "prompt-rendered" }> => e.type === "prompt-rendered" && e.node === node)!;
+      expect([node, render.context_read["tracker.none"]]).toEqual([node, "none"]);
+      expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true, text: prompts.get(`${node}@1`) });
+    }
+  });
+
+  test("github: the ticket is read, cited and closed through `gh`, and Linear is never named", async () => {
+    const { prompts } = await finished("github");
+    expect(prompts.get("implementation.plan@1")).toContain("read the issue with `gh issue view <number> --comments`");
+    expect(prompts.get("delivery.publish@1")).toContain("When the work scope identifies an existing GitHub issue, read it with `gh issue view <number> --comments`");
+    expect(prompts.get("complete_ticket@1")).toContain("`gh issue close <number> --comment`");
+    expect([...prompts.values()].some((text) => /linear/i.test(text))).toBe(false);
+  });
+
+  test("linear: the prompts say what they said before the setting, and nothing about the other two", async () => {
+    const { prompts } = await finished("linear");
+    expect(prompts.get("delivery.publish@1")).toContain("When the work scope identifies an existing Linear ticket, read that ticket and, where useful, the broader Linear project it belongs to");
+    expect(prompts.get("implementation.plan@1")).toContain("For ticket-based work, read the identified ticket.\n\nPlan the changes");
+    expect(prompts.get("complete_ticket@1")).toContain("Mark the supplied ticket done using its tracker’s workflow.\n\nIf the ticket is already complete");
+    expect([...prompts.values()].some((text) => /gh issue|no issue tracker/.test(text))).toBe(false);
+  });
+
+  test("only create_worktree publishes the tracker, and a step declares exactly the keys its prompt names", () => {
+    for (const g of [implementTicket, implementSlice, improveCodebase, implementStacked]) {
+      const writers = Object.entries(g.def.nodes).filter(([, n]) => "writes" in n && n.writes && Object.keys(n.writes).some((k) => k.startsWith("tracker."))).map(([id, n]) => [id, n.kind]);
+      expect([g.def.name, writers]).toEqual([g.def.name, [["create_worktree", "worktree"]]]);
+      for (const [id, n] of Object.entries(g.def.nodes)) {
+        if (n.kind !== "agent") continue;
+        const named = templateReads(pinnedBody(n.prompt)).filter((k) => k.startsWith("tracker."));
+        expect([g.def.name, id, (n.reads ?? []).filter((k: string) => k.startsWith("tracker.")).sort()]).toEqual([g.def.name, id, named]);
+      }
     }
   });
 });

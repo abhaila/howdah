@@ -132,6 +132,18 @@
  * graph with the environment additions taken away, so their siblings stay byte-identical. A
  * later change to one of the four moves its entry in environment-shapes.json.
  *
+ * HOW-143 DID NOT TOUCH THIS FIXTURE, NOR ANY SIBLING ABOVE. The optional issue tracker reaches
+ * implement-ticket, implement-stacked, improve-codebase, implement-slice and plan-feature:
+ * create_worktree also publishes `tracker.linear` / `tracker.github` / `tracker.none` (plan-feature:
+ * the last two), and the steps whose prompts speak about a tracker read them — delivery.publish,
+ * implementation.plan, complete_ticket, tickets.create, and runs.launch (`tracker.none` only).
+ * Their current shapes are pinned in the sibling `fixtures/tracker-shapes.json`; that entry with
+ * exactly the additions declared in graphs/tracker-additions.ts taken away must equal each
+ * graph's PREVIOUS pin — environment-shapes.json (ticket, stacked, improve-codebase,
+ * implement-slice), feature-shapes.json (plan-feature). Every earlier check compares against the
+ * graph with the tracker additions taken away, so those siblings stay byte-identical. A later
+ * change to one of the five moves its entry in tracker-shapes.json.
+ *
  * HOW-130 MOVED `question-feature`'s ENTRY in later-shapes.json: feature.scene publishes `copilot.answer` and copilot.turn reads it (the
  * levels check's evidence), which is also the declared change that moves an old co-pilot to a new
  * generation (D7). The pre-spec fixture is untouched.
@@ -146,6 +158,7 @@ import { createHash } from "node:crypto";
 import { FEATURE_BORN, FEATURE_GRAPHS, stripFeatureAdditions } from "./feature-additions";
 import { CYCLE_BUDGET_GRAPHS, stripCycleBudgetAdditions } from "./cycle-budget-additions";
 import { ENVIRONMENT_GRAPHS, isEnvironmentGraph, stripEnvironmentAdditions } from "./environment-additions";
+import { TRACKER_GRAPHS, isTrackerGraph, stripTrackerAdditions } from "./tracker-additions";
 
 type Shape = ReturnType<typeof shapeOf>;
 const BEFORE_TEXT = readFileSync(join(import.meta.dir, "fixtures", "pre-spec-shapes.json"), "utf8");
@@ -163,6 +176,10 @@ const isFeatureBorn = (name: string) => (FEATURE_BORN as readonly string[]).incl
 const ENVIRONMENT_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "environment-shapes.json"), "utf8")) as Record<string, Shape>;
 /** a graph's shape with HOW-15's declared additions taken away — what the earlier pins describe */
 const beforeEnvironment = (name: string, shape: Shape): Shape => (isEnvironmentGraph(name) ? stripEnvironmentAdditions(name, shape) : shape);
+/** HOW-143: the five graphs the optional issue tracker reaches, as they are now */
+const TRACKER_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "tracker-shapes.json"), "utf8")) as Record<string, Shape>;
+/** a graph's shape with HOW-143's declared additions taken away — what every earlier pin describes */
+const beforeTracker = (name: string, shape: Shape): Shape => (isTrackerGraph(name) ? stripTrackerAdditions(name, shape) : shape);
 
 describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", () => {
   test("every graph's compiled shape still matches the pre-conversion snapshot", () => {
@@ -180,6 +197,7 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       if (isFeatureGraph(name)) continue; // HOW-115: held below against the sibling fixture
       if (isCycleBudgetGraph(name)) continue; // HOW-108: likewise
       if (isEnvironmentGraph(name)) continue; // HOW-15: likewise
+      if (isTrackerGraph(name)) continue; // HOW-143: likewise
       expect({ [name]: shapeOf(g) }).toEqual({ [name]: before });
     }
   });
@@ -196,7 +214,7 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       expect({ [name]: JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) }).toEqual({ [name]: FEATURE_SHAPES[name]! });
     }
     for (const name of FEATURE_GRAPHS) {
-      const now = beforeEnvironment(name, JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape);
+      const now = beforeEnvironment(name, beforeTracker(name, JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape));
       expect({ [name]: now }).toEqual({ [name]: FEATURE_SHAPES[name]! });
       expect({ [name]: stripFeatureAdditions(name, FEATURE_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
       // and the declaration is not vacuous: the sibling really differs from the old entry
@@ -207,7 +225,7 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
   test("HOW-108: improve-codebase matches its sibling fixture, and differs from the old one by exactly the declared additions", () => {
     expect(Object.keys(CYCLE_BUDGET_SHAPES).sort()).toEqual([...CYCLE_BUDGET_GRAPHS].sort());
     for (const name of CYCLE_BUDGET_GRAPHS) {
-      const now = beforeEnvironment(name, JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape);
+      const now = beforeEnvironment(name, beforeTracker(name, JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape));
       expect({ [name]: now }).toEqual({ [name]: CYCLE_BUDGET_SHAPES[name]! });
       expect({ [name]: stripCycleBudgetAdditions(name, CYCLE_BUDGET_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
       expect(Bun.deepEquals(CYCLE_BUDGET_SHAPES[name], BEFORE[name])).toBe(false);
@@ -228,11 +246,23 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
     const previous = (name: string): Shape =>
       (FEATURE_SHAPES[name] ?? CYCLE_BUDGET_SHAPES[name] ?? BEFORE[name])!;
     for (const name of ENVIRONMENT_GRAPHS) {
-      const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
+      const now = beforeTracker(name, JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape);
       expect({ [name]: now }).toEqual({ [name]: ENVIRONMENT_SHAPES[name]! });
       expect({ [name]: stripEnvironmentAdditions(name, ENVIRONMENT_SHAPES[name]!) }).toEqual({ [name]: previous(name) });
       // and the declaration is not vacuous: the sibling really differs from the previous pin
       expect(Bun.deepEquals(ENVIRONMENT_SHAPES[name], previous(name))).toBe(false);
+    }
+  });
+
+  test("HOW-143: the five tracker graphs match their sibling fixture, and differ from their previous pin by exactly the declared additions", () => {
+    expect(Object.keys(TRACKER_SHAPES).sort()).toEqual([...TRACKER_GRAPHS].sort());
+    const previous = (name: string): Shape => (ENVIRONMENT_SHAPES[name] ?? FEATURE_SHAPES[name])!;
+    for (const name of TRACKER_GRAPHS) {
+      const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
+      expect({ [name]: now }).toEqual({ [name]: TRACKER_SHAPES[name]! });
+      expect({ [name]: stripTrackerAdditions(name, TRACKER_SHAPES[name]!) }).toEqual({ [name]: previous(name) });
+      // and the declaration is not vacuous: the sibling really differs from the previous pin
+      expect(Bun.deepEquals(TRACKER_SHAPES[name], previous(name))).toBe(false);
     }
   });
 

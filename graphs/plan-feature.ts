@@ -13,12 +13,12 @@
  * | Node             | Kind                                   | Reads                                                   | Writes (scope)                                  |
  * |------------------|----------------------------------------|---------------------------------------------------------|-------------------------------------------------|
  * | feature.check_claim | command `feature:check-claim` (HOW-115) | feature                                              | — (parks `feature-unclaimed` without a claim)   |
- * | create_worktree  | worktree `create`                      | —                                                       | —                                               |
+ * | create_worktree  | worktree `create`                      | —                                                       | tracker.github, tracker.none (sticky, HOW-143)  |
  * | map.extract      | command `map:extract`, maxVisits 5     | goal, work (+ pending redesign messages)                | map.base, map.neighbourhood (sticky); plan.feedback is ENGINE-OWNED here (D22) |
  * | plan.propose     | agent, readOnly (plan mode, enforced)  | goal, work, map.base, map.neighbourhood, plan.feedback, feature | plan.slices (per-visit) — a SlicePlan, validated by validateProposal |
  * | plan.approve     | approval                               | plan.slices, map.base                                   | plan.approval (per-visit), plan.feedback (sticky) |
- * | tickets.create   | agent, maxVisits 2, requires approval  | goal, work, plan.slices, plan.approval, feature         | tickets (sticky)                                |
- * | runs.launch      | command `runs:launch`, maxVisits 3     | plan.slices, tickets                                    | launched (sticky)                               |
+ * | tickets.create   | agent, maxVisits 2, requires approval  | goal, work, plan.slices, plan.approval, feature, tracker.github, tracker.none | tickets (sticky) — with no tracker it files nothing and returns each slice under its own id |
+ * | runs.launch      | command `runs:launch`, maxVisits 3     | plan.slices, tickets, tracker.none                      | launched (sticky)                               |
  * | cleanup          | worktree `remove`                      | —                                                       | worktree.clean (per-visit)                      |
  *
  * It is `implement-slice`'s proven shape with a different proposal and a different ending, and
@@ -76,6 +76,12 @@ export interface PlanFeatureCtx {
   tickets: { tickets: SliceTicket[] };
   launched: LaunchResult;
   "worktree.clean": boolean;
+  /**
+   * HOW-143: the workspace's issue tracker, published by create_worktree — "" unless it is
+   * GitHub Issues / there is none. Neither set is Linear, which the ticket step's own text covers.
+   */
+  "tracker.github": string;
+  "tracker.none": string;
 }
 
 const sticky = { scope: "sticky" } as const;
@@ -131,7 +137,9 @@ export const planFeature = defineGraph<PlanFeatureCtx>({
     // HOW-115 (R18): a plan given a feature runs only if the feature's log claimed this run's id
     // (claimAndLaunchPlan); with no feature it publishes nothing and routes on
     "feature.check_claim": { kind: "command", run: "feature:check-claim", reads: ["feature"], writes: {}, class: "plan" },
-    create_worktree: { kind: "worktree", action: "create" },
+    // HOW-143: publishes the workspace's tracker as the two keys this graph's steps read (the
+    // ticket step's existing text IS the linear case, so nothing here reads tracker.linear)
+    create_worktree: { kind: "worktree", action: "create", writes: { "tracker.github": sticky, "tracker.none": sticky } },
 
     "map.extract": {
       kind: "command",
@@ -162,7 +170,7 @@ export const planFeature = defineGraph<PlanFeatureCtx>({
       kind: "agent",
       prompt: "plan.tickets",
       requires: { approvalOf: "plan.approve" },
-      reads: ["goal", "work", "plan.slices", "plan.approval", "feature"],
+      reads: ["goal", "work", "plan.slices", "plan.approval", "feature", "tracker.github", "tracker.none"],
       writes: { tickets: sticky },
       maxVisits: 2,
       class: "tickets",
@@ -170,7 +178,8 @@ export const planFeature = defineGraph<PlanFeatureCtx>({
     "runs.launch": {
       kind: "command",
       run: "runs:launch",
-      reads: ["plan.slices", "tickets"],
+      // HOW-143: with no tracker nothing was filed, so a ticket without a url is launchable
+      reads: ["plan.slices", "tickets", "tracker.none"],
       writes: { launched: sticky },
       maxVisits: 3,
       class: "tickets",

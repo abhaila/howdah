@@ -93,6 +93,13 @@ export interface ImproveCodebaseCtx {
   "worktree.setup_command": string;
   /** HOW-15: the workspace's preview (start-the-app) command ("" when none), published by create_worktree */
   "worktree.preview_command": string;
+  /**
+   * HOW-143: the workspace's issue tracker, published by create_worktree — exactly one of the
+   * three holds the tracker's name and the other two are "" (core/tracker.ts)
+   */
+  "tracker.linear": string;
+  "tracker.github": string;
+  "tracker.none": string;
   "evidence.items": unknown;
   acceptance: unknown;
 }
@@ -138,6 +145,10 @@ export const spec: GraphSpec = {
     // HOW-15: the environment contract the build step is told, from the workspace config
     { key: "worktree.setup_command", kind: "text", scope: "sticky" },
     { key: "worktree.preview_command", kind: "text", scope: "sticky" },
+    // HOW-143: the workspace's issue tracker, one key non-empty — the prompts' {{#if}} blocks read them
+    { key: "tracker.linear", kind: "text", scope: "sticky" },
+    { key: "tracker.github", kind: "text", scope: "sticky" },
+    { key: "tracker.none", kind: "text", scope: "sticky" },
     { key: "evidence.items", kind: "json", scope: "per-visit" },
     // sticky across a cycle; each cycle's criteria step opens a fresh one for the new work
     { key: "acceptance", kind: "json", scope: "sticky" },
@@ -146,9 +157,9 @@ export const spec: GraphSpec = {
     { id: "discover", kind: "agent", prompt: "discover", reads: ["goal"], writes: ["discovery", "work"] },
     { id: "idle_wait", kind: "wait", duration: "30m" },
     // HOW-84: publishes the verify command and preview paths the criteria step asks about
-    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths", "worktree.setup_command", "worktree.preview_command"] },
+    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths", "worktree.setup_command", "worktree.preview_command", "tracker.linear", "tracker.github", "tracker.none"] },
 
-    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
+    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work", "tracker.github", "tracker.none"], writes: ["implementation_plan"], class: impl },
     // HOW-84: the default-FAIL contract, opened from the plan — read-only, since only a read-only
     // node may write `acceptance` (core/graph.ts validate)
     { id: "implementation.criteria", kind: "agent", prompt: "ticket.acceptance", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
@@ -165,7 +176,7 @@ export const spec: GraphSpec = {
     // v2, shared with implement-ticket
     // HOW-84: reads `acceptance`, so it discloses the rows still failing (suffix v11, HOW-72)
     // HOW-113: reads `verify.result` too, so the PR description states the harness's own test run
-    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance", "verify.result"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
+    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance", "verify.result", "tracker.linear", "tracker.github", "tracker.none"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
     // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
     { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)

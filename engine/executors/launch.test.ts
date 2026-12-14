@@ -400,6 +400,22 @@ describe("nothing is launched until everything checks out", () => {
       .toContain("ticket HOW-31 (slice \"add-endpoint\") has no url");
   });
 
+  test("HOW-143: with no tracker a ticket needs no url, and the child's work prints none — an identifier is still required", async () => {
+    const reads = { "plan.slices": { feature: "f", slices: [slice()] }, tickets: { tickets: [ticket({ identifier: "add-endpoint", url: "" })] } };
+    // the step must have been TOLD there is no tracker: an empty key is the refusal as before
+    expect(await refuses({ ...reads, "tracker.none": "" })).toContain("has no url");
+    const h = harness();
+    const r = await h.run({ ...reads, "tracker.none": "none" });
+    expect(r.status).toBe("succeeded");
+    expect(h.spawned).toHaveLength(1);
+    const argv = h.spawned[0]!;
+    const work = argv.find((a) => a.startsWith("work="))!;
+    expect(work.split("\n").slice(0, 2)).toEqual([`work=add-endpoint: ${ticket().title ?? slice().title}`, ""]);
+    expect(work).not.toMatch(/linear/i);
+    expect(await refuses({ ...reads, "tracker.none": "none", tickets: { tickets: [ticket({ identifier: "", url: "" })] } }))
+      .toContain('the ticket for slice "add-endpoint" has no identifier');
+  });
+
   test("tickets that are not the declared shape are refused rather than half-read", async () => {
     expect(await refuses({ "plan.slices": { feature: "f", slices: [slice()] }, tickets: "HOW-31" })).toContain("is not {");
     expect(await refuses({ "plan.slices": { feature: "f", slices: [slice()] }, tickets: { tickets: [{ identifier: "HOW-31" }] } })).toContain("is not {");

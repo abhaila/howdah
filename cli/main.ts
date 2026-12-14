@@ -47,7 +47,7 @@ import { graphCatalog } from "../graphs/index";
 import { loadRegistry, catalogOf } from "../graphs/registry";
 import { materialiseBodies } from "../graphs/builder";
 import { promptSearchPath } from "../graphs/local";
-import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, setupCommandFor, setSetupCommand, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
+import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, setupCommandFor, setSetupCommand, trackerFor, setTracker, isTracker, TRACKERS, type Tracker, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
 import { loadTuning } from "../config/tuning";
 import { normalizeRunName } from "../core/run-name";
 import { newRunId } from "../core/run-id";
@@ -92,6 +92,8 @@ function executors() {
         previewFor: (repoPath) => previewFor(loadConfig(base), repoPath),
         // HOW-15: the setup command the build steps are told, read lazily like verify
         setupCommandFor: (repoPath) => setupCommandFor(loadConfig(base), repoPath),
+        // HOW-143: the workspace's issue tracker, published by create_worktree as `tracker.*`
+        trackerFor: (repoPath) => trackerFor(loadConfig(base), repoPath),
         // HOW-55: read per attempt, so an opt-in applies to the next agent, not the next runner
         inheritsUserSettings: (path) => inheritsUserSettings(loadConfig(base), path),
         // HOW-80: read per attempt, like HOW-55's opt-in
@@ -175,6 +177,35 @@ export function splitVerifyFlag(argv: string[]): { rest: string[]; verify?: stri
   const value = argv[i + 1]?.trim();
   if (!value) throw new Error("--verify needs a command (quote it if it has spaces)");
   return { rest: [...argv.slice(0, i), ...argv.slice(i + 2)], verify: value };
+}
+
+/** HOW-143: lift `--tracker <linear|github|none>` out of a `workspace` argv; anything else is an error naming the three. */
+export function splitTrackerFlag(argv: string[]): { rest: string[]; tracker?: Tracker } {
+  const i = argv.indexOf("--tracker");
+  if (i < 0) return { rest: argv };
+  const value = argv[i + 1]?.trim();
+  if (!isTracker(value)) throw new Error(`--tracker takes one of ${TRACKERS.join(", ")}${value ? ` (got "${value}")` : ""}`);
+  return { rest: [...argv.slice(0, i), ...argv.slice(i + 2)], tracker: value };
+}
+
+/**
+ * HOW-143: doctor's row for one repo workspace's issue tracker — [name, pass, detail]. `stored`
+ * is config.json's own value, so an absent one can be told from `linear`. Only `github` is
+ * something Howdah can check: its agents use `gh`, which must be installed and logged in. Linear
+ * is reached through each agent's own Linear tools, which no local command can ask about, and
+ * the row says so rather than passing in silence.
+ */
+export function trackerCheck(name: string, stored: unknown, gh: { installed: boolean; loggedIn: boolean }): [string, boolean, string] {
+  const row = `repo ${name} tracker`;
+  const change = `change it with \`howdah workspace tracker ${name} ${TRACKERS.join("|")}\``;
+  if (stored === undefined)
+    return [row, true, `linear (not set — the default for a workspace registered before the setting existed; ${change})`];
+  if (!isTracker(stored)) return [row, false, `unknown tracker ${JSON.stringify(stored)} — it is one of ${TRACKERS.join(", ")}; ${change}`];
+  if (stored === "none") return [row, true, "none — the goal is the ticket; nothing is filed"];
+  if (stored === "linear") return [row, true, "linear — agents reach it through their own Linear tools; Howdah cannot check that connection"];
+  if (!gh.installed) return [row, false, "github — but `gh` is not on PATH; agents read and file issues through it"];
+  if (!gh.loggedIn) return [row, false, "github — but `gh` is not logged in; run `gh auth login`"];
+  return [row, true, "github — issues are read and filed through `gh`"];
 }
 
 export function parseRunArgs(argv: string[]) {
@@ -594,8 +625,12 @@ export async function doctorCommand(): Promise<boolean> {
   checks.push(["HOWDAH_HOME", true, base]);
   checks.push(["config", existsSync(join(base, "config.json")), join(base, "config.json")]);
   checks.push(["runs dir", existsSync(runsDir), runsDir]);
+  // HOW-143: asked once, and only when some workspace's tracker is GitHub Issues
+  let ghAuth: boolean | undefined;
+  const ghLoggedIn = () => (ghAuth ??= gh !== null && probe(["gh", "auth", "status"]) !== null);
   for (const [name, r] of Object.entries(config.repos)) {
     checks.push([`repo ${name}`, existsSync(r.path), r.path]);
+    checks.push(trackerCheck(name, (r as { tracker?: unknown }).tracker, { installed: gh !== null, loggedIn: r.tracker === "github" && ghLoggedIn() }));
     // HOW-39: a diagnostics command whose binary is missing fails after every opted-in edit
     if (r.diagnosticsCommand) {
       const problem = diagnosticsCommandProblem(r.diagnosticsCommand, (bin) => Bun.which(bin), existsSync);
@@ -631,7 +666,7 @@ export function setupCommand(): void {
   console.log("");
   console.log("Next:");
   console.log("  howdah doctor");
-  console.log('  howdah workspace add <name> <path> [--verify "<test command>"]');
+  console.log('  howdah workspace add <name> <path> [--verify "<test command>"] [--tracker linear|github|none]');
   console.log("  howdah up");
 }
 
@@ -890,7 +925,9 @@ if (import.meta.main) {
     }
     else if (verb === "workspace") {
       // HOW-12: `--verify <cmd>` may sit anywhere after the action; it is lifted out first
-      const { rest: positional, verify } = splitVerifyFlag(rest);
+      // HOW-143: and so is `--tracker <linear|github|none>`
+      const { rest: afterVerify, verify } = splitVerifyFlag(rest);
+      const { rest: positional, tracker } = splitTrackerFlag(afterVerify);
       const [action, name, rawPath] = positional;
       const config = loadConfig(base);
       if (action === "add" && name && rawPath) {
@@ -899,12 +936,14 @@ if (import.meta.main) {
         if (config.repos[name] || config.folders[name]) throw new Error(`workspace "${name}" already exists`);
         const probe = Bun.spawnSync(["git", "-C", p, "rev-parse", "--is-inside-work-tree"], { stdout: "pipe", stderr: "pipe" });
         if (probe.exitCode === 0 && new TextDecoder().decode(probe.stdout).trim() === "true") {
-          config.repos[name] = { path: p, ...(verify ? { verifyCommand: verify } : {}) };
-          console.log(`registered repo "${name}" → ${p}${verify ? ` (verify: ${verify})` : ""}`);
+          // HOW-143: a new workspace says which tracker it has — none unless told otherwise
+          config.repos[name] = { path: p, ...(verify ? { verifyCommand: verify } : {}), tracker: tracker ?? "none" };
+          console.log(`registered repo "${name}" → ${p}${verify ? ` (verify: ${verify})` : ""} (tracker: ${tracker ?? "none"})`);
         } else {
           // a Plain folder gets no worktree, so verify:run could never run there — say so
           // rather than store a command nothing will read
           if (verify) throw new Error(`--verify needs a git repo, and ${p} is not one (it would register as a Plain folder)`);
+          if (tracker) throw new Error(`--tracker needs a git repo, and ${p} is not one (it would register as a Plain folder)`);
           config.folders[name] = { path: p };
           console.log(`registered folder "${name}" → ${p} (not a git repo — Plain workspace)`);
         }
@@ -912,8 +951,20 @@ if (import.meta.main) {
       } else if (action === "add-github" && name) {
         const { registerGithubRepo } = await import("../config/github");
         const r = registerGithubRepo(config, name);
+        if (tracker) setTracker(config, r.name, tracker);
         saveConfig(config, base);
-        console.log(`registered repo "${r.name}" → ${r.path} (${r.cloned ? "cloned" : "existing clone"}, default ${r.defaultBranch})`);
+        console.log(`registered repo "${r.name}" → ${r.path} (${r.cloned ? "cloned" : "existing clone"}, default ${r.defaultBranch}, tracker: ${tracker ?? "none"})`);
+      } else if (action === "tracker" && name) {
+        // HOW-143: set an existing repo's issue tracker; with no value, print the one in effect
+        const value = positional[2] ?? tracker;
+        if (value !== undefined) {
+          setTracker(config, name, value);
+          saveConfig(config, base);
+        } else if (!config.repos[name]) setTracker(config, name, "linear"); // throws the unknown / Plain folder refusal
+        const repo = config.repos[name]!;
+        console.log(repo.tracker === undefined
+          ? `tracker for "${name}": linear (not set — the default for a workspace registered before the setting existed)`
+          : `tracker for "${name}": ${trackerFor(config, repo.path)}`);
       } else if (action === "verify" && name) {
         // HOW-12: set (or, with no command, clear) an existing repo's verify command
         setVerifyCommand(config, name, positional.slice(2).join(" ") || verify);
@@ -978,7 +1029,7 @@ if (import.meta.main) {
         console.log(`removed "${name}"`);
       } else if (action === "list" || action === undefined) {
         console.log(JSON.stringify({ repos: config.repos, folders: config.folders }, null, 2));
-      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] | verify <name> [<cmd>] | setup <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>" --qa-ready-timeout <ms>] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
+      } else throw new Error('usage: howdah workspace add <name> <path> [--verify "<cmd>"] [--tracker linear|github|none] | tracker <name> [linear|github|none] | verify <name> [<cmd>] | setup <name> [<cmd>] | diagnostics <name> [<cmd>] | package-check <name> [<cmd>] | preview <name> [<cmd> --paths /,/x --ready-when "<js>" --qa-ready-timeout <ms>] | user-settings <name> on|off | add-github <owner/name> | remove <name> | list');
     }
     else if (verb === "feature") {
       // HOW-114 (FC-1, R16): a Feature is born here or from the viewer's New feature, through

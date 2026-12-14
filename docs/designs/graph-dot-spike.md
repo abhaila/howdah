@@ -19,12 +19,12 @@ and no fixture was regenerated or edited.
 | Graph | Compared against | Result |
 |---|---|---|
 | `quick-task` | `graphs/fixtures/pre-spec-shapes.json["quick-task"]` | `shapeOf` deep-equal; `validate()` passes; no blocking `specProblems`; the inline body is byte-identical to `prompts/quick-task.work.md` |
-| `implement-ticket` | `graphs/fixtures/environment-shapes.json["implement-ticket"]` | `shapeOf` deep-equal; `validate()` passes; the parsed spec deep-equals `graphs/implement-ticket.ts`'s `spec`, edge for edge in the same order (field descriptions and field order aside); probe_pr routes all five PR states where spec-equivalence says |
+| `implement-ticket` | `graphs/fixtures/tracker-shapes.json["implement-ticket"]` | `shapeOf` deep-equal; `validate()` passes; the parsed spec deep-equals `graphs/implement-ticket.ts`'s `spec`, edge for edge in the same order (field descriptions and field order aside); probe_pr routes all five PR states where spec-equivalence says |
 
 `implement-ticket` is compared against the **sibling** fixture on purpose. Its shape moved after
 `pre-spec-shapes.json` was frozen (HOW-115 and HOW-117 feature additions, then HOW-15's
-environment contract). spec-equivalence holds it against `environment-shapes.json` today, and so
-does this spike. The test also re-checks the pre-spec
+environment contract, then HOW-143's optional issue tracker). spec-equivalence holds it against
+`tracker-shapes.json` today, and so does this spike. The test also re-checks the pre-spec
 fixture's sha256 (`62659ca9…`), the same hash spec-equivalence pins.
 
 ## The format as built

@@ -19,6 +19,7 @@ import { CODE_CHANGING_REPAIRS, deliveryGraph, type PrState } from "./delivery";
 import { shapeOf } from "./spec-shape";
 import { stripFeatureAdditions } from "./feature-additions";
 import { stripEnvironmentAdditions } from "./environment-additions";
+import { stripTrackerAdditions } from "./tracker-additions";
 import { GRAPHS } from "./index";
 import { Engine, resolveAgentConfig, type AttemptResult, type Executor } from "../engine/run";
 import { approvalExecutor } from "../engine/executors/approval";
@@ -31,6 +32,7 @@ import type { LoggedEvent } from "../log/events";
 import { EventLog } from "../log/write";
 import type { SliceDrift } from "../engine/slice-map";
 import type { BaseSnapshot } from "../engine/slice-decision";
+import { trackerFacts } from "../core/tracker";
 import {
   sliceRepo, applyEdits, commitAll, implementedV2, GHOSTS_V1, GHOSTS_V2, API_TS, DELETE_USER_TS, DELETE_ROUTE, DELETE_FETCH, SLICE_GOAL, SLICE_WORK,
 } from "./slice-fixture";
@@ -145,7 +147,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
     //   HOW-15  did NOT move it either: the environment contract's additions (create_worktree's
     //           two new writes, implementation.implement's two new reads) are declared in
     //           graphs/environment-additions.ts and taken away too
-    const s = JSON.stringify(sortDeep(stripFeatureAdditions("implement-ticket", stripEnvironmentAdditions("implement-ticket", shapeOf(implementTicket)))));
+    //   HOW-143 did NOT move it either: the optional issue tracker's additions (create_worktree's
+    //           three `tracker.*` writes, and the reads on plan, publish and complete_ticket) are
+    //           declared in graphs/tracker-additions.ts and taken away first
+    const s = JSON.stringify(sortDeep(stripFeatureAdditions("implement-ticket", stripEnvironmentAdditions("implement-ticket", stripTrackerAdditions("implement-ticket", shapeOf(implementTicket))))));
     expect(createHash("sha256").update(s).digest("hex")).toBe("6fd95c99adce0f601fd38c8025a67e421c25c248c32bd86aa5ca0c93c954e347");
   });
 ;
@@ -265,7 +270,7 @@ function sliceRun(script: Script) {
   });
   const worktree: Executor = async ({ nodeId }) => {
     if (nodeId === "create_worktree") script.onCreate?.(repo);
-    return ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": script.verifyCommand ?? "", "worktree.setup_command": "", "worktree.preview_command": "" });
+    return ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": script.verifyCommand ?? "", "worktree.setup_command": "", "worktree.preview_command": "", ...trackerFacts("linear") });
   };
   const engine = (): Engine => {
     const e: Engine = new Engine(implementSlice, {
