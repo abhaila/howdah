@@ -171,3 +171,39 @@ describe("sceneText (CP-2)", () => {
     expect(sceneText(state, null, resolvePicture(state, null), [])).toContain("Nothing has been drawn yet.");
   });
 });
+
+describe("HOW-130 reproduction: understanding levels are earned only from the operator's typed words (CP-4, D5, R6b)", () => {
+  const good = { question: "Who finds out when Slack is down?", about: ["box-1"], kind: "failure-owner" };
+  const typed = "Billing retries the charge three times, then emails the customer";
+  const reads = (current: Record<string, { level: number; quote: string }> = {}, answer: unknown = { kind: "answer", typed, drawn: "a note in the drawing" }) => ({
+    "feature.scene": { element_ids: ["box-1", "arrow-1"], slugs: ["billing", "slack"] },
+    "copilot.history": { levels: current, exchanges: [], skipped: [], answered: true, asked_kinds: [] },
+    "copilot.answer": answer,
+  });
+  const check = (levels: unknown, r: Record<string, unknown> = reads()) =>
+    copilotTurnProblem({ "copilot.turn": { ...good, levels }, "copilot.question": good.question }, r);
+
+  test("a level on a bound box, quoted from the typed answer, one step from unrated, is accepted", () => {
+    expect(check([{ slug: "billing", level: 1, quote: "retries the charge three times" }])).toBeNull();
+    expect(check([{ slug: "billing", level: 3, quote: "then emails the customer" }], reads({ billing: { level: 2, quote: "x" } }))).toBeNull();
+  });
+
+  test("the three rules still refuse: a forged quote, a quote from the drawn part, an unbound slug, a two-step move", () => {
+    expect(check([{ slug: "billing", level: 1, quote: "Billing refunds instantly" }])).not.toBeNull();
+    expect(check([{ slug: "billing", level: 1, quote: "a note in the drawing" }])).not.toBeNull();
+    expect(check([{ slug: "ledger", level: 1, quote: "retries the charge" }])).not.toBeNull();
+    expect(check([{ slug: "billing", level: 2, quote: "retries the charge" }])).not.toBeNull();
+  });
+
+  test("asCopilotTurn keeps a turn's levels, and the history folds the latest accepted level per slug across generations", () => {
+    const lv = (visit: number, levels: unknown[]) =>
+      ev({ type: "node-finished", node: "copilot.turn", visit, status: "succeeded", writes: { "copilot.turn": { ...good, levels }, "copilot.question": good.question } });
+    expect(asCopilotTurn({ ...good, levels: [{ slug: "billing", level: 1, quote: "retries" }] })?.levels).toEqual([{ slug: "billing", level: 1, quote: "retries" }]);
+    const h = foldCopilotHistory([
+      gen(1, [started(), lv(1, [{ slug: "billing", level: 1, quote: "retries the charge" }])]),
+      gen(2, [started(), lv(1, [{ slug: "billing", level: 2, quote: "emails the customer" }, { slug: "slack", level: 1, quote: "pages on-call" }])]),
+    ]);
+    expect(h.levels.billing).toMatchObject({ level: 2, quote: "emails the customer" });
+    expect(h.levels.slack).toMatchObject({ level: 1, quote: "pages on-call" });
+  });
+});
