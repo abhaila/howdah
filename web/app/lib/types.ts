@@ -28,3 +28,33 @@ export interface GhRepoDto { nameWithOwner: string; name: string; defaultBranch:
 
 /** accept/reject/redraft changed the queue — the sidebar's pending count must follow */
 export const PROPOSALS_CHANGED = "howdah:proposals-changed";
+
+/** HOW-77: GET /api/harnesses — web/harnesses.ts `HarnessesView`, the one verdict doctor prints */
+export interface HarnessStatusRowDto {
+  name: string;
+  tier: "core" | "optional" | "internal";
+  binary: string;
+  installed: boolean | null;
+  version?: string;
+  auth: "in" | "out" | "unknown" | "not-probed";
+  login: string;
+  usable: boolean;
+  reason?: string;
+  allowance?: { state: "ok" | "exhausted" | "unreachable" | "unavailable"; remaining?: number; resets_at?: string; limit_type?: string; run: string; ts: string };
+}
+export interface HarnessOverrideDto {
+  graph: string;
+  node: string | null;
+  harness: string;
+  valid: boolean;
+  graphExists: boolean;
+}
+export interface HarnessesDto {
+  checked_at: string;
+  harnesses: HarnessStatusRowDto[];
+  default: { configured?: string; env?: string; effective: string };
+  chain: { configured?: string[]; effective: string[] };
+  overrides: HarnessOverrideDto[];
+  resolution: { id: string; label: string; detail: string }[];
+  reviewer_note: string;
+}

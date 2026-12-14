@@ -183,7 +183,7 @@ describe("Settings", () => {
   test("sections, each under a heading that is not uppercase", async () => {
     serve(reads);
     const el = await mount(<Settings />);
-    expect([...el.querySelectorAll("section[data-section] h2")].map((h) => h.textContent)).toEqual(["Editor", "Notifications and sound", "Keyboard", "Integrations", "Workspaces2"]);
+    expect([...el.querySelectorAll("section[data-section] h2")].map((h) => h.textContent)).toEqual(["Editor", "Notifications and sound", "Keyboard", "Harnesses", "Integrations", "Workspaces2"]);
     for (const h of el.querySelectorAll("h2")) expect(h.className).not.toContain("uppercase");
   });
 
@@ -300,6 +300,139 @@ describe("Settings", () => {
     expect([...el.querySelectorAll("button")].filter((b) => b.className.includes("bg-primary")).map((b) => b.textContent!.replace(/(Ctrl S|⌘S)$/, "").trim())).toEqual(["Save"]);
     await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ...MOD, bubbles: true, cancelable: true })); await new Promise((r) => setTimeout(r, 20)); });
     expect(calls.filter((c) => c.method === "PUT" && c.url === "/api/settings")).toHaveLength(1);
+  });
+});
+
+// HOW-77: from Settings alone — see codex isn't logged in, set the default to claude, turn the
+// fallback off, clear a stray tuning.json override — with no JSON hand-editing.
+describe("Settings → Harnesses (HOW-77)", () => {
+  const WS = { repos: [], folders: [] };
+  const row = (name: string, extra: Record<string, unknown>) => ({ name, tier: "core", binary: name, installed: true, auth: "in", login: `${name} login`, usable: true, ...extra });
+  const STATUS = {
+    checked_at: "2026-12-14T10:00:00Z",
+    harnesses: [
+      row("claude", { version: "2.1.300 (Claude Code)", login: "claude auth login", allowance: { state: "ok", remaining: 0.4, limit_type: "five_hour", run: "run-7", ts: "2026-12-14T09:00:00Z" } }),
+      row("codex", { version: "codex-cli 0.162.1", auth: "out", usable: false, reason: "not logged in — run `codex login`" }),
+      row("cursor", { tier: "optional", binary: "cursor-agent", installed: false, auth: "unknown", usable: false, reason: "not on PATH — install cursor-agent" }),
+      row("opencode", { tier: "internal", installed: null, auth: "not-probed", usable: false, reason: "runs through the claude executor; not probed on its own" }),
+    ],
+    default: { effective: "claude" },
+    chain: { configured: ["claude", "codex"], effective: ["claude", "codex"] },
+    overrides: [{ graph: "draft", node: "doc.draft", harness: "codex", valid: true, graphExists: false }],
+    resolution: [
+      { id: "a", label: "SENTINEL-ONE", detail: "first detail" },
+      { id: "b", label: "SENTINEL-TWO", detail: "second detail" },
+      { id: "c", label: "SENTINEL-THREE", detail: "third detail" },
+    ],
+    reviewer_note: "REVIEWER-NOTE",
+  };
+  const reads = () => ({
+    "/api/settings": { editorCommand: "code", chime: false, typesafeApiKeyState: "unset", fallbackChain: ["claude", "codex"] },
+    "/api/workspaces": WS,
+    "/api/github/repos": [],
+    "/api/harnesses": STATUS,
+    "PUT /api/settings": { ok: true },
+    "DELETE /api/harnesses/overrides": { ok: true },
+  });
+  const section = (el: HTMLElement) => el.querySelector("section[data-section='Harnesses']") as HTMLElement;
+  const box = (el: HTMLElement, label: string) => [...section(el).querySelectorAll("label")].find((l) => l.textContent === label)!.parentElement!.querySelector("input") as HTMLInputElement;
+  const lastPut = (calls: Call[]) => calls.filter((c) => c.method === "PUT" && c.url === "/api/settings").at(-1)?.body as any;
+
+  test("codex is not logged in, and the row says the exact command; status is fetched once on open", async () => {
+    const calls = serve(reads());
+    const el = await mount(<Settings />);
+    const codex = section(el).querySelector("[data-harness='codex']")!;
+    expect(codex.querySelector("[data-slot='auth']")!.textContent).toBe("Not logged in");
+    expect(codex.querySelector("[data-slot='login']")!.textContent).toBe("codex login");
+    expect(button(codex as HTMLElement, "Copy the codex login command")).toBeDefined();
+    expect(section(el).querySelector("[data-harness='claude'] [data-slot='auth']")!.textContent).toBe("Logged in");
+    expect(section(el).querySelector("[data-harness='claude'] [data-slot='allowance']")!.textContent).toContain("40% left");
+    expect(section(el).querySelector("[data-harness='cursor']")!.textContent).toContain("Not on PATH — install cursor-agent");
+    expect(calls.filter((c) => c.url.startsWith("/api/harnesses"))).toHaveLength(1);
+    await act(async () => { button(section(el), "Re-check")!.click(); });
+    expect(calls.some((c) => c.url === "/api/harnesses?recheck=1")).toBe(true);
+  });
+
+  test("set the default to claude: Save PUTs defaultHarness", async () => {
+    const calls = serve(reads());
+    const el = await mount(<Settings />);
+    const select = section(el).querySelector("select")!;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Built-in (claude)", "claude", "codex — not logged in", "cursor — not installed"]);
+    await act(async () => { select.value = "claude"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { button(el, /^Save/)!.click(); });
+    expect(lastPut(calls)).toMatchObject({ defaultHarness: "claude" });
+    expect("fallbackChain" in lastPut(calls)).toBe(false); // unchanged fields are not sent
+  });
+
+  test("turn the fallback off: the page says the run parks, and Save PUTs a chain of the default alone", async () => {
+    const calls = serve(reads());
+    const el = await mount(<Settings />);
+    const sentence = () => section(el).querySelector("[data-slot='chain-sentence']")!.textContent!;
+    expect(sentence()).toContain("retried on codex");
+    expect(sentence()).toContain("codex isn't set up");
+    // codex is on but not set up: it can be turned OFF; cursor is off and not set up: it cannot be turned on
+    expect(box(el, "codex").disabled).toBe(false);
+    expect(box(el, "cursor").disabled).toBe(true);
+    await act(async () => { box(el, "codex").click(); });
+    expect(sentence()).toBe("When claude runs out of allowance, the run parks and waits for you — it does not hop to another harness.");
+    await act(async () => { button(el, /^Save/)!.click(); });
+    expect(lastPut(calls)).toMatchObject({ fallbackChain: ["claude"] });
+  });
+
+  test("a chain that names a harness that is not set up asks first, and does not block", async () => {
+    const calls = serve(reads());
+    const el = await mount(<Settings />);
+    // codex is in the saved chain but not logged in; any change to the chain asks before saving
+    await act(async () => { button(section(el), "Move claude down")!.click(); });
+    await act(async () => { button(el, /^Save/)!.click(); });
+    expect(lastPut(calls)).toBeUndefined();
+    let dialog = document.querySelector("dialog[open]") as HTMLElement;
+    expect(dialog.textContent).toContain("codex isn't set up");
+    await act(async () => { button(dialog, "Cancel")!.click(); });
+    expect(lastPut(calls)).toBeUndefined();
+    await act(async () => { button(el, /^Save/)!.click(); });
+    dialog = document.querySelector("dialog[open]") as HTMLElement;
+    await act(async () => { button(dialog, "Save anyway")!.click(); });
+    expect(lastPut(calls)).toMatchObject({ fallbackChain: ["codex", "claude"] });
+  });
+
+  test("reorder by keyboard-reachable buttons: Move codex up puts it first", async () => {
+    const calls = serve(reads());
+    const el = await mount(<Settings />);
+    await act(async () => { button(section(el), "Move codex up")!.click(); });
+    expect([...section(el).querySelectorAll("[data-chain]")].map((r) => r.getAttribute("data-chain"))).toEqual(["codex", "claude", "cursor"]);
+    expect(document.activeElement).toBe(button(section(el), "Move codex down")!); // focus stays on the moved row
+    await act(async () => { button(el, /^Save/)!.click(); });
+    await act(async () => { button(document.querySelector("dialog[open]") as HTMLElement, "Save anyway")!.click(); });
+    expect(lastPut(calls)).toMatchObject({ fallbackChain: ["codex", "claude"] });
+  });
+
+  test("a stray override is listed and cleared from the page", async () => {
+    const calls = serve(reads());
+    const el = await mount(<Settings />);
+    const o = section(el).querySelector("[data-override='draft:doc.draft']")!;
+    expect(o.textContent).toContain("draft · doc.draft");
+    expect(o.textContent).toContain("codex");
+    expect(o.textContent).toContain("this graph no longer exists");
+    await act(async () => { button(o as HTMLElement, "Clear the harness override on draft · doc.draft")!.click(); });
+    const del = calls.find((c) => c.method === "DELETE" && c.url === "/api/harnesses/overrides")!;
+    expect(del.body).toEqual({ graph: "draft", node: "doc.draft" });
+    expect(calls.filter((c) => c.url.startsWith("/api/harnesses") && c.method === "GET").length).toBe(2); // refetched
+  });
+
+  test("the resolution order is rendered from the server's data, in its order", async () => {
+    serve(reads());
+    const el = await mount(<Settings />);
+    const items = [...section(el).querySelectorAll("[data-slot='harness-resolution'] li")];
+    expect(items.map((li) => li.getAttribute("data-layer"))).toEqual(["a", "b", "c"]);
+    expect(items.map((li) => li.textContent)).toEqual(["SENTINEL-ONE. first detail", "SENTINEL-TWO. second detail", "SENTINEL-THREE. third detail"]);
+    expect(section(el).textContent).toContain("REVIEWER-NOTE");
+  });
+
+  test("HOWDAH_HARNESS in the viewer's environment is said to win", async () => {
+    serve({ ...reads(), "/api/harnesses": { ...STATUS, default: { env: "codex", effective: "codex" } } });
+    const el = await mount(<Settings />);
+    expect(section(el).querySelector("[data-slot='harness-default']")!.textContent).toContain("It is set to codex for this viewer's runs, so that wins.");
   });
 });
 
