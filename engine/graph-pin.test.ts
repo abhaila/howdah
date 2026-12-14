@@ -5,14 +5,17 @@
  * `graph_hash`) resumes exactly as before.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
 import { Engine, type AttemptResult } from "./run";
 import {
-  chooseGraph, describeShapeChange, expectedGraphHash, graphHash, graphShape, migrationProblems, readPinnedShape, resumeGraph,
+  GRAPH_HASH_VERSION, chooseGraph, describeShapeChange, expectedGraphHash, graphHash, graphHashVersion, graphShape, migrationProblems,
+  readPinnedShape, resumeGraph,
 } from "./graph-pin";
+import { implementTicket } from "../graphs/implement-ticket";
+import { improveCodebase } from "../graphs/improve-codebase";
 import { EventLog, readLog } from "../log/write";
 import { jumpRefusal, replyVerdict } from "./control";
 
@@ -325,5 +328,218 @@ describe("HOW-139: read order is not part of graph_hash", () => {
     const both = buildGraph(withReads(["summary", "goal"]));
     const one = buildGraph(withReads(["summary"]));
     expect(graphHash(one)).not.toBe(graphHash(both));
+  });
+});
+
+/**
+ * HOW-139: the fix is a hash VERSION, not a new hash. v2 sorts each step's reads; a run records
+ * the version it started on and every comparison is made at that version, so a run started
+ * before v2 existed (no `graph_hash_version` in its log) is checked exactly as it always was.
+ */
+describe("HOW-139: the hash version", () => {
+  const withReads = (reads: string[], spec: GraphSpec = base()): GraphSpec => ({
+    ...spec,
+    nodes: spec.nodes.map((n) => (n.id === "t.b" ? { ...n, reads } : n)),
+  });
+  const declared = () => buildGraph(withReads(["summary", "goal"]));
+  const reordered = () => buildGraph(withReads(["goal", "summary"]));
+
+  test("v2 is blind to read order; v1 is not, and is what it always was", () => {
+    expect(GRAPH_HASH_VERSION).toBe(2);
+    expect(graphHash(declared(), 2)).toBe(graphHash(reordered(), 2));
+    expect(graphHash(declared(), 1)).not.toBe(graphHash(reordered(), 1));
+    expect(graphHash(declared())).toBe(graphHash(declared(), 2)); // the default is the version a new run starts on
+  });
+
+  test("a real change still changes the v2 hash", () => {
+    const a = graphHash(declared(), 2);
+    expect(graphHash(buildGraph(withReads(["summary"])), 2)).not.toBe(a); // a read removed
+    expect(graphHash(buildGraph(withReads(["summary", "goal", "result"])), 2)).not.toBe(a); // a read added
+    expect(graphHash(buildGraph(withReads(["summary", "goal"], renamed())), 2)).not.toBe(a); // a step renamed
+    expect(graphHash(buildGraph(withReads(["summary", "goal"], extended())), 2)).not.toBe(a); // a step added
+    // the order of a step's conditional routes decides routing, and is still hashed
+    const routed = (order: string[]): GraphSpec => ({
+      ...base(),
+      edges: [
+        ...order.map((eq) => ({ from: "t.a", to: eq === "x" ? "t.b" : "done", when: { op: "equals" as const, key: "summary", value: eq } })),
+        { from: "t.a", to: "t.b" }, { from: "t.b", to: "done" },
+      ],
+    });
+    expect(graphHash(buildGraph(routed(["x", "y"])), 2)).not.toBe(graphHash(buildGraph(routed(["y", "x"])), 2));
+  });
+
+  test("the v2 shape is the v1 shape with each step's reads sorted, and nothing else", () => {
+    for (const g of [declared(), implementTicket, improveCodebase]) {
+      const v1 = JSON.parse(JSON.stringify(graphShape(g, 1)));
+      for (const n of Object.values(v1.nodes) as Array<{ reads?: string[] }>) if (Array.isArray(n.reads)) n.reads = [...n.reads].sort();
+      expect(JSON.parse(JSON.stringify(graphShape(g, 2)))).toEqual(v1);
+    }
+  });
+
+  // Done-when 3: `templateReads()` returns keys sorted, so a spec whose reads are derived from
+  // its prompt bodies is the hand-ordered one with every list sorted.
+  test("a built-in with sorted reads hashes equal to the hand-ordered built-in at v2, not at v1", () => {
+    for (const builtin of [implementTicket, improveCodebase]) {
+      const spec = builtin.def.spec as GraphSpec;
+      let moved = 0;
+      const sorted: GraphSpec = {
+        ...spec,
+        nodes: spec.nodes.map((n) => {
+          const reads = (n as { reads?: string[] }).reads;
+          if (!Array.isArray(reads)) return n;
+          const next = [...reads].sort();
+          if (next.join() !== reads.join()) moved++;
+          return { ...n, reads: next } as typeof n;
+        }),
+      };
+      expect(moved).toBeGreaterThan(0); // the hand-written order really is not the sorted one
+      const derived = buildGraph(sorted);
+      expect(graphHash(derived, 2)).toBe(graphHash(builtin, 2));
+      expect(graphHash(derived, 1)).not.toBe(graphHash(builtin, 1));
+    }
+  });
+
+  describe("a run started on v2", () => {
+    async function parkedOn(g: ReturnType<typeof buildGraph>): Promise<{ dir: string; prompts: string }> {
+      const dir = mkdtempSync(join(tmpdir(), "howdah-pin-v2-"));
+      const prompts = promptsDir();
+      const e = new Engine(g, {
+        dir, promptsDir: prompts,
+        executors: { agent: async ({ nodeId }) => (nodeId === "t.b" ? { status: "failed", writes: {} } : ok(WRITES[nodeId] ?? {})) },
+      });
+      expect(await e.start({ goal: "g" })).toMatchObject({ state: "parked", node: "t.b" });
+      return { dir, prompts };
+    }
+
+    test("records the version and the v2 hash, and pins the shape with sorted reads", async () => {
+      const { dir } = await parkedOn(declared());
+      const events = readLog(join(dir, "run.jsonl"));
+      const started = events.find((e) => e.type === "run-started");
+      expect(started).toMatchObject({ graph_hash_version: 2, graph_hash: graphHash(declared(), 2) });
+      expect(graphHashVersion(events)).toBe(2);
+      expect((readPinnedShape(dir)?.nodes as Record<string, { reads?: string[] }>)["t.b"]?.reads).toEqual(["goal", "summary"]);
+      // the spec is pinned as written: the order is the author's, only the hash ignores it
+      expect(JSON.parse(readFileSync(join(dir, "graph.json"), "utf8")).nodes[1].reads).toEqual(["summary", "goal"]);
+    });
+
+    test("resumes on the same graph with its reads reordered — no park, no refused jump", async () => {
+      const { dir, prompts } = await parkedOn(declared());
+      expect(jumpRefusal(dir, "t.b", { "pin-test": reordered() }).ok).toBe(true);
+      expect(await engineOn(reordered(), dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
+      expect(readLog(join(dir, "run.jsonl")).some((e) => e.type === "attention-raised" && e.code === "graph-changed")).toBe(false);
+    });
+
+    test("still parks on a real change, lists no read reorder in the diff, and both --graph answers work", async () => {
+      const changed = buildGraph(withReads(["goal", "summary"], extended())); // t.c added AND t.b's reads reordered
+      for (const use of ["pinned", "current"] as const) {
+        const { dir, prompts } = await parkedOn(declared());
+        const result = await engineOn(changed, dir, prompts).resume();
+        expect(result).toMatchObject({ state: "parked", code: "graph-changed" });
+        const reason = result.state === "parked" ? result.reason : "";
+        expect(reason).toContain("step added: t.c");
+        expect(reason).not.toContain("step changed: t.b");
+        expect(chooseGraph(dir, use, changed)).toEqual({ ok: true, appended: true });
+        const path = join(dir, "run.jsonl");
+        const g = resumeGraph(dir, readLog(path), changed);
+        expect(graphHash(g, 2)).toBe(graphHash(use === "pinned" ? declared() : changed, 2));
+        expect(await engineOn(g, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
+        expect(readLog(path).filter((e) => e.type === "node-started" && e.node === "t.c")).toHaveLength(use === "current" ? 1 : 0);
+      }
+    });
+  });
+
+  /**
+   * Done-when 1, on a RECORDED log: `fixtures/graph-pin-v1/` is a run dir written by the engine
+   * as it stood before HOW-139 (committed ahead of the change). Its run-started has a graph_hash
+   * and no graph_hash_version, and both agent steps list their reads out of sorted order — so
+   * its v1 and v2 hashes differ, and comparing at v2 would have parked it.
+   */
+  describe("a recorded v1 run (no graph_hash_version in its log)", () => {
+    const FIXTURE = join(import.meta.dir, "fixtures", "graph-pin-v1");
+    const RECORDED_HASH = "ba512c8147b496d4";
+    const spec = (): GraphSpec => JSON.parse(readFileSync(join(FIXTURE, "graph.json"), "utf8")) as GraphSpec;
+    const V_WRITES: Record<string, Record<string, unknown>> = { "v.a": { summary: "s" }, "v.a2": { summary: "s" }, "v.b": { result: "r" }, "v.c": { note: "n" } };
+
+    /** a real change: step v.a renamed to v.a2 */
+    const vRenamed = (): GraphSpec => ({
+      ...spec(),
+      entry: "v.a2",
+      nodes: spec().nodes.map((n) => (n.id === "v.a" ? { ...n, id: "v.a2" } : n)),
+      edges: spec().edges.map((e) => (e.from === "v.a" ? { ...e, from: "v.a2" } : e)),
+    });
+    /** a compatible change: a step added after v.b */
+    const vExtended = (): GraphSpec => ({
+      ...spec(),
+      fields: [...spec().fields, { key: "note", kind: "text", scope: "sticky" }],
+      nodes: [
+        ...spec().nodes.filter((n) => n.id !== "done"),
+        { id: "v.c", kind: "agent", prompt: "v.c", reads: ["result"], writes: ["note"] },
+        { id: "done", kind: "terminal", outcome: "success" },
+      ],
+      edges: [{ from: "v.a", to: "v.b" }, { from: "v.b", to: "v.c" }, { from: "v.c", to: "done" }],
+    });
+
+    function copy(): { dir: string; prompts: string } {
+      const dir = mkdtempSync(join(tmpdir(), "howdah-pin-v1-"));
+      cpSync(FIXTURE, dir, { recursive: true });
+      const prompts = mkdtempSync(join(tmpdir(), "howdah-pin-v1-prompts-"));
+      cpSync(join(FIXTURE, "prompts"), prompts, { recursive: true });
+      writeFileSync(join(prompts, "v.c.md"), "---\nid: v.c\nversion: 1\n---\nNote {{ context.result }}.\n");
+      return { dir, prompts };
+    }
+    const vEngine = (g: ReturnType<typeof buildGraph>, dir: string, prompts: string) =>
+      new Engine(g, { dir, promptsDir: prompts, executors: { agent: async ({ nodeId }) => ok(V_WRITES[nodeId] ?? {}) } });
+    const parks = (dir: string) => readLog(join(dir, "run.jsonl")).filter((e) => e.type === "attention-raised" && e.code === "graph-changed");
+
+    test("the fixture is a v1 log, and its hash is the v1 algorithm's — the v2 hash would not have matched", () => {
+      const events = readLog(join(FIXTURE, "run.jsonl"));
+      const started = events.find((e) => e.type === "run-started");
+      expect(started).toMatchObject({ graph_hash: RECORDED_HASH });
+      expect(started && "graph_hash_version" in started).toBe(false);
+      expect(graphHashVersion(events)).toBe(1);
+      expect(graphHash(buildGraph(spec()), 1)).toBe(RECORDED_HASH); // v1 is frozen
+      expect(graphHash(buildGraph(spec()), 2)).not.toBe(RECORDED_HASH);
+      expect(JSON.parse(JSON.stringify(graphShape(buildGraph(spec()), 1)))).toEqual(JSON.parse(readFileSync(join(FIXTURE, "graph-shape.json"), "utf8")));
+    });
+
+    test("resumes on the new code with no graph-changed park, and a jump is not refused", async () => {
+      const { dir, prompts } = copy();
+      const g = buildGraph(spec());
+      expect(jumpRefusal(dir, "v.b", { "pin-v1": g }).ok).toBe(true);
+      expect(await vEngine(g, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
+      expect(parks(dir)).toEqual([]);
+    });
+
+    test("a real change still parks it, and --graph pinned rebuilds its graph at v1", async () => {
+      const { dir, prompts } = copy();
+      const changed = buildGraph(vRenamed());
+      const result = await vEngine(changed, dir, prompts).resume();
+      expect(result).toMatchObject({ state: "parked", code: "graph-changed" });
+      const reason = result.state === "parked" ? result.reason : "";
+      expect(reason).toContain("step removed: v.a");
+      expect(reason).toContain("--graph pinned"); // offered only when the v1 pin can be rebuilt
+      expect(reason).not.toContain("step changed: v.b"); // a v1 pin is diffed against a v1 shape
+      expect(chooseGraph(dir, "pinned", changed)).toEqual({ ok: true, appended: true });
+      const path = join(dir, "run.jsonl");
+      expect(readLog(path).findLast((e) => e.type === "graph-chosen")).toMatchObject({ use: "pinned", hash: RECORDED_HASH });
+      const g = resumeGraph(dir, readLog(path), changed);
+      expect(graphHash(g, 1)).toBe(RECORDED_HASH);
+      expect(await vEngine(g, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
+      expect(parks(dir)).toHaveLength(1);
+    });
+
+    test("--graph current records a v1 hash, so the run stays v1 and later resumes do not re-park", async () => {
+      const { dir, prompts } = copy();
+      const current = buildGraph(vExtended());
+      expect(await vEngine(current, dir, prompts).resume()).toMatchObject({ code: "graph-changed" });
+      expect(chooseGraph(dir, "current", current)).toEqual({ ok: true, appended: true });
+      const path = join(dir, "run.jsonl");
+      expect(readLog(path).findLast((e) => e.type === "graph-chosen")).toMatchObject({ use: "current", hash: graphHash(current, 1) });
+      expect(graphHash(current, 1)).not.toBe(graphHash(current, 2));
+      expect(jumpRefusal(dir, "v.b", { "pin-v1": current }).ok).toBe(true);
+      expect(await vEngine(current, dir, prompts).resume()).toEqual({ state: "finished", outcome: "success" });
+      expect(parks(dir)).toHaveLength(1);
+      expect(readLog(path).filter((e) => e.type === "node-started" && e.node === "v.c")).toHaveLength(1);
+    });
   });
 });

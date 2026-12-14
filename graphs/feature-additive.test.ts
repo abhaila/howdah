@@ -153,7 +153,8 @@ describe("HOW-115: a run log from before the change resumes on the changed graph
     test(`${name}: parks graph-changed naming only the additions, then migrates`, async () => {
       const old = graphBefore(name);
       const { description: _d, ...pinnedBefore } = fixture("pre-spec-shapes.json")[name];
-      expect(JSON.parse(JSON.stringify(graphShape(old)))).toEqual(pinnedBefore);
+      // HOW-139: the fixture holds each step's reads in DECLARED order, which is the v1 shape
+      expect(JSON.parse(JSON.stringify(graphShape(old, 1)))).toEqual(pinnedBefore);
 
       const dir = mkdtempSync(join(tmpdir(), `howdah-additive-${name}-`));
       const cwd = gitRepo();

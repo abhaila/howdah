@@ -21,6 +21,17 @@
  *     current one — refused while a dry run of the replay says the log does not fit it.
  *
  * A log with no `graph_hash` (written before HOW-90) is never checked: it resumes as before.
+ *
+ * HOW-139: THE HASH HAS A VERSION, AND A RUN KEEPS ITS OWN FOR LIFE. The order a step lists its
+ * `reads` in is not behaviour — the engine keys them — but v1 hashed it, so a graph whose reads
+ * are derived from its prompt bodies (`templateReads()` sorts) could never hash equal to the
+ * same graph declared by hand. v2 sorts each step's `reads` before hashing and changes nothing
+ * else. `run-started.graph_hash_version` says which one a run started on (absent = v1), and
+ * EVERY comparison — resume, a jump, `--graph pinned`, `--graph current`, the co-pilot's stale
+ * check — computes the current graph's hash at THAT version (`graphHashVersion(events)`), so a
+ * run started before v2 existed is compared exactly as it always was and cannot park
+ * `graph-changed` because the algorithm moved. A `graph-chosen` hash is at the run's version
+ * too, which is why that event needs no version of its own.
  * Node-specific (fs) on purpose — the engine and the CLI are its only callers.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -43,19 +54,46 @@ export const GRAPH_SPEC_FILE = "graph.json";
 
 export type GraphShape = ReturnType<typeof shapeOf>;
 
-/** what the hash covers: the engine-observable shape. The description is prose, not behaviour. */
-export function graphShape(g: Graph<any>): Omit<GraphShape, "description"> {
+/** HOW-139: 1 = each step's `reads` hashed in declared order; 2 = sorted first */
+export type GraphHashVersion = 1 | 2;
+/** the version a NEW run starts on */
+export const GRAPH_HASH_VERSION = 2 satisfies GraphHashVersion;
+
+/**
+ * What the hash covers: the engine-observable shape. The description is prose, not behaviour.
+ * v1 is the HOW-90 expression, kept verbatim — live runs are compared against it. v2 is the same
+ * shape with each step's `reads` in code-unit order (locale-free); nothing else is sorted, added
+ * or dropped.
+ */
+export function graphShape(g: Graph<any>, version: GraphHashVersion = GRAPH_HASH_VERSION): Omit<GraphShape, "description"> {
   const { description: _description, ...rest } = shapeOf(g);
-  return rest;
+  if (version === 1) return rest;
+  const nodes = Object.fromEntries(
+    Object.entries(rest.nodes as Record<string, Record<string, unknown>>).map(([id, n]) => [
+      id,
+      Array.isArray(n.reads) ? { ...n, reads: [...(n.reads as string[])].sort() } : n,
+    ]),
+  );
+  return { ...rest, nodes } as Omit<GraphShape, "description">;
 }
 
-export function graphHash(g: Graph<any>): string {
-  return proposalHash(graphShape(g));
+export function graphHash(g: Graph<any>, version: GraphHashVersion = GRAPH_HASH_VERSION): string {
+  return proposalHash(graphShape(g, version));
 }
 
-/** write the shape (always) and the spec (when the graph has one) into the run dir */
+/**
+ * HOW-139: the hash version this run started on, which every later comparison uses. Absent is
+ * v1 (every log before the version existed). A version this code does not know also reads as
+ * v1: it cannot compute that hash, so the run parks `graph-changed` rather than throwing.
+ */
+export function graphHashVersion(events: readonly LoggedEvent[]): GraphHashVersion {
+  const started = events.find((e) => e.type === "run-started");
+  return started?.type === "run-started" && started.graph_hash_version === 2 ? 2 : 1;
+}
+
+/** write the shape (always, at the version a new run starts on) and the spec (when the graph has one) into the run dir */
 export function pinGraph(runDir: string, g: Graph<any>): void {
-  writeFileSync(join(runDir, GRAPH_SHAPE_FILE), JSON.stringify(graphShape(g), null, 2) + "\n");
+  writeFileSync(join(runDir, GRAPH_SHAPE_FILE), JSON.stringify(graphShape(g, GRAPH_HASH_VERSION), null, 2) + "\n");
   if (g.def.spec) writeFileSync(join(runDir, GRAPH_SPEC_FILE), JSON.stringify(g.def.spec, null, 2) + "\n");
 }
 
@@ -82,7 +120,7 @@ export function pinnedGraph(runDir: string, events: readonly LoggedEvent[]): Gra
   if (want === null || !existsSync(path)) return null;
   try {
     const g = buildGraph(JSON.parse(readFileSync(path, "utf8")) as GraphSpec);
-    if (graphHash(g) !== want) return null;
+    if (graphHash(g, graphHashVersion(events)) !== want) return null;
     g.validateOrThrow();
     return g;
   } catch {
@@ -217,7 +255,7 @@ export function chooseGraph(runDir: string, use: GraphChoice, current: Graph<any
     const problems = migrationProblems(current, events);
     if (problems.length)
       return { ok: false, message: `cannot migrate to the current "${current.def.name}":\n${problems.map((p) => `  - ${p}`).join("\n")}` };
-    hash = graphHash(current);
+    hash = graphHash(current, graphHashVersion(events)); // HOW-139: at the run's own version
   }
   const appended = log.appendIf((now) => {
     const latest = latestGraphChoice(now);

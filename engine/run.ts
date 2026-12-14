@@ -71,7 +71,7 @@ import { join } from "node:path";
 import { agentConfigOf, hasTools, independentHarness, inputKeys, isReviewerNode, nodeReads, resolveAgentConfigLayers, questionKey, seededInputs, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
 import { basename } from "node:path";
 import { ContextStore } from "../core/context";
-import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
+import { GRAPH_HASH_VERSION, INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphHashVersion, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
 import { outputTypesFor, type OutputTypes } from "../core/output-types";
 import { defaultHarness, fallbackWalk, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
@@ -572,7 +572,8 @@ export class Engine {
       inputs,
       pinned_prompts: pinned,
       ...(Object.keys(includes).length ? { pinned_includes: includes } : {}),
-      graph_hash: graphHash(this.graph),
+      graph_hash: graphHash(this.graph, GRAPH_HASH_VERSION),
+      graph_hash_version: GRAPH_HASH_VERSION, // HOW-139: resume compares at this version
       cwd: this.opts.cwd,
       folder_kind: this.opts.folderKind,
       overrides: this.opts.overrides,
@@ -672,13 +673,15 @@ export class Engine {
   private graphChanged(replayed: ReturnType<typeof replayState>): RunState | null {
     const events = this.log.read();
     const expected = expectedGraphHash(events);
-    const actual = graphHash(this.graph);
+    // HOW-139: at the hash version the run started on, never the newest one
+    const version = graphHashVersion(events);
+    const actual = graphHash(this.graph, version);
     if (expected === null || expected === actual) return null;
     const run = basename(this.opts.dir);
     const pinnedShape = readPinnedShape(this.opts.dir);
     // the itemised diff is against the START's shape; after a migration it is only a hash change
     const diff = expected === startedGraphHash(events)
-      ? describeShapeChange(pinnedShape, graphShape(this.graph))
+      ? describeShapeChange(pinnedShape, graphShape(this.graph, version))
       : [`graph ${expected.slice(0, 12)} → ${actual.slice(0, 12)} since the last --graph choice`];
     // no jump here: a jump resumes on the same unanswered graph and would park this again, so
     // jumpRefusal refuses one until a --graph choice is on record

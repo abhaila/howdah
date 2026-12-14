@@ -397,7 +397,16 @@ Break one of these and the design stops working, so check them before changing t
   logged write is replayed — a renamed step or key used to throw. The operator answers with
   `resume <run> --graph pinned` (rebuild the start's spec; spec graphs only) or `--graph current`
   (migrate; refused while a dry run of the replay says the log does not fit), appended as
-  `graph-chosen`, and every later resume runs on that choice. A jump is NOT an answer — it
+  `graph-chosen`, and every later resume runs on that choice. HOW-139: THE HASH HAS A VERSION, AND
+  A RUN KEEPS ITS OWN. `run-started.graph_hash_version` (absent = v1) says which algorithm the
+  hash is: v1 hashed each step's `reads` in declared order, v2 (`GRAPH_HASH_VERSION`, what a
+  new run starts on) sorts them first and changes nothing else, so a graph whose reads are
+  derived from its prompt bodies hashes equal to the same graph declared by hand. Every
+  comparison — resume, `jumpRefusal`, `pinnedGraph`, `chooseGraph`, the co-pilot's stale check —
+  hashes the current graph at `graphHashVersion(events)`, never at the newest version, and a
+  `graph-chosen` hash is at the run's version too; so a change to the algorithm cannot park a
+  run that started before it. Never change what v1 computes
+  (`engine/fixtures/graph-pin-v1/` is a log recorded on it); a new rule is a new version. A jump is NOT an answer — it
   resumes, and would park the same question again — so `jumpRefusal` refuses one (nothing
   appended, CLI and viewer alike) while the run's graph differs from its pin and no choice is on
   record, and checks a jump's target against the graph the resume will run. A log with no
