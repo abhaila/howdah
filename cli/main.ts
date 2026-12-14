@@ -8,6 +8,7 @@
  *     --parent records which run launched this one (HOW-23) — lineage only, nothing routes on it
  *   howdah runs --json
  *   howdah reply <run-id> <text> [--kind skip|show-me|look-again]   (--kind: HOW-125, answers an asking step without words)
+ *   howdah reply <run-id>                       (HOW-28: no text, on a terminal: pick an AskUserQuestion's answer interactively)
  *   howdah resolve-effect <run-id> <effect> happened|not-happened [--node <node>]
  *   howdah graphs --json
  *
@@ -54,7 +55,7 @@ import {
   readControl, writeControl, clearControl, interruptRunner, markPaused, abortRun, resolveReply, runnerAlive, supervisorShouldResume, jumpMissingReads, jumpRefusal, forceReleaseRunner,
   runnerHolder, raiseRunnerLock, raiseCorruptLog,
   approve, sendFeedback, pinComment, redesign, afterDecision, clearAsks, type DecisionResult,
-  resolveEffect, EFFECT_VERDICTS, type EffectVerdict,
+  resolveEffect, EFFECT_VERDICTS, type EffectVerdict, type ReplyResult,
 } from "../engine/control";
 
 const base = howdahHome();
@@ -634,12 +635,42 @@ export async function replyCommand(runId: string, text: string, kind?: string): 
   const runDir = join(runsDir, runId);
   // HOW-125: `--kind` makes the reply a structured answer; the text (possibly empty) is its typed part
   const input = kind === undefined ? text : { text, answer: { kind, typed: text, drawn: "" } };
-  const result = resolveReply(runDir, input, { graphs: (await loadRegistry(base, ROOT)).graphs });
+  afterReply(runId, runDir, resolveReply(runDir, input, { graphs: (await loadRegistry(base, ROOT)).graphs }));
+}
+
+/** what follows an accepted reply, whichever way it was typed: clear the ring, wake the run */
+function afterReply(runId: string, runDir: string, result: ReplyResult): void {
   if (!result.ok) throw new Error(result.message);
   new AttentionCenter(join(base, "attention"), []).resolve(`${runId}:${result.node}:${result.visit}`);
   // if the runner died while parked, kick a resume so the answer takes effect
   if (!runnerAlive(runDir)) spawnResume(runId);
   console.log(result.rendered ? "replied — the retry will carry your reply" : "replied");
+}
+
+/**
+ * HOW-28: `reply <run>` with no text, on a terminal, while the run is asking an
+ * AskUserQuestion — pick the answer interactively (cli/ask-tui.ts). Returns false when the
+ * interactive path does not apply, so the caller takes the unchanged text path. Exits 130
+ * on a cancel, with nothing appended.
+ */
+export async function interactiveReplyCommand(runId: string): Promise<boolean> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+  const runDir = join(runsDir, runId);
+  const { interactiveReply, standingQuestions } = await import("./ask-tui");
+  if (!standingQuestions(runDir)) return false;
+  const r = await interactiveReply(runDir, (await loadRegistry(base, ROOT)).graphs, {
+    input: process.stdin,
+    write: (s) => process.stdout.write(s),
+    columns: process.stdout.columns || 80, // a pty with no size reports 0
+  });
+  if (r.kind === "not-a-question") return false;
+  if (r.kind === "cancelled") {
+    console.log("cancelled — nothing sent");
+    process.exit(130);
+  }
+  if (r.result.ok) console.log(r.summary);
+  afterReply(runId, runDir, r.result);
+  return true;
 }
 
 /**
@@ -768,7 +799,10 @@ if (import.meta.main) {
     } else if (verb === "reply") {
       // HOW-125: --kind answers an asking step's question without words (skip, show-me, look-again)
       const { value: kind, rest: args } = takeFlag(rest, "--kind");
-      await replyCommand(args[0] ?? "", args.slice(1).join(" "), kind);
+      // HOW-28: no text and no --kind on a terminal answers a question park interactively;
+      // text, --kind, a pipe or any other park is the unchanged text path
+      const interactive = args.length === 1 && kind === undefined && (await interactiveReplyCommand(args[0]!));
+      if (!interactive) await replyCommand(args[0] ?? "", args.slice(1).join(" "), kind);
     }
     else if (verb === "resolve-effect") {
       const { value: node, rest: args } = takeFlag(rest, "--node");

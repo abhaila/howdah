@@ -86,7 +86,9 @@ in `css-contract.test.ts`'s scan list, for the same reason React Flow's sheet is
 ```bash
 bun install                      # required on a fresh clone (node_modules/ is gitignored)
 bun test                         # whole suite (~3200 tests, 2–10 min by load) — bun:test, happy-dom preloaded via bunfig.toml
-bun test engine/engine.test.ts   # one file
+bun test engine/engine.test.ts   # one file — except web/app/css-contract.test.ts: verify the CSS
+                                 # contract with a full `bun test`, never that file alone (a Bun.build
+                                 # resolver bug can fail it in isolation; see its header)
 bun test -t "resume"             # one test by name
 bun run check                    # tsc --noEmit + prompt-id codegen staleness gate
 bun prompts/codegen.ts           # regenerate core/prompt-ids.ts after adding/removing a prompt
@@ -122,6 +124,9 @@ bun cli/main.ts setup                        # create $HOWDAH_HOME's layout (con
 bun cli/main.ts runs | graphs | doctor
 bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes if the runner died
 bun cli/main.ts reply <run-id> [text] --kind skip|show-me|look-again   # HOW-125: answer an asking step's question without words
+bun cli/main.ts reply <run-id>               # HOW-28: no text, on a terminal, while the run asks an AskUserQuestion:
+                                             # pick the answer interactively (arrows, 1-9, Enter; cli/ask-tui.ts) —
+                                             # piped/non-TTY and `reply <run> <text>` stay the text path
 bun cli/main.ts resolve-effect <run-id> <effect> happened|not-happened [--node <n>]
                                              # HOW-3: attest to an ambiguous side effect, then resume
 bun cli/main.ts resume|pause|abort <run-id>  # pause/abort also interrupt a PROVEN live runner mid-turn

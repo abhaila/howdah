@@ -7,9 +7,11 @@
  * semantics, and a run view that draws rules between sections is better off announcing them.
  * `orientation` defaults to horizontal, which is still the only one this app draws.
  *
- * NOTE: nothing imports this today — `grep -rn Separator web/app` finds only this file. It is
- * migrated rather than deleted because deleting a primitive is a separate decision from moving
- * the layer onto base-vega, but it is a candidate for removal.
+ * It is used: the graph builder's compact palette (`builder/palette.tsx`) rules the naming
+ * control off from the step kinds with it, and the gallery shows it. HOW-28 asked whether it
+ * was dead code to delete; by then it had that consumer, and every hairline in `howdah.css` is
+ * a border on an element with content (a tab strip, a chat head, a row), never a standalone
+ * divider, so none was cleanly replaceable by it either. Kept, deliberately.
  */
 import { Separator as SeparatorPrimitive } from "@base-ui/react/separator";
 import { cn } from "@/lib/utils";
