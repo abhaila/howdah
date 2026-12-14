@@ -314,9 +314,11 @@ export type RunEvent =
       /**
        * Suffix v9: where the repairs this step reviews began (`reviewsWorkOf`) — the REPAIR
        * SCOPE briefing's input, derived from the log (engine/repair-scope.ts) and logged so
-       * reconstruction words the same range.
+       * reconstruction words the same range. HOW-87 (suffix v13): `rebase` when the repair
+       * rebased, so the start is no longer an ancestor of HEAD — the target and the two
+       * merge-bases, observed in git at render and logged so reconstruction never re-asks git.
        */
-      repair_scope?: { node: string; visit: number; sha: string; branch?: string };
+      repair_scope?: { node: string; visit: number; sha: string; branch?: string; rebase?: { target: string; oldBase: string; newBase: string } };
       /**
        * HOW-72 (suffix v11): the acceptance criteria this publish step was told to disclose as
        * "Not proven by this run" — derived once by the engine (core/acceptance.ts notProven) and

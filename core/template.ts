@@ -200,7 +200,7 @@ export function operatorInstructionSuffix(message: string): string {
 // ---- suffixes (system-map 0.1) ---------------------------------------------------
 
 /** The suffix wording new renders use. Bump it — and add a builder set — to reword. */
-export const SUFFIX_VERSION = 12;
+export const SUFFIX_VERSION = 13;
 
 /**
  * HOW-36: what a context-exhausted visit had done, as data — derived by engine/handoff.ts from
@@ -292,6 +292,11 @@ export interface RepairScope {
   visit: number;
   sha: string;
   branch?: string;
+  /**
+   * HOW-87 (v13): the repair rebased — `sha` is no longer an ancestor of HEAD. `target` is the
+   * ref the branch tracks; `oldBase`/`newBase` are the merge-bases of `sha` and of HEAD with it.
+   */
+  rebase?: { target: string; oldBase: string; newBase: string };
 }
 
 /** HOW-57: the branch and commit a stacked run's work sits on (`deps.base` / `deps.base_tip`). */
@@ -526,9 +531,38 @@ const V12: SuffixBuilders = {
     `Drawn part (what they changed in the drawing):\n${quoteLines(a.drawn)}`,
 };
 
-const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11, 12: V12 };
+/**
+ * v13 = v12 + a REBASE-AWARE repair scope (HOW-87). After a repair that rebased, the start
+ * commit is no longer an ancestor of HEAD and `git diff <start>` replays every upstream commit
+ * the rebase pulled in, so the reviewer is briefed with a range-diff between the old and new
+ * bases instead. With no `rebase` on the scope it is v9's wording, byte for byte.
+ * NEVER edit a published version.
+ */
+const V13: SuffixBuilders = {
+  ...V12,
+  repairScopeInstruction: (scope) => {
+    if (!scope.rebase) return V9.repairScopeInstruction!(scope);
+    const { node, visit, sha, branch } = scope;
+    const { target, oldBase, newBase } = scope.rebase;
+    const short = sha.slice(0, 12);
+    const oldB = oldBase.slice(0, 12);
+    const newB = newBase.slice(0, 12);
+    return (
+      `\n\n## Repair scope\n` +
+      `This is a review of a repair, not of the whole branch. The repair began at ${node}@${visit} from ${short}${branch ? ` on ${branch}` : ""}; ` +
+      `everything on the branch up to that commit was reviewed and published already — it is context, not the subject. ` +
+      `The repair rebased the branch onto ${target}, so ${short} is no longer an ancestor of HEAD and \`git diff\` from it would show ${target}'s commits as if they were the repair's. ` +
+      `Judge only \`git range-diff ${oldB}..${short} ${newB}..HEAD\` (how the branch's commits changed in the rebase, and any commit the repair added) ` +
+      `and \`git diff HEAD\` (uncommitted work). \`git log ${newB}..HEAD\` lists the branch's commits now; ` +
+      `the commits in \`${oldB}..${newB}\` are ${target}'s, not the repair's work. ` +
+      `A defect you notice outside this range is a note for the summary, not a blocking finding.`
+    );
+  },
+};
+
+const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11, 12: V12, 13: V13 };
 /** the builders new renders use; bump together with SUFFIX_VERSION */
-const CURRENT: SuffixBuilders = V12;
+const CURRENT: SuffixBuilders = V13;
 
 /** The builders a logged `suffix_version` pins, or undefined for a version this code never had. */
 export function suffixBuilders(version: number): SuffixBuilders | undefined {

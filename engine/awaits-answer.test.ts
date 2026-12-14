@@ -205,7 +205,7 @@ describe("the answer (R6b) and its routing (R6a)", () => {
     expect(prompt).not.toContain("The previous attempt at this step failed"); // not the v2 retry wording
     expect(run.sent.get("turn@1")).not.toContain("operator answered");
     const render = ev.find((e) => e.type === "prompt-rendered" && e.node === "turn" && e.visit === 2);
-    expect(render).toMatchObject({ suffix_version: 12, answered: resolved!.seq });
+    expect(render).toMatchObject({ suffix_version: 13, answered: resolved!.seq });
   });
 
   test("Skip with blank text is a kind-only answer: accepted, and the next visit is told it was skipped", async () => {
