@@ -284,6 +284,9 @@ Described here only. None has been created in Linear.
 1. **Promote the parser to `core/` and load `.dot` graph directories in `graphs/local.ts`.**
    `$HOWDAH_HOME/graphs/<name>/graph.dot` sits beside `<name>.ts`. Inline bodies only, builder
    rules enforced, and no temp-dir import.
+   **Landed as HOW-133:** the parser and compiler are `core/dot.ts`, `core/dot-frontmatter.ts`
+   and `core/graph-dot.ts`; `tools/dot-spike/compile.ts` is now a wrapper that adds the prompt
+   library for the two converted built-ins.
 2. **A DOT writer for the builder, in one canonical layout.** Covers the layout in finding 7, plus
    a parse → write → parse round-trip test over every spec the builder can produce. The builder
    saves DOT for new graphs.

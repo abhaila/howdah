@@ -47,10 +47,20 @@ export interface Registry {
   problems: LocalGraphProblem[];
   /** a derived stacked graph → the local graph it stacks (`runs:launch`'s `child_graph`) */
   stackedOf?: Record<string, string>;
+  /**
+   * HOW-133: by graph name, the raw prompt files of a graph written as DOT plus Markdown, by
+   * prompt id — what `Engine` is given as `inlinePrompts`, since those files are not in a
+   * prompts directory. A derived stacked form carries its base's.
+   */
+  prompts?: Record<string, Record<string, string>>;
+  /** HOW-133: the graphs written as DOT (absent = a `.ts` module, or a built-in) */
+  format?: Record<string, "dot">;
 }
 
 export async function loadRegistry(home: string, repoRoot: string): Promise<Registry> {
-  const { graphs: local, problems } = await loadLocalGraphs(home, repoRoot);
+  const { graphs: local, problems, prompts: localPrompts = {}, format: localFormat = {} } = await loadLocalGraphs(home, repoRoot);
+  const prompts: Record<string, Record<string, string>> = {};
+  const format: Record<string, "dot"> = {};
   const graphs: Record<string, Graph<any>> = { ...GRAPHS };
   const source: Record<string, GraphSource> = Object.fromEntries(Object.keys(GRAPHS).map((n) => [n, "builtin" as const]));
 
@@ -61,6 +71,8 @@ export async function loadRegistry(home: string, repoRoot: string): Promise<Regi
     }
     graphs[name] = g;
     source[name] = "local";
+    if (localPrompts[name]) prompts[name] = localPrompts[name];
+    if (localFormat[name]) format[name] = localFormat[name];
   }
 
   // every local graph shaped like implement-ticket also runs stacked, as implement-stacked
@@ -84,8 +96,10 @@ export async function loadRegistry(home: string, repoRoot: string): Promise<Regi
     graphs[stackedName] = stacked;
     source[stackedName] = "local";
     stackedOf[stackedName] = name;
+    // the stacked form runs the same steps, so it pins the same step files
+    if (prompts[name]) prompts[stackedName] = prompts[name];
   }
-  return { graphs, source, problems, stackedOf };
+  return { graphs, source, problems, stackedOf, prompts, format };
 }
 
 export function catalogOf(reg: Registry): CatalogEntry[] {
@@ -97,7 +111,9 @@ export function catalogOf(reg: Registry): CatalogEntry[] {
       kind: Object.values(g.def.nodes).some((n) => n.kind === "worktree") ? ("repo" as const) : ("plain" as const),
       source: reg.source[g.def.name] ?? ("builtin" as const),
       // a derived stacked graph has no file of its own for the builder to re-open
-      builder: reg.source[g.def.name] === "local" && !(g.def.name in (reg.stackedOf ?? {})) && specOf(g) !== null,
+      // HOW-133: nor is a DOT graph the builder's yet — a save would write a `.ts` beside its
+      // directory, which is the duplicate the loader refuses (HOW-135 lifts this)
+      builder: reg.source[g.def.name] === "local" && !(g.def.name in (reg.stackedOf ?? {})) && reg.format?.[g.def.name] !== "dot" && specOf(g) !== null,
       steps: Object.keys(g.def.nodes).length,
       // a BUILT-IN only: a local graph that happens to share the name never gets here (registry)
       ...((g.def.name === STACKED_GRAPH && reg.source[g.def.name] === "builtin") || g.def.name in (reg.stackedOf ?? {})

@@ -19,7 +19,7 @@ import { splitFrontMatter } from "../../core/template";
 import { shapeOf } from "../../graphs/spec-shape";
 import { spec as implementTicketSpec } from "../../graphs/implement-ticket";
 import { compileGraphDir, DotSpikeError } from "./compile";
-import { DotSyntaxError, parseDot } from "./dot";
+import { DotSyntaxError, parseDot } from "../../core/dot";
 
 const REPO = join(import.meta.dir, "..", "..");
 const PROMPTS = join(REPO, "prompts");
@@ -253,8 +253,10 @@ describe("errors name the file and the line", () => {
   });
 });
 
-test("the spike stays out of production: nothing outside tools/dot-spike imports it", () => {
-  const out = Bun.spawnSync(["git", "grep", "-l", "dot-spike", "--", ":!tools/dot-spike", ":!docs/designs/graph-dot-spike.md"], { cwd: REPO });
+test("the spike stays out of production: no code outside tools/ imports from tools/dot-spike", () => {
+  // HOW-133 moved the parser and compiler into core/, where graphs/local.ts uses them; what is
+  // left here (the converted built-ins and the library wrapper) is still nobody's dependency
+  const out = Bun.spawnSync(["git", "grep", "-lE", String.raw`(from|import|require)\s*\(?\s*["'][^"']*tools/dot-spike`, "--", "*.ts", "*.tsx", ":!tools"], { cwd: REPO });
   expect(out.stdout.toString().trim()).toBe("");
   // and it is outside tsconfig's include, like tools/visual and tools/qa-spike
   const include = readFileSync(join(REPO, "tsconfig.json"), "utf8").match(/"include"\s*:\s*\[([^\]]*)\]/)?.[1];

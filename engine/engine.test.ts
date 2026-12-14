@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineGraph } from "../core/graph";
@@ -75,6 +75,20 @@ describe("engine loop + routing", () => {
     const events = engine.log.read();
     const edges = events.filter((e) => e.type === "edge-taken").map((e: any) => `${e.from}>${e.to}`);
     expect(edges).toEqual(["implement>review", "review>implement", "implement>review", "review>publish", "publish>done"]);
+  });
+
+  test("HOW-133: an inline prompt is pinned before the prompts directory is searched; the rest still come from it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-run-"));
+    const inline = "---\nid: implementation.implement\nversion: 7\n---\nINLINE {{ context.goal }}. {{ context.summary }}\n";
+    const engine = new Engine(pipelineGraph(), {
+      dir,
+      promptsDir: promptFixtures(),
+      inlinePrompts: { "implementation.implement": inline },
+      executors: { agent: async ({ nodeId }) => (nodeId === "review" ? ok({ verdict: "pass" }) : ok({ summary: "s" })), command: async () => ok() },
+    });
+    expect(await engine.start({ goal: "g", summary: "" })).toEqual({ state: "finished", outcome: "success" });
+    expect(readFileSync(join(dir, "prompts", "implementation.implement.md"), "utf8")).toBe(inline);
+    expect(readFileSync(join(dir, "prompts", "implementation.local_review.md"), "utf8")).toContain("Review {{ context.summary }}");
   });
 
   test("maxVisits exceeded parks the run with attention", async () => {

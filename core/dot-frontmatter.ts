@@ -1,5 +1,6 @@
 /**
- * HOW-105 spike: the front matter of a prompt file, read with a line on every value.
+ * HOW-105 spike, promoted to core/ by HOW-133: the front matter of a DOT graph's step file, read
+ * with a line on every value. Node-free and import-free, like dot.ts.
  *
  * Not YAML — the small subset a step's front matter needs, so no dependency and no YAML
  * surprises (`no` meaning false, `1.10` meaning 1.1):

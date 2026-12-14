@@ -82,7 +82,8 @@ import { writePresence } from "../engine/viewer-presence";
 import { inboxItems } from "../engine/attention-inbox";
 import { graphCatalog, GRAPHS } from "../graphs/index";
 import { catalogOf, loadRegistry, type Registry } from "../graphs/registry";
-import { deleteLocalGraph, LOCAL_NAME, loadLocalGraph, loadLocalGraphs, localGraphPath, readLocalSource, saveLocalSource } from "../graphs/local";
+import { deleteLocalGraph, isLocalDotGraph, LOCAL_NAME, loadLocalGraph, loadLocalGraphs, localDotDir, localGraphPath, readLocalSource, saveLocalSource } from "../graphs/local";
+import { DOT_GRAPH_FILE } from "../core/graph-dot";
 import { builderProvenance, builtinTaken, discardRunDraft, DRAFT_STATUS, readRunDraft, readyDrafts, redraftRunDraft, saveRunDraft } from "./draft";
 import { typecheckLocalGraph } from "../graphs/typecheck";
 import { newGraph, type GraphKind } from "../cli/new-graph";
@@ -582,6 +583,13 @@ export function createHowdahServer(opts: ServerOpts) {
         const name = sm[1]!;
         if (!LOCAL_NAME.test(name)) return json({ error: "not a local graph" }, 400);
         const path = localGraphPath(home, name);
+        // HOW-133: a graph written as DOT is read here and edited in its own directory — the
+        // source editor's save gate and the tsc pass are both about a TypeScript module
+        if (!existsSync(path) && isLocalDotGraph(home, name)) {
+          const dotPath = join(localDotDir(home, name), DOT_GRAPH_FILE);
+          if (sm[2] === "source" && req.method === "GET") return json({ name, path: dotPath, source: readFileSync(dotPath, "utf8") });
+          return json({ error: `a DOT graph is edited in its directory: ${localDotDir(home, name)}` }, 400);
+        }
         if (!existsSync(path)) return json({ error: `no local graph "${name}" — built-in graphs are edited in the repo` }, 404);
 
         if (sm[2] === "source" && req.method === "GET") return json({ name, path, source: readLocalSource(home, name) });
@@ -601,6 +609,9 @@ export function createHowdahServer(opts: ServerOpts) {
       if (gm) {
         const name = gm[1]!;
         if (!gm[2] && req.method === "DELETE") {
+          // HOW-133: Howdah does not delete an operator's directory of files
+          if (LOCAL_NAME.test(name) && !existsSync(localGraphPath(home, name)) && isLocalDotGraph(home, name))
+            return json({ error: `"${name}" is a DOT graph — remove its directory yourself: ${localDotDir(home, name)}` }, 400);
           if (!LOCAL_NAME.test(name) || !existsSync(localGraphPath(home, name)))
             return json({ error: "only a local graph can be deleted" }, 400);
           deleteLocalGraph(home, name);
@@ -655,7 +666,7 @@ export function createHowdahServer(opts: ServerOpts) {
           // rather than trusting `def.spec`, so a hand-edited file that no longer holds a
           // readable spec reads as `builder: false` instead of opening half-understood.
           spec: built,
-          builder: (await registry()).source[name] === "local" && built !== null,
+          builder: (await registry()).source[name] === "local" && built !== null && (await registry()).format?.[name] !== "dot",
           // what "inherit" means in the tuner, so it names the operator's default rather than
           // a hard-coded "claude"
           default_harness: defaultHarness(configuredDefaultHarness),
