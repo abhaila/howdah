@@ -91,6 +91,8 @@ import { parseGraphSpec, specOf, SPEC_PROMPT_ID, type DraftBody } from "../core/
 import { ensureHowdahHome, howdahHome, loadConfig, saveConfig, typesafeKeyState, workspaceNameFor } from "../config/config";
 import { listGithubRepos, registerGithubRepo } from "../config/github";
 import { loadTuning, saveTuning, pruneTuning } from "../config/tuning";
+import { harnessStatuses, latestAllowance, type HarnessStatusRow } from "../engine/harness-status";
+import { applyHarnessSettings, clearOverride, harnessesView, overridesInForce } from "./harnesses";
 import {
   writeControl, readControl, clearControl, interruptRunner, abortRun, jumpRefusal, markPaused, resolveReply, runnerAlive, approve, sendFeedback, pinComment, redesign, afterDecision, wakeRunner,
   clearAsks, runnerHolder, resolveEffect, EFFECT_VERDICTS, type DecisionResult, type EffectVerdict,
@@ -170,6 +172,13 @@ export interface ServerOpts {
   readyHarnesses?: () => readonly HarnessName[];
   /** HOW-114: where features live (default `$HOWDAH_HOME/features`, beside runs/) */
   featuresDir?: string;
+  /**
+   * HOW-77: the environment the Harnesses section's status probe runs in (default process.env).
+   * Tests point PATH at fake harness binaries, so no test asks this machine's real CLIs.
+   */
+  probeEnv?: Record<string, string | undefined>;
+  /** HOW-77: each status probe's deadline (default 5s); small in tests */
+  probeTimeoutMs?: number;
 }
 
 /** A prompt id as the library names files (`prompts/<id>.md`) — no separators, no traversal. */
@@ -283,6 +292,17 @@ export function createHowdahServer(opts: ServerOpts) {
     if (process.env.HOWDAH_STUB === "1") return [];
     if (!readyCache || Date.now() - readyCache.at > 60_000) readyCache = { at: Date.now(), value: readyHarnesses() };
     return readyCache.value;
+  };
+  // HOW-77: the Harnesses section's probe, on demand and cached briefly — each row spawns a CLI,
+  // so it never runs per render or per SSE tick; `?recheck=1` (the Re-check button) bypasses it
+  let statusCache: { at: number; checkedAt: string; rows: Promise<HarnessStatusRow[]> } | undefined;
+  const harnessStatusNow = (recheck: boolean) => {
+    if (recheck || !statusCache || Date.now() - statusCache.at > 30_000) {
+      const rows = harnessStatuses({ env: opts.probeEnv ?? process.env, ...(opts.probeTimeoutMs !== undefined ? { timeoutMs: opts.probeTimeoutMs } : {}) });
+      statusCache = { at: Date.now(), checkedAt: new Date().toISOString(), rows };
+      rows.catch(() => (statusCache = undefined));
+    }
+    return statusCache;
   };
   const root = opts.repoRoot ?? repoRoot();
   const home = dirname(opts.runsDir);
@@ -813,10 +833,35 @@ export function createHowdahServer(opts: ServerOpts) {
         }
       }
 
+      if (url.pathname === "/api/harnesses" && req.method === "GET") {
+        const cached = harnessStatusNow(url.searchParams.get("recheck") === "1");
+        const reg = await registry();
+        return json(
+          harnessesView({
+            checkedAt: cached.checkedAt,
+            statuses: await cached.rows,
+            allowance: latestAllowance(opts.runsDir),
+            config: loadConfig(home),
+            env: (opts.probeEnv ?? process.env).HOWDAH_HARNESS,
+            overrides: overridesInForce(loadTuning(home), (g) => g in reg.graphs),
+          }),
+        );
+      }
+      if (url.pathname === "/api/harnesses/overrides" && req.method === "DELETE") {
+        const body = (await req.json()) as { graph?: unknown; node?: unknown };
+        if (typeof body.graph !== "string" || (body.node !== undefined && body.node !== null && typeof body.node !== "string"))
+          return json({ error: "send { graph, node? }" }, 400);
+        const node = typeof body.node === "string" ? body.node : null;
+        if (!clearOverride(home, body.graph, node)) return json({ error: `no harness override on ${body.graph}${node ? ` · ${node}` : ""}` }, 404);
+        return json({ ok: true });
+      }
       if (url.pathname === "/api/settings") {
         if (req.method === "PUT") {
           const body = (await req.json()) as Record<string, unknown>;
           const c = loadConfig();
+          // HOW-77: the harness fields are validated before anything is applied or written
+          const harnessRefusal = applyHarnessSettings(body, c);
+          if (harnessRefusal) return json({ error: harnessRefusal }, 400);
           for (const k of ["editorCommand", "slackWebhook", "theme", "chime"] as const)
             if (k in body) (c as any)[k] = body[k];
           // The key is write-only and the form PUTs the whole object on every save, so an

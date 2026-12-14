@@ -40,7 +40,8 @@ import { AttentionCenter, notifierStatus, osNotifier, writeHeartbeat, type Notif
 import { replayState } from "../engine/replay";
 import { Reconciler, readsForgeFacts } from "../engine/reconcile";
 import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
-import { probeAuth, readyHarnesses } from "../engine/executors/harness-failure";
+import { readyHarnesses } from "../engine/executors/harness-failure";
+import { harnessStatuses } from "../engine/harness-status";
 import { describeFallbackChain, harnessNames, harnessSpec, isHarness, resolveFallbackChain } from "../core/harnesses";
 import { graphCatalog } from "../graphs/index";
 import { loadRegistry, catalogOf } from "../graphs/registry";
@@ -549,23 +550,25 @@ export async function doctorCommand(): Promise<boolean> {
    * local, token-free status subcommand.
    */
   // HOW-76: which harnesses can actually run here, for the fallback-chain row below
+  // HOW-77: the verdict is harnessStatuses() — the one the Settings screen is served — so doctor
+  // and the page cannot disagree; only the wording below is doctor's
   const usable = new Set<string>();
-  for (const name of harnessNames()) {
-    const spec = harnessSpec(name);
-    if (spec.status === "internal") continue;
-    const optional = spec.status === "optional";
-    const version = probe([spec.binary, "--version"]);
+  for (const row of await harnessStatuses()) {
+    const spec = harnessSpec(row.name);
+    if (row.tier === "internal") continue;
+    const optional = row.tier === "optional";
+    const version = row.installed ? (row.version ?? null) : null;
     checks.push([
-      `${name} CLI`,
+      `${row.name} CLI`,
       version !== null,
       version ?? `not on PATH — install ${spec.binary}${optional ? " to use it as a harness or fallback" : " (subscription auth)"}`,
       optional,
     ]);
     if (version === null) continue;
-    const auth = probeAuth(name);
-    if (auth === "in") usable.add(name);
+    const auth = row.auth;
+    if (row.usable) usable.add(row.name);
     checks.push([
-      `${name} logged in`,
+      `${row.name} logged in`,
       auth !== "out",
       auth === "in"
         ? "authenticated"
