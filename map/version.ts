@@ -9,13 +9,14 @@
  * versions (languages.ts).
  */
 
+import { assetRoot } from "../install/assets";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sha256 } from "./ast";
 
 export const VERSIONED_SOURCES = ["facts.ts", "ast.ts", "adapters.ts", "keys.ts", "types.ts", "util.ts"] as const;
 
-export function computeExtractorVersion(dir: string = import.meta.dir): string {
+export function computeExtractorVersion(dir: string = join(assetRoot(), "map")): string {
   const parts = VERSIONED_SOURCES.map((f) => `${f}\n${readFileSync(join(dir, f), "utf8")}`);
   return `map-1b.${sha256(parts.join("\n\0\n")).slice(0, 12)}`;
 }

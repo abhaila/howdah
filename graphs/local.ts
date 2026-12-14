@@ -43,6 +43,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isInstalled, notInstalledReason } from "../install/assets";
 import { Graph } from "../core/graph";
 import { compileGraphDot, DOT_GRAPH_FILE } from "../core/graph-dot";
 import { graphDotFiles } from "../core/graph-dot-write";
@@ -161,6 +162,10 @@ export interface LoadedLocal {
 export async function loadLocalGraph(home: string, name: string, repoRoot: string): Promise<Graph<any>> {
   const path = localGraphPath(home, name);
   if (!existsSync(path)) throw new Error(`no local graph "${name}"`);
+  // HOW-141: a .ts graph imports Howdah's own source by path, and from a binary that import
+  // would load a SECOND copy of `Graph`, so the `instanceof` below could never hold. It stops
+  // itself with a reason, as any broken local graph does; a graph directory imports nothing.
+  if (isInstalled()) throw new Error(`${notInstalledReason("A graph written as a .ts module")} A graph saved as a directory (graphs/${name}/graph.dot) runs here.`);
   const shadowDir = mkdtempSync(join(tmpdir(), `howdah-graph-${name}-`));
   const shadow = join(shadowDir, `${name}.ts`);
   copyFileSync(path, shadow);

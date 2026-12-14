@@ -26,6 +26,7 @@
  * extraction down. (The in-process parser cannot be interrupted, so it has no timeout.)
  */
 
+import { mapWorkerEntry } from "../install/assets";
 import { availableParallelism } from "node:os";
 import { FileParser, type ParseOutcome } from "./facts";
 import type { GrammarOverrides } from "./languages";
@@ -116,7 +117,7 @@ export class ParsePool implements Parse {
   }
 
   private spawn(): Slot {
-    const worker = new Worker(new URL("./worker.ts", import.meta.url).href);
+    const worker = new Worker(mapWorkerEntry());
     let settle = (): void => {};
     const slot: Slot = { worker, ready: false, dead: false, settled: new Promise<void>((r) => (settle = r)), job: null, timer: undefined, fail: () => {} };
     worker.onmessage = (ev: MessageEvent<WorkerOut>) => {

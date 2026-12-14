@@ -1,0 +1,14 @@
+{
+  "name": "howdah",
+  "version": "0.0.0",
+  "description": "Runs graphs of agent work on your own claude and codex CLIs. This package is a launcher: it downloads the howdah binary for your platform from the GitHub release of the same version, checks its sha256, and runs it.",
+  "license": "MIT",
+  "type": "module",
+  "homepage": "https://github.com/abhaila/howdah",
+  "repository": { "type": "git", "url": "git+https://github.com/abhaila/howdah.git" },
+  "bin": { "howdah": "bin/howdah.mjs" },
+  "files": ["bin", "lib", "checksums.json", "README.md", "LICENSE"],
+  "os": ["darwin", "linux"],
+  "cpu": ["arm64", "x64"],
+  "engines": { "node": ">=18" }
+}

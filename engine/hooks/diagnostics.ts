@@ -27,6 +27,7 @@
  * It never fails the turn: every path exits 0 with valid output, because a broken diagnostic
  * must cost the agent a sentence, not its edit.
  */
+import { internalCommand } from "../../install/assets";
 import { runShell } from "../executors/shell";
 import { tail } from "../../core/verify";
 import { EventLog } from "../../log/write";
@@ -43,7 +44,7 @@ export const EDIT_TOOL_MATCHER = "Edit|Write|MultiEdit";
  * `timeout` (seconds) sits above the script's, so the script always gets to say "timed out".
  */
 export function diagnosticsSettings(timeoutMs = DIAGNOSTICS_TIMEOUT_MS): string {
-  const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(import.meta.path)}`;
+  const command = internalCommand("diagnostics-hook").map((part) => JSON.stringify(part)).join(" ");
   return JSON.stringify({
     hooks: { PostToolUse: [{ matcher: EDIT_TOOL_MATCHER, hooks: [{ type: "command", command, timeout: Math.ceil(timeoutMs / 1000) + 10 }] }] },
   });
@@ -105,7 +106,8 @@ export async function runDiagnostics(input: DiagnosticsInput, env: Record<string
   return { stdout, run };
 }
 
-if (import.meta.main) {
+/** the hook program itself: claude runs it after an edit (`diagnosticsSettings` says how) */
+export async function main(): Promise<void> {
   let input: DiagnosticsInput = {};
   try {
     input = JSON.parse(await Bun.stdin.text()) as DiagnosticsInput;
@@ -116,3 +118,5 @@ if (import.meta.main) {
   process.stdout.write(stdout);
   process.exit(0);
 }
+
+if (import.meta.main) await main();

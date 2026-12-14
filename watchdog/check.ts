@@ -137,7 +137,8 @@ export async function check(opts: CheckOpts): Promise<CheckResult> {
   return { harnessDead, notified: due.map((r) => r.id), resolved, escalated, ...(escalateError ? { escalateError } : {}) };
 }
 
-if (import.meta.main) {
+/** one tick, as launchd (or `howdah watchdog`) runs it */
+export async function main(): Promise<void> {
   const base = process.env.HOWDAH_HOME ?? join(homedir(), ".howdah");
   let slackWebhook: string | undefined;
   try { slackWebhook = loadConfig(base).slackWebhook ?? undefined; } catch { /* unreadable config: no escalation, the OS still rings */ }
@@ -152,3 +153,5 @@ if (import.meta.main) {
   });
   console.log(JSON.stringify(result));
 }
+
+if (import.meta.main) await main();

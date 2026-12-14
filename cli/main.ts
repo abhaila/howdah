@@ -26,6 +26,7 @@
  *                                                    extract + assemble a snapshot (map/cli.ts)
  *   howdah metrics [--json]                          implement-slice runs vs the implement-ticket baseline (cli/metrics.ts)
  */
+import { assetRoot, internalCommand, isInstalled, selfCommand, versionLine } from "../install/assets";
 import { userHookReport } from "../engine/executors/agent-env";
 import { softStop, steer } from "../engine/steer";
 import { waiveCriterion, waiveUnprovable } from "../engine/acceptance-decision";
@@ -61,7 +62,8 @@ import {
 } from "../engine/control";
 
 const base = howdahHome();
-const ROOT = join(import.meta.dir, "..");
+// HOW-141: the checkout in dev, the unpacked assets in the installed binary
+const ROOT = assetRoot();
 const runsDir = join(base, "runs");
 
 function executors() {
@@ -165,7 +167,7 @@ function spawnResume(runId: string): void {
   let fd: number | "ignore" = "ignore";
   try { if (existsSync(runDir)) fd = openSync(join(runDir, "resume.stderr.log"), "a"); } catch { /* still spawn */ }
   try {
-    Bun.spawn(["bun", import.meta.path, "resume", runId], { env: { ...process.env }, stdout: "ignore", stderr: fd }).unref();
+    Bun.spawn(selfCommand(["resume", runId]), { env: { ...process.env }, stdout: "ignore", stderr: fd }).unref();
   } finally {
     if (typeof fd === "number") closeSync(fd);
   }
@@ -668,7 +670,8 @@ export function setupCommand(): void {
   console.log("Next:");
   console.log("  howdah doctor");
   console.log('  howdah workspace add <name> <path> [--verify "<test command>"] [--tracker linear|github|none]');
-  console.log("  howdah up");
+  console.log("  howdah up        # the supervisor: heartbeat, and resume runs whose runner died");
+  console.log("  howdah web       # the viewer, on http://localhost:4711");
 }
 
 /**
@@ -734,11 +737,30 @@ export function resolveEffectCommand(runId: string, effect: string, verdict: str
   if (!runnerAlive(runDir)) spawnResume(runId);
 }
 
+// ---- the installed binary's verbs (HOW-141) ---------------------------------------------
+
+/**
+ * `web`: serve the viewer. From a checkout it bundles the app first, as `bun run web` does; the
+ * installed binary carries the built app in its assets and has no bundler input to build from.
+ */
+async function webCommand(): Promise<void> {
+  const { buildApp, createHowdahServer } = await import("../web/server");
+  if (!isInstalled()) await buildApp();
+  const port = process.env.HOWDAH_PORT ? Number(process.env.HOWDAH_PORT) : undefined;
+  const server = createHowdahServer({ runsDir, attentionDir: join(base, "attention"), port });
+  console.log(`howdah viewer: http://localhost:${server.port}`);
+}
+
+/** `watchdog`: one tick of watchdog/check.ts, so launchd has something to call without a checkout */
+async function watchdogCommand(): Promise<void> {
+  await (await import("../watchdog/check")).main();
+}
+
 // ---- system map (system-map 1b/1c) -------------------------------------------------------
 
 /** `map <dir> [...]`: a thin wrapper — map/cli.ts owns the arguments and the output. */
 export function mapCommand(args: string[]): number {
-  const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "map", "cli.ts"), ...args], { stdout: "inherit", stderr: "inherit", env: { ...process.env } });
+  const r = Bun.spawnSync(internalCommand("map-cli", args), { stdout: "inherit", stderr: "inherit", env: { ...process.env } });
   return r.exitCode ?? 1;
 }
 
@@ -833,10 +855,14 @@ export async function redesignCommand(runId: string, message: string): Promise<v
   await resumeCommand(runId);
 }
 
-if (import.meta.main) {
-  const [verb, ...rest] = process.argv.slice(2);
+/** The CLI, as a function: `bun cli/main.ts` calls it below, and so does the installed binary (install/entry.ts). */
+export async function main(argv: string[]): Promise<void> {
+  const [verb, ...rest] = argv;
   try {
-    if (verb === "run") await runCommand(rest);
+    if (verb === "--version" || verb === "-v" || verb === "version") console.log(versionLine());
+    else if (verb === "web") await webCommand();
+    else if (verb === "watchdog") await watchdogCommand();
+    else if (verb === "run") await runCommand(rest);
     else if (verb === "runs") {
       const ids = existsSync(runsDir) ? readdirSync(runsDir).filter((d) => existsSync(join(runsDir, d, "run.jsonl"))) : [];
       console.log(JSON.stringify(ids));
@@ -1080,7 +1106,7 @@ if (import.meta.main) {
       console.log(`    ${r.dir}`);
     }
     else {
-      console.error("usage: howdah setup|run|resume|pause|stop|abort|jump|steer|waive|reply|resolve-effect|approve|comment|send-feedback|redesign|map|metrics|runs|graphs|new-graph|graph|workspace|feature|up|doctor");
+      console.error("usage: howdah --version|setup|web|watchdog|run|resume|pause|stop|abort|jump|steer|waive|reply|resolve-effect|approve|comment|send-feedback|redesign|map|metrics|runs|graphs|new-graph|graph|workspace|feature|up|doctor");
       process.exit(1);
     }
   } catch (err) {
@@ -1088,3 +1114,5 @@ if (import.meta.main) {
     process.exit(1);
   }
 }
+
+if (import.meta.main) await main(process.argv.slice(2));

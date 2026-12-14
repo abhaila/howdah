@@ -1,0 +1,120 @@
+# HOW-141: build the installable `howdah` binary for macOS (arm64, x64) and Linux (x64), prove it
+# from an empty directory, and — on a version tag — publish it three ways: a GitHub release, the
+# Homebrew tap, and the npm launcher that `bunx howdah` runs.
+#
+# Running it by hand (workflow_dispatch) builds and smokes but publishes nothing.
+#
+# Two publish steps need a secret each and are SKIPPED without it, so the release itself never
+# fails for a missing one:
+#   HOMEBREW_TAP_TOKEN  push access to abhaila/homebrew-howdah (the formula lands in Formula/howdah.rb)
+#   NPM_TOKEN           publish rights to the `howdah` package
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # arm64. All three targets are built here: bun cross-compiles, and the macOS binaries must be
+    # signed (ad hoc) on a Mac or arm64 refuses to run them.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: the tag is the version in package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="v$(bun -e 'console.log(require("./package.json").version)')"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json ($version)" >&2
+            exit 1
+          fi
+      - run: bun install --frozen-lockfile
+      - run: bun install/build.ts --target all
+      - name: smoke the macOS arm64 binary from an empty directory
+        run: HOWDAH_BINARY=dist/howdah-darwin-arm64 bun test install/binary.test.ts
+      - name: render the Homebrew formula and stage the npm launcher
+        run: |
+          bun install/formula.ts --checksums dist/checksums.txt > dist/howdah.rb
+          bun install/npm/stage.ts --checksums dist/checksums.txt --out dist/npm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: howdah-dist
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+            dist/howdah.rb
+            dist/npm/
+
+  smoke-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: howdah-dist
+          path: dist
+      - name: smoke the Linux x64 binary, as downloaded
+        run: |
+          (cd dist && shasum -a 256 -c checksums.txt)
+          mkdir -p dist/linux && tar -xzf dist/howdah-linux-x64.tar.gz -C dist/linux
+          HOWDAH_BINARY=dist/linux/howdah bun test install/binary.test.ts
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, smoke-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: howdah-dist
+          path: dist
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt dist/howdah.rb --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Homebrew tap
+        if: env.HAS_TAP_TOKEN == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/abhaila/homebrew-howdah.git" tap
+          mkdir -p tap/Formula
+          cp dist/howdah.rb tap/Formula/howdah.rb
+          cd tap
+          git config user.name "howdah release"
+          git config user.email "release@howdah.invalid"
+          git add Formula/howdah.rb
+          git diff --cached --quiet || git commit -m "howdah ${GITHUB_REF_NAME#v}"
+          git push
+      - uses: actions/setup-node@v4
+        if: env.HAS_NPM_TOKEN == 'true'
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: npm (the bunx launcher)
+        if: env.HAS_NPM_TOKEN == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: cd dist/npm && npm publish --access public

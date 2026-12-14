@@ -4,7 +4,37 @@ Howdah is a local workflow runner for agentic engineering graphs. It creates a d
 
 **New here? Start with the [five-minute quickstart](docs/quickstart.md):** install, check your machine, and start a first run.
 
-The current development workflow runs Howdah directly from this repository with Bun.
+## Install
+
+Howdah ships as one `howdah` binary for macOS (Apple silicon and Intel) and Linux (x64). It
+carries the viewer, the prompts and the map's grammars, so no clone and no Bun are needed.
+
+```sh
+brew install abhaila/howdah/howdah     # Homebrew
+bunx howdah setup                      # or run it through npm, no install
+```
+
+Then:
+
+```sh
+howdah --version     # version and commit
+howdah setup         # create ~/.howdah
+howdah doctor        # check git, gh and the agent CLIs
+howdah up            # the supervisor
+howdah web           # the viewer, on http://localhost:4711
+```
+
+Everything below writes commands as `bun cli/main.ts …`, which is how Howdah runs from a
+clone. With the binary installed, read that as `howdah …`.
+
+Three things need a clone and are refused by the installed binary with a reason: a graph
+written as a `.ts` module (a graph saved as a directory works), `new-graph`, and the prompt
+revision loop. To build the binary yourself: `bun install/build.ts --target host` writes
+`dist/howdah-<os>-<arch>`.
+
+## From source
+
+The development workflow runs Howdah directly from this repository with Bun.
 
 ## Requirements
 
@@ -223,6 +253,13 @@ Run type and prompt checks:
 
 ```sh
 bun run check
+```
+
+Build the installable binary and prove it from an empty directory:
+
+```sh
+bun install/build.ts --target host
+HOWDAH_BINARY=dist/howdah-darwin-arm64 bun test install/binary.test.ts
 ```
 
 ## Troubleshooting
