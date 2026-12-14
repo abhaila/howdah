@@ -22,7 +22,7 @@
  * run's head, which stands in the column of its stage. A run that starts waiting on the
  * operator stops, swells, turns `--attention` and breathes, and every other lane dims and
  * slows. `merged` runs into done and bursts; `finished` settles; `closed`/`aborted` fade;
- * `failed` stops in its status colour and stays, and rejoins with the lane spring if it comes
+ * `failed` stops in its status colour and stays, and rejoins with the lane glide if it comes
  * back. Above `maxDots` the running, queued and waiting lanes are ONE cluster dot with a count;
  * a needs-input run is never merged, and neither is a failed one. Under reduced motion nothing
  * drifts, there are no trails, bursts or breath, and every change is a fade: the dot dips
@@ -276,7 +276,7 @@ export function advance(prev: EngineState | null, runs: readonly SwarmRun[], now
     const y = (index + 0.5) / shown.length;
     const isAsking = asking(l) && l.leftAt === null;
     const stopped = isAsking || failed(l);
-    // a failed run coming back rejoins with the ordinary lane spring, not the attention ease
+    // a failed run coming back rejoins with the ordinary lane glide, not the attention ease
     const dur = l.rejoin ? dials.laneSpringMs : dials.attentionMs;
     const speedTo = stopped ? 0 : attention ? dials.dimSpeed : 1;
     if (l.speed.to !== speedTo) {
