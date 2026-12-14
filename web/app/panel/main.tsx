@@ -92,10 +92,7 @@ function RunRows({ runs, total }: { runs: readonly PanelRun[]; total: number }) 
   const now = Date.now();
   return (
     <nav aria-label="Runs" className="flex flex-col">
-      <div className="flex items-center justify-between border-b border-border px-2 pb-1">
-        <SectionLabel as="h2" count={total}>Runs</SectionLabel>
-        <ViewerLink path="/" className={`${LINK} inline-flex min-h-6 items-center text-muted-foreground`}>All runs</ViewerLink>
-      </div>
+      <SectionLabel as="h2" className="border-b border-border px-2 pb-1.5">Runs</SectionLabel>
       <ul className="m-0 flex list-none flex-col p-0">
         {runs.map((r) => {
           const took = runDuration(r, now);
@@ -112,6 +109,10 @@ function RunRows({ runs, total }: { runs: readonly PanelRun[]; total: number }) 
           );
         })}
       </ul>
+      <ViewerLink path="/" className={`${ROW} text-muted-foreground`}>
+        <span className="flex-1">All runs</span>
+        <span className="tabular-nums">{total}</span>
+      </ViewerLink>
     </nav>
   );
 }
