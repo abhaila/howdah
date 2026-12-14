@@ -1387,6 +1387,25 @@ server.stop(true);
   note("empty home", `${EMPTY_HOME} (viewer on :${PORT + 1})`);
 }
 
+// ---- 5. HOW-77: the Harnesses section's machine --------------------------------------------------
+// Fake harness CLIs, which serve.sh puts first on the MAIN viewer's PATH only, so the Settings captures
+// never depend on what this machine has installed: claude logged in, codex installed but NOT logged in
+// (the ticket's case), cursor-agent absent. And one real tuning.json harness override, the `draft →
+// codex` kind the section exists to surface. Written last, so no seeded run sees either.
+{
+  const bin = join(SCRATCH, "fakebin");
+  rmSync(bin, { recursive: true, force: true });
+  mkdirSync(bin, { recursive: true });
+  const fake = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 }); };
+  fake("claude", `case "$1" in --version) echo "2.1.300 (Claude Code)";; auth) echo '{"loggedIn": true}';; esac`);
+  fake("codex", `case "$1" in --version) echo "codex-cli 0.162.1";; login) echo "Not logged in"; exit 1;; esac`);
+  const tuningFile = join(HOME, "tuning.json");
+  const tuning = existsSync(tuningFile) ? JSON.parse(readFileSync(tuningFile, "utf8")) : {};
+  tuning["implement-ticket"] = { ...(tuning["implement-ticket"] ?? {}), nodes: { ...(tuning["implement-ticket"]?.nodes ?? {}), "implementation.plan": { harness: "codex" } } };
+  writeFileSync(tuningFile, JSON.stringify(tuning, null, 2) + "\n");
+  note("harnesses", `fake CLIs in ${bin}; tuning override implement-ticket · implementation.plan → codex`);
+}
+
 writeFileSync(join(SCRATCH, "seed-report.txt"), report.join("\n") + "\n");
 console.log(`\nseeded ${report.length} items into ${HOME}${planOk ? "" : " (plan-feature had failures — see above)"}`);
 process.exit(0);
