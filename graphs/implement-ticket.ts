@@ -149,6 +149,10 @@ export interface ImplementTicketCtx {
   "worktree.verify_command": string;
   /** HOW-59: the workspace preview's paths ("" when none), published by create_worktree */
   "worktree.preview_paths": string;
+  /** HOW-15: the workspace's setup command ("" when none), published by create_worktree */
+  "worktree.setup_command": string;
+  /** HOW-15: the workspace's preview (start-the-app) command ("" when none), published by create_worktree */
+  "worktree.preview_command": string;
   "evidence.items": unknown;
   acceptance: unknown;
   /** HOW-78: what the change is, as data — the run report (core/run-report.ts) draws it */
@@ -201,6 +205,9 @@ export const spec: GraphSpec = {
     { key: "verify.result", kind: "json", scope: "per-visit" },
     { key: "worktree.verify_command", kind: "text", scope: "sticky" },
     { key: "worktree.preview_paths", kind: "text", scope: "sticky" },
+    // HOW-15: the environment contract the build step is told, from the workspace config
+    { key: "worktree.setup_command", kind: "text", scope: "sticky" },
+    { key: "worktree.preview_command", kind: "text", scope: "sticky" },
     // HOW-52: what the reviewer LOOKS at — screenshots of the worktree's preview, per review
     { key: "evidence.items", kind: "json", scope: "per-visit" },
     // HOW-51: the default-FAIL contract — opened by the criteria step, flipped only by the evaluator
@@ -217,7 +224,7 @@ export const spec: GraphSpec = {
   ],
   nodes: [
     // HOW-44: publishes the verify command so the build prompt can say the harness verifies after it
-    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths"] },
+    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths", "worktree.setup_command", "worktree.preview_command"] },
 
     // HOW-51: the criteria, from the ticket's checkboxes or proposed from the ticket — all failing.
     // Read-only, because only a read-only node may write `acceptance` (core/graph.ts validate).
@@ -228,7 +235,7 @@ export const spec: GraphSpec = {
     // HOW-85: on a bug or behaviour ticket, a test that fails now for the reported reason,
     // committed alone before the build; verify.run runs it at base and at HEAD
     { id: "implementation.reproduce", kind: "agent", prompt: "implementation.reproduce", reads: ["goal", "work", "implementation_plan", "worktree.verify_command"], writes: ["repro"], class: impl },
-    { id: "implementation.implement", kind: "agent", prompt: "implementation.implement", reads: ["goal", "work", "implementation_plan", "worktree.verify_command"], writes: ["implementation_summary"], class: impl },
+    { id: "implementation.implement", kind: "agent", prompt: "implementation.implement", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.setup_command", "worktree.preview_command"], writes: ["implementation_summary"], class: impl },
     // HOW-40/HOW-52: the harness's own evidence, gathered before every review — the tests, run
     // in the worktree (`not-checked` with a reason when none), then the screens, captured from
     // the worktree's preview

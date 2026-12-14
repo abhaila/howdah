@@ -380,9 +380,16 @@ export const WORKTREE_FACTS = ["worktree.clean", "outcome"] as const;
  * HOW-44: a worktree CREATE step may publish the workspace's verify command ("" when it has
  * none), so a prompt can say "the harness runs <cmd> after you" only when it actually does.
  * HOW-59: and the preview's paths ("" when none), so the criteria step only asks for a
- * screenshot when one will be captured.
+ * screenshot when one will be captured. HOW-15: and the setup and preview commands ("" when
+ * none), so the build steps are told how to set up and run the workspace only when a human said.
  */
-export const WORKTREE_CREATE_FACTS = ["worktree.verify_command", "worktree.preview_paths"] as const;
+export const WORKTREE_CREATE_FACTS = [
+  "worktree.verify_command",
+  "worktree.preview_paths",
+  // HOW-15: the environment contract the build steps are told, from the workspace config
+  "worktree.setup_command",
+  "worktree.preview_command",
+] as const;
 
 /** The built-in a command step runs, by its first word — `map:drift --since X` is still map:drift. */
 export function commandBuiltin(run: string): (typeof COMMAND_BUILTINS)[number] | undefined {

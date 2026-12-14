@@ -88,10 +88,13 @@ describe("a draft that copies a built-in unchanged is one that would save (HOW-7
     // graph.draft@2 — the unchanged copy. Was refused twice (verify_command, acceptance).
     expect(checkGraphDraft(draft, catalog, materialise)).toEqual([]);
 
-    // graph.draft@3 — what the drafter did when told to: drop the "unused" reads. Dropping the
-    // dormant verify_command is still a graph that saves (nothing reads it)...
+    // graph.draft@3 — what the drafter did when told to: drop the "unused" reads. verify_command
+    // was dormant then; since HOW-15 the build prompt uses it (the environment contract), so
+    // dropping it is refused in the operator's words, telling the drafter to give it back...
     const noVerify = withReads(draft, "implementation.implement", (r) => r.filter((k) => k !== "worktree.verify_command"));
-    expect(checkGraphDraft(noVerify, catalog, materialise)).toEqual([]);
+    expect(checkGraphDraft(noVerify, catalog, materialise)).toEqual([
+      "**implementation.implement** does not match its instructions: its instructions use `worktree.verify_command`, which the step does not list. Save the instructions again so the step is given what they ask for.",
+    ]);
 
     // HOW-72: implement-ticket's publish is no longer gated, so its `acceptance` read is not
     // structural — it is the declaration that the step DISCLOSES the unmet rows

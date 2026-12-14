@@ -13,8 +13,14 @@ import { basename, join } from "node:path";
 export interface RepoWorkspace {
   path: string;
   defaultBranch?: string;
-  /** run after worktree create (copy .env, install deps) */
-  setupScript?: string;
+  /**
+   * HOW-15: the command that sets a FRESH worktree up to build and run — installing dependencies
+   * (`bun install`, `npm ci`, `./gradlew --offline dependencies`). Set by a human
+   * (`workspace setup <name> <cmd>`), never guessed by an agent: the build steps are TOLD it,
+   * through `worktree.setup_command`, and run it themselves. Howdah does not run it. Unset, or
+   * blank, they are told nothing.
+   */
+  setupCommand?: string;
   /**
    * HOW-12: the command `verify:run` runs in a run's worktree before the local review (e.g.
    * "bun test", "./gradlew test") — exit 0 is a pass. Unset, the verdict is `not-checked`,
@@ -176,6 +182,27 @@ export function repoNameFor(config: HowdahConfig, repoPath: string): string {
 export function verifyCommandFor(config: HowdahConfig, repoPath: string): string | undefined {
   const cmd = Object.values(config.repos).find((r) => r.path === repoPath)?.verifyCommand?.trim();
   return cmd ? cmd : undefined;
+}
+
+/** HOW-15: the setup command registered for a repo path, or undefined (matched by path; blank = unset) */
+export function setupCommandFor(config: HowdahConfig, repoPath: string): string | undefined {
+  const cmd = Object.values(config.repos).find((r) => r.path === repoPath)?.setupCommand?.trim();
+  return cmd ? cmd : undefined;
+}
+
+/**
+ * HOW-15: set an existing REPO workspace's setup command, or clear it with a blank one. Throws
+ * in words for an unknown name or a Plain folder (which has no worktree to set up).
+ */
+export function setSetupCommand(config: HowdahConfig, name: string, command: string | undefined): void {
+  const repo = config.repos[name];
+  if (!repo) {
+    if (config.folders[name]) throw new Error(`"${name}" is a Plain folder — it has no worktree to set up`);
+    throw new Error(`unknown repo workspace "${name}"`);
+  }
+  const cmd = command?.trim();
+  if (cmd) repo.setupCommand = cmd;
+  else delete repo.setupCommand;
 }
 
 /** HOW-57 (G10): the package check registered for a repo path, or undefined (blank = unset) */

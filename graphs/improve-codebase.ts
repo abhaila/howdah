@@ -89,6 +89,10 @@ export interface ImproveCodebaseCtx {
   "worktree.verify_command": string;
   /** HOW-84: the workspace preview's paths ("" when none), published by create_worktree */
   "worktree.preview_paths": string;
+  /** HOW-15: the workspace's setup command ("" when none), published by create_worktree */
+  "worktree.setup_command": string;
+  /** HOW-15: the workspace's preview (start-the-app) command ("" when none), published by create_worktree */
+  "worktree.preview_command": string;
   "evidence.items": unknown;
   acceptance: unknown;
 }
@@ -131,6 +135,9 @@ export const spec: GraphSpec = {
     { key: "verify.result", kind: "json", scope: "per-visit" },
     { key: "worktree.verify_command", kind: "text", scope: "sticky" },
     { key: "worktree.preview_paths", kind: "text", scope: "sticky" },
+    // HOW-15: the environment contract the build step is told, from the workspace config
+    { key: "worktree.setup_command", kind: "text", scope: "sticky" },
+    { key: "worktree.preview_command", kind: "text", scope: "sticky" },
     { key: "evidence.items", kind: "json", scope: "per-visit" },
     // sticky across a cycle; each cycle's criteria step opens a fresh one for the new work
     { key: "acceptance", kind: "json", scope: "sticky" },
@@ -139,13 +146,13 @@ export const spec: GraphSpec = {
     { id: "discover", kind: "agent", prompt: "discover", reads: ["goal"], writes: ["discovery", "work"] },
     { id: "idle_wait", kind: "wait", duration: "30m" },
     // HOW-84: publishes the verify command and preview paths the criteria step asks about
-    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths"] },
+    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths", "worktree.setup_command", "worktree.preview_command"] },
 
     { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
     // HOW-84: the default-FAIL contract, opened from the plan — read-only, since only a read-only
     // node may write `acceptance` (core/graph.ts validate)
     { id: "implementation.criteria", kind: "agent", prompt: "ticket.acceptance", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
-    { id: "implementation.implement", kind: "agent", prompt: "implementation.implement", reads: ["goal", "work", "implementation_plan"], writes: ["implementation_summary"], class: impl },
+    { id: "implementation.implement", kind: "agent", prompt: "implementation.implement", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.setup_command", "worktree.preview_command"], writes: ["implementation_summary"], class: impl },
     // HOW-84: the harness's own evidence before every local review — the tests, then the screens
     { id: "verify.run", kind: "command", run: "verify:run", reads: [], writes: ["verify.result"], class: impl },
     { id: "implementation.evidence", kind: "command", run: "evidence:screenshot", reads: [], writes: ["evidence.items"], class: impl },

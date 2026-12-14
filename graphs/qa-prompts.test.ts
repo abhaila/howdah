@@ -67,7 +67,7 @@ async function toReview(qa_case: string) {
   const engine = new Engine(implementTicket, {
     dir, promptsDir: PROMPTS,
     executors: {
-      worktree: async (a) => (order.push(a.nodeId), ok({ "worktree.verify_command": "", "worktree.preview_paths": "" })),
+      worktree: async (a) => (order.push(a.nodeId), ok({ "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" })),
       command: async (a: ExecArgs) => {
         order.push(a.nodeId);
         if (a.nodeId === "qa.replay") return replay(a);

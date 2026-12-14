@@ -30,7 +30,7 @@ describe("improve-codebase verifies and keeps a contract (HOW-84)", () => {
       maxSteps: 40,
       executors: {
         worktree: async ({ nodeId }) =>
-          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "" }),
+          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
         command: async ({ nodeId }) =>
           nodeId === "delivery.auto_merge"
             ? ok()
@@ -113,7 +113,7 @@ describe("improve-codebase caps a repair loop per cycle (HOW-108)", () => {
       maxSteps: 200,
       executors: {
         worktree: async ({ nodeId }) =>
-          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "" }),
+          ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
         command: async ({ nodeId }) => {
           if (nodeId === "delivery.auto_merge") return ok();
           if (nodeId === "delivery.repair_check") return ok({ "repair.changed": true });
@@ -184,7 +184,7 @@ function cycleScript(cycles: number) {
   let probes = 0;
   return {
     worktree: async ({ nodeId }: { nodeId: string }) =>
-      ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "" }),
+      ok(nodeId === "cleanup" ? { "worktree.clean": true, outcome: "removed" } : { "worktree.verify_command": "bun test", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
     command: async ({ nodeId }: { nodeId: string }) => {
       if (nodeId === "delivery.auto_merge") return ok();
       if (nodeId === "delivery.repair_check") return ok({ "repair.changed": true });

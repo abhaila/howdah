@@ -16,6 +16,11 @@ import type { VerifyResult } from "../core/verify";
 import type { Graph } from "../core/graph";
 import { reconstructRender } from "../prompts/library";
 import { templateReads } from "../core/template-refs";
+import { renderNode } from "./feature-renders";
+import { implementSlice } from "./implement-slice";
+import { improveCodebase } from "./improve-codebase";
+import { implementStacked } from "./implement-stacked";
+import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, expandIncludes, renderTemplate, splitFrontMatter } from "../core/template";
 
 const VERIFY_PASS: VerifyResult = { outcome: "pass", command: "bun test", exit_code: 0, commit: "abc123", dirty: false, output_tail: "12 pass" };
 
@@ -32,6 +37,8 @@ interface Script {
   flips?: boolean;
   repairReview?: () => "pass" | "reject";
   pr?: () => PrState;
+  /** HOW-15: what create_worktree publishes from the workspace config (default: every key "") */
+  env?: Partial<Record<"worktree.verify_command" | "worktree.preview_paths" | "worktree.setup_command" | "worktree.preview_command", string>>;
 }
 
 /** stub every executor kind; agent prompts are recorded per `node@visit` */
@@ -41,7 +48,7 @@ function engineFor(dir: string, script: Script, prompts: Map<string, string>, ex
     promptsDir: PROMPTS,
     ...extra,
     executors: {
-      worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "" }),
+      worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...script.env }),
       // verify, the evidence capture, the repair check and the probe are the command steps; each
       // publishes its own fact. HOW-75: every stubbed repair "changed" something, so the loops
       // below go round through review_repairs and publish as they always did
@@ -499,5 +506,73 @@ describe("HOW-85: a bug ticket's reproduction test is written before the build a
     expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
     expect(started(engine.log.read(), "implementation.reproduce")).toEqual([1]);
     expect(started(engine.log.read(), "verify.run")).toEqual([1, 2]);
+  });
+});
+
+describe("HOW-15: the build step is told the workspace's environment contract, from config", () => {
+  const ENV = { "worktree.verify_command": "bun test", "worktree.setup_command": "bun install", "worktree.preview_command": "bun run web --port {port}" };
+  const V2_INCLUDES = "{{#if context.worktree.verify_command}}\n{{/if}}{{> implementation._verify_aware }}{{> implementation._environment }}";
+
+  test("with setup, verify and preview set, the rendered build prompt names all three", () => {
+    const text = renderNode(implementTicket, "implementation.implement", { ...INPUTS, implementation_plan: "the plan", ...ENV });
+    expect(text).toContain("## Setting up this workspace");
+    expect(text).toContain("`bun install`");
+    expect(text).toContain("## Verification happens after you");
+    expect(text).toContain("`bun test`");
+    expect(text).toContain("## Running the app");
+    expect(text).toContain("`bun run web --port {port}`");
+    expect(text).toContain("not a guess");
+    // each heading starts its own paragraph, after the plan-first section
+    expect(text).toMatch(/keep it to the steps, not a design document\.\n\n## Verification happens after you/i);
+    expect(text).toMatch(/\n\n## Setting up this workspace/);
+  });
+
+  test("with none set, the build prompt is byte-identical to v2 — no false claim (HOW-44's edge)", () => {
+    const blank = { ...INPUTS, implementation_plan: "the plan", "worktree.verify_command": "", "worktree.setup_command": "", "worktree.preview_command": "" };
+    const text = renderNode(implementTicket, "implementation.implement", blank);
+    expect(text).not.toContain("Setting up");
+    expect(text).not.toContain("Running the app");
+    expect(text).not.toContain("Verification happens after you");
+    // v2's body is v3's with the HOW-15 includes taken off the plan-first line
+    const bodyOf = (id: string) => splitFrontMatter(readFileSync(join(PROMPTS, `${id}.md`), "utf8")).body;
+    const v3 = bodyOf("implementation.implement");
+    expect(v3).toContain(V2_INCLUDES);
+    const v2 = expandIncludes(v3.replace(V2_INCLUDES, ""), bodyOf, ["implementation.implement"]).text;
+    const v2Text = assemblePrompt({
+      body: renderTemplate(v2, (k) => (blank as Record<string, unknown>)[k], { version: RENDER_VERSION, cap: DEFAULT_CONTEXT_CAP, exempt: new Set(implementTicket.def.inputs) }).text,
+      skills: [], outputKeys: ["implementation_summary"], suffixVersion: SUFFIX_VERSION,
+    });
+    expect(text).toBe(v2Text);
+  });
+
+  test("only one setting set: only its block renders", () => {
+    const text = renderNode(implementTicket, "implementation.implement", { ...INPUTS, implementation_plan: "p", "worktree.verify_command": "", "worktree.setup_command": "npm ci", "worktree.preview_command": "" });
+    expect(text).toContain("`npm ci`");
+    expect(text).not.toContain("Running the app");
+    expect(text).not.toContain("Verification happens after you");
+  });
+
+  test("a run carries the config values into the build prompt's context_read and reconstructs VERIFIED", async () => {
+    const dir = tmp();
+    const prompts = new Map<string, string>();
+    const engine = engineFor(dir, { localReview: () => "pass", pr: () => "MERGED", env: ENV }, prompts);
+    expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+    const sent = prompts.get("implementation.implement@1") ?? "";
+    expect(sent).toContain("`bun install`");
+    expect(sent).toContain("`bun run web --port {port}`");
+    const render = engine.log.read().find((e): e is Extract<LoggedEvent, { type: "prompt-rendered" }> => e.type === "prompt-rendered" && e.node === "implementation.implement")!;
+    expect(render.context_read["worktree.setup_command"]).toBe("bun install");
+    expect(render.context_read["worktree.preview_command"]).toBe("bun run web --port {port}");
+    expect(render.context_read["worktree.verify_command"]).toBe("bun test");
+    expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true, text: sent });
+  });
+
+  test("only create_worktree writes the contract — no agent step may author it (Option B is not built)", () => {
+    for (const g of [implementTicket, implementSlice, improveCodebase, implementStacked]) {
+      const writers = Object.entries(g.def.nodes).filter(([, n]) => "writes" in n && n.writes && ("worktree.setup_command" in n.writes || "worktree.preview_command" in n.writes)).map(([id, n]) => [id, n.kind]);
+      expect([g.def.name, writers]).toEqual([g.def.name, [["create_worktree", "worktree"]]]);
+      const reader = g.def.nodes["implementation.implement"] as { reads?: string[] };
+      expect([g.def.name, reader.reads?.slice(-3)]).toEqual([g.def.name, ["worktree.verify_command", "worktree.setup_command", "worktree.preview_command"]]);
+    }
   });
 });

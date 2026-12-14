@@ -87,7 +87,7 @@ function deliveryRun(o: { probes: Probe[]; repairCommits?: (node: string, visit:
       },
       executors: {
         agent, command, wait: async () => ok(),
-        worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "" }),
+        worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
       },
     });
     return e;

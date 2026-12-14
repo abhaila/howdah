@@ -21,6 +21,14 @@
  * does not have (it is a step that did not exist); with no `qa_case`, local_review and publish —
  * now on the QA copies of their prompts — still render byte-identically; WITH a case exactly those
  * two move in the implement graphs; and the old log parks naming only the declared steps and routes.
+ *
+ * HOW-15 (the environment contract) moved implementation.implement's prompt to v3, which tells
+ * the build step the workspace's setup, verify and preview commands — each inside an `{{#if}}`.
+ * So exactly the `filled` renders of implement-ticket's and implement-stacked's
+ * implementation.implement move (every key is filled there, so the blocks render), and EVERY
+ * `blank` render stays byte-identical: a workspace with no contract hears nothing new. The
+ * fixture is not recaptured; the moved keys are declared below. "The graph as it was" also takes
+ * HOW-15's declared shape additions away (graphs/environment-additions.ts).
  */
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -35,6 +43,7 @@ import { replayState } from "../engine/replay";
 import { readLog } from "../log/write";
 import { renderHashes } from "./feature-renders";
 import { FEATURE_ADDITIONS, FEATURE_GRAPHS, contiguousAt } from "./feature-additions";
+import { ENVIRONMENT_ADDITIONS, isEnvironmentGraph } from "./environment-additions";
 import { implementTicket } from "./implement-ticket";
 import { implementStacked } from "./implement-stacked";
 import { planFeature } from "./plan-feature";
@@ -52,6 +61,9 @@ function gitRepo(): string {
 }
 const fixture = (f: string) => JSON.parse(readFileSync(join(import.meta.dir, "fixtures", f), "utf8"));
 
+/** HOW-15: the renders the environment contract moves — the filled build-step renders, where its blocks render */
+const how15 = (k: string) => /^implement-(ticket|stacked)\/implementation\.implement\/[^/]+\/filled$/.test(k);
+
 describe("HOW-115: without a feature, every prompt renders byte-identically", () => {
   test("every render hash equals the one captured before the change", () => {
     const before = fixture("pre-feature-renders.json");
@@ -61,7 +73,9 @@ describe("HOW-115: without a feature, every prompt renders byte-identically", ()
     expect(Object.keys(flat(now)).filter((k) => !added(k)).sort()).toEqual(Object.keys(flat(before)).sort());
     expect(Object.keys(flat(now)).filter(added).every((k) => k.includes("/qa.run/"))).toBe(true);
     const moved = Object.keys(flat(before)).filter((k) => flat(now)[k] !== flat(before)[k]);
-    expect(moved).toEqual([]);
+    // HOW-15: only the filled build-step renders, where the environment blocks now render
+    expect(moved.filter((k) => !how15(k))).toEqual([]);
+    expect(moved.length).toBe(2 * 3);
   });
 
   test("and the same contexts WITH a feature do render differently — the comparison can fail", () => {
@@ -77,7 +91,7 @@ describe("HOW-115: without a feature, every prompt renders byte-identically", ()
     const before = flat(fixture("pre-feature-renders.json"));
     const qaCase = JSON.stringify({ path: "/", steps: [{ do: "open it", expect: "it opens" }] });
     const withCase = flat(renderHashes([implementTicket, implementStacked], (g) => ({ ...inputDefaults(g.def), qa_case: qaCase })));
-    const moved = Object.keys(before).filter((k) => k in withCase && withCase[k] !== before[k]);
+    const moved = Object.keys(before).filter((k) => k in withCase && withCase[k] !== before[k] && !how15(k));
     expect(moved.length).toBe(2 * 2 * 3 * 2); // two graphs × two steps × three cases × two variants
     expect(moved.every((k) => /^implement-(ticket|stacked)\/(implementation\.local_review|delivery\.publish)\//.test(k))).toBe(true);
   });
@@ -86,15 +100,21 @@ describe("HOW-115: without a feature, every prompt renders byte-identically", ()
 /** the graph as it was before HOW-115: the declared additions taken away from its definition */
 function graphBefore(name: (typeof FEATURE_GRAPHS)[number]): Graph<any> {
   const add = FEATURE_ADDITIONS[name];
+  // HOW-15's declared additions come off too: the graph that ran before HOW-115 had neither
+  const env = isEnvironmentGraph(name) ? ENVIRONMENT_ADDITIONS[name] : { reads: {}, writes: {} };
   const cur = GRAPHS[name] as Graph<any>;
   const dropReads = (id: string, reads: readonly string[] | undefined) => {
     const keys = add.reads[id];
     const at = keys && reads ? contiguousAt(reads, keys) : -1;
     return keys && reads && at >= 0 ? [...reads.slice(0, at), ...reads.slice(at + keys.length)] : reads;
   };
+  const dropEnvReads = (id: string, reads: readonly string[] | undefined) => {
+    const keys = env.reads[id];
+    return keys && reads ? reads.slice(0, reads.length - keys.length) : reads;
+  };
   const spec = cur.def.spec;
   if (spec) {
-    const fieldsAdded = new Set([...Object.keys(add.optionalInputs), ...(add.fields ?? [])]);
+    const fieldsAdded = new Set([...Object.keys(add.optionalInputs), ...(add.fields ?? []), ...Object.values(env.writes).flat()]);
     const spliced = new Set(add.splice?.nodes ?? []);
     const { optionalInputs: _o, ...rest } = spec;
     const old: GraphSpec = {
@@ -102,7 +122,10 @@ function graphBefore(name: (typeof FEATURE_GRAPHS)[number]): Graph<any> {
       fields: spec.fields.filter((f) => !fieldsAdded.has(f.key)),
       nodes: spec.nodes
         .filter((n) => !spliced.has(n.id))
-        .map((n) => {
+        .map((n0) => {
+          let n = n0;
+          if ("reads" in n && env.reads[n.id]) n = { ...n, reads: dropEnvReads(n.id, n.reads) } as typeof n;
+          if ("writes" in n && env.writes[n.id]) n = { ...n, writes: n.writes.filter((k) => !env.writes[n0.id]!.includes(k)) } as typeof n;
           const prompt = n.kind === "agent" ? add.prompts?.[n.id]?.was : undefined;
           const reads = "reads" in n && add.reads[n.id] ? { reads: dropReads(n.id, n.reads) } : {};
           return { ...n, ...reads, ...(prompt ? { prompt } : {}) };
@@ -155,6 +178,8 @@ describe("HOW-115: a run log from before the change resumes on the changed graph
             (l.startsWith("route added: ") && route(l.slice("route added: ".length))) ||
             l === `route removed: ${sp.after} → ${sp.before}`;
         })()) ||
+        // HOW-15: the environment contract's create_worktree writes and implement reads
+        (isEnvironmentGraph(name) && [...Object.keys(ENVIRONMENT_ADDITIONS[name].writes), ...Object.keys(ENVIRONMENT_ADDITIONS[name].reads)].some((id) => l.startsWith(`step changed: ${id} (`))) ||
         (FEATURE_ADDITIONS[name].entry !== undefined && (l.startsWith("entry step: ") || l === `step added: ${FEATURE_ADDITIONS[name].entry!.added}` || l.startsWith(`route added: ${FEATURE_ADDITIONS[name].entry!.added} → `)));
       expect(lines.length).toBeGreaterThan(0);
       expect(lines.filter((l) => !allowed(l))).toEqual([]);
