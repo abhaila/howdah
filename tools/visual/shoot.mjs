@@ -294,6 +294,7 @@ const FEAT = {
   copilotClean: "status-page-fc0011", copilotGaps: "webhook-retries-fc0012",
   review: "order-tracking-fc0013", reviewLive: "gift-cards-fc0014",
   copilotAsking: "refund-requests-fc0015", copilotStuck: "seat-invites-fc0016",
+  copilotSketch: "payment-retries-fc0017", copilotAccept: "dunning-emails-fc0018",
 };
 /** open a feature on a tab, and wait for its drawing (or the state that stands in for it) */
 async function openFeature(page, go, id, tabName) {
@@ -425,6 +426,9 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     // co-pilot parked on a ringing failure (its remedy in the panel, never amber on the card)
     ["copilot-asking", FEAT.copilotAsking, ["plan"]],
     ["copilot-stuck", FEAT.copilotStuck, ["plan"]],
+    // HOW-131 (CP-8): Show me was answered with a sketch — dashed lavender over the drawing, and
+    // the card (in the panel: the question is about the whole picture) offering Accept / Dismiss
+    ["copilot-sketch", FEAT.copilotSketch, ["plan"]],
     // HOW-116 (FC-6, FCD-9, S3): Review — every FC-6 state and both lanes; a child still
     // building (provisional marks); and nothing finished yet (FCD-3's empty state)
     ["review", FEAT.review, ["review"]],
@@ -468,6 +472,74 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     await row.scrollIntoViewIfNeeded();
     await row.click();
     await snap("feature-copilot-earlier-open", { ...aud, wait: 400 });
+  });
+  // HOW-131 (CP-9): Pin as decision, opened on the exchange the co-pilot said settled something —
+  // the box holds the operator's own answer
+  await step("feature-copilot-pin-form", async () => {
+    await openFeature(page, go, FEAT.copilotSketch, "plan");
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    const row = page.locator("[data-slot=copilot-exchange]", { has: page.locator("[data-slot=copilot-pin]") }).locator("summary");
+    await row.scrollIntoViewIfNeeded();
+    await row.click();
+    await page.locator("[data-slot=copilot-pin]").click();
+    await page.waitForSelector("[data-slot=copilot-pin-form] textarea", { timeout: 3000 });
+    const typed = await page.locator("[data-slot=copilot-pin-form] textarea").inputValue();
+    if (!typed.startsWith("Nothing at first.")) throw new Error(`Pin as decision was not pre-filled with the operator's answer: ${JSON.stringify(typed)}`);
+    await page.locator("[data-slot=copilot-pin-confirm]").scrollIntoViewIfNeeded();
+    await snap("feature-copilot-pin-form", { ...aud, wait: 400 });
+  });
+  // HOW-131 (CP-8): the sketch's two controls are reached with Tab and show a ring; the overlay is
+  // on screen and the saved drawing has none of it
+  await step("feature-copilot-sketch-keys", async () => {
+    await openFeature(page, go, FEAT.copilotSketch, "plan");
+    await page.waitForSelector("[data-slot=copilot-ghost]:not([hidden])", { timeout: 8000 });
+    if (floor) await page.getByRole("button", { name: "Show the panel" }).click();
+    await page.locator("[data-slot=copilot-card] [data-slot=copilot-close]").focus();
+    const reached = [];
+    for (let i = 0; i < 8 && reached.length < 2; i++) {
+      await page.keyboard.press("Tab");
+      const at = await page.evaluate(() => {
+        const a = document.activeElement;
+        const s = a ? getComputedStyle(a) : null;
+        return { slot: a?.getAttribute("data-slot") ?? "", ring: !!s && s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 2 };
+      });
+      if (at.slot === "copilot-ghost-dismiss" || at.slot === "copilot-ghost-accept") {
+        if (!at.ring) throw new Error(`${at.slot} is focused with no visible ring`);
+        reached.push(at.slot);
+      }
+    }
+    if (reached.join(",") !== "copilot-ghost-dismiss,copilot-ghost-accept") throw new Error(`Tab reached ${JSON.stringify(reached)}, not Dismiss then Accept`);
+    await snap("feature-copilot-sketch-accept-focused", { wait: 300 });
+    const saved = await page.evaluate(async (id) => (await (await fetch(`/api/features/${id}/scene`)).json()).elements.map((e) => e.id), FEAT.copilotSketch);
+    if (saved.some((id) => id.startsWith("sk-") || id === "g1")) throw new Error("the sketch reached the saved drawing before it was accepted");
+  });
+  // HOW-131 (CP-8): Accept, once, in the real canvas — ordinary elements, saved by the ordinary
+  // save, the arrow bound to both of its boxes, and the overlay gone. Run on one pass only: it
+  // changes the feature it is pressed on.
+  if (aud.focus && !floor) await step("feature-copilot-sketch-accept", async () => {
+    await openFeature(page, go, FEAT.copilotAccept, "plan");
+    await page.waitForSelector("[data-slot=copilot-ghost]:not([hidden])", { timeout: 8000 });
+    const before = await page.evaluate(async (id) => (await (await fetch(`/api/features/${id}/scene`)).json()).elements.length, FEAT.copilotAccept);
+    await page.locator("[data-slot=copilot-ghost-accept]").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("[data-slot=copilot-ghost-block][data-state=accepted]", { timeout: 8000 });
+    await page.waitForFunction(() => !document.querySelector("[data-slot=copilot-ghost]"), null, { timeout: 3000 });
+    const after = await page.evaluate(async (id) => {
+      const scene = await (await fetch(`/api/features/${id}/scene`)).json();
+      const view = await (await fetch(`/api/features/${id}`)).json();
+      return { elements: scene.elements, ghosts: view.state.ghosts, boxes: view.state.boxes.map((b) => b.slug) };
+    }, FEAT.copilotAccept);
+    const made = after.elements.filter((e) => e.id.startsWith("sk-"));
+    const box = made.find((e) => e.type === "rectangle");
+    const arrow = made.find((e) => e.type === "arrow");
+    if (!box || !arrow) throw new Error(`Accept saved ${JSON.stringify(made.map((e) => e.type))}, not a box and an arrow (the drawing had ${before} elements, has ${after.elements.length})`);
+    if (arrow.startBinding?.elementId !== "b-api" || arrow.endBinding?.elementId !== box.id) throw new Error(`the accepted arrow is not bound to its boxes: ${JSON.stringify([arrow.startBinding, arrow.endBinding])}`);
+    const api = after.elements.find((e) => e.id === "b-api");
+    if (!(api.boundElements ?? []).some((b) => b.id === arrow.id) || !(box.boundElements ?? []).some((b) => b.id === arrow.id)) throw new Error("the accepted arrow is not listed on its boxes, so it would not follow them");
+    if (!after.elements.some((e) => e.type === "text" && e.containerId === box.id && /Retry queue/.test(e.text ?? ""))) throw new Error("the accepted box lost its name");
+    if (after.ghosts.length !== 1 || after.ghosts[0].decision !== "accepted") throw new Error(`the decision was not logged: ${JSON.stringify(after.ghosts)}`);
+    if (after.boxes.length !== 3) throw new Error(`Accept bound something for the operator: ${after.boxes}`);
+    await snap("feature-copilot-sketch-accepted", { ...aud, wait: 700 });
   });
   // the 300px column stands beside the Plan panel only from 1350px of pane: shown on a wide window
   if (!floor) await step("feature-copilot-column-wide", async () => {

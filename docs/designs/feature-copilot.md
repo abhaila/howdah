@@ -293,6 +293,31 @@ logs as they stood at the approval's timestamp.
   appends the FC-7 `decision-pinned` event to the feature log. Pinned decisions export with the
   ADR and reach 1b's planner (HOW-115) with the drawing. Nothing is pinned without that gesture.
 
+## B2 as built (HOW-131)
+
+- **I drew it.** The page saves, then posts `{answer: {kind: "answer", typed}, drew: true}`. The
+  server writes the drawn part: `core/copilot-drawn.ts` `describeSceneChange` over the scene the
+  question was asked about and the latest saved scene. A `drawn` part sent by a client is dropped.
+  Only what the picture means counts — shapes, arrows, labels and notes added, removed or
+  changed. A move or a restyle is nothing, and "nothing changed" is a 400 shown on the card.
+- **Show me.** A reply of kind `show-me`. The turn it resumes may set
+  `ghost: {boxes: [{id, label}], arrows: [{from, to, label?}]}` — at most 6 boxes and 8 arrows, its
+  own ids `g1…`, ends that are element ids of the scene or its own boxes, no coordinates. Any
+  other turn that sets one is refused by the outputs check.
+- **The sketch.** Laid out by the page (right of what it connects to, else below it, never on a
+  shape) and drawn as overlay marks. **Accept** inserts rectangles and bound arrows through the
+  canvas, and autosave stores them; **Dismiss** removes the overlay. Both append `ghost-decided`
+  to the feature log. A sketch whose existing ends left the drawing is not drawn, and the card
+  says so.
+- **Pin as decision.** A turn's `decision` belongs to the answer before it. That exchange, under
+  Earlier questions, offers a form holding the operator's own answer; confirming appends
+  `decision-pinned` through the existing route, with `copilot: {generation, visit}` as lineage.
+- **Existing co-pilots.** A generation pinned to an older `copilot.turn` is stale, like one on an
+  older graph: the next press or answer opens the next generation on the current prompt.
+
+Left for later: a look-again press carrying the change description; telling the next turn that a
+sketch was dismissed; a trade-off field on the co-pilot's Pin form.
+
 ## Open Questions
 
 1. CP-5's mechanism for page-scoped `awaiting-answer` parks: a graph-level declaration read by

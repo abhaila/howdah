@@ -85,7 +85,7 @@ import { Toolbar } from "@/components/ui/toolbar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
-import { approvalProblems, gapCounts, isTerminal, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
+import { approvalProblems, boundText, gapCounts, isTerminal, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type Decision, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
 import { adrFiles, featureAdr } from "../../../core/feature-adr";
 import type { OperatorAnswer } from "../../../core/answer";
 import { levelsSummary, understandingRows } from "../../../core/copilot-levels";
@@ -94,6 +94,8 @@ import type { FeatureView } from "../../feature";
 const NO_OUTLINES: readonly OutlineItem[] = [];
 const NO_ITEMS: readonly OverlayItem[] = [];
 const NO_MARKS: readonly Mark[] = [];
+const NO_BOXES: readonly BoxRef[] = [];
+const NO_DECISIONS: readonly Decision[] = [];
 
 /**
  * HOW-115 (FCD-4): one ring per box any open-proposal slice names, solid for the selected
@@ -134,7 +136,9 @@ import { createAutosave, excalidrawFile, forgetKeptCopy, keptCopyToOffer, type A
 import { BuildPanel } from "../feature/build-panel";
 import { CanvasLoader, CanvasSkeleton } from "../feature/canvas-loader";
 import type { CanvasApi, CanvasScene, FeatureCanvasProps, Mark, OutlineItem, OverlayItem } from "../feature/excalidraw-host";
-import { COPILOT_LIST, CopilotPanel } from "../feature/copilot-panel";
+import { COPILOT_LIST, CopilotPanel, type PinRequest } from "../feature/copilot-panel";
+import { ghostCount, ghostInsert, ghostLayout, ghostMarks } from "../feature/ghost";
+import { ghostMissingEnds } from "../../../core/copilot-ghost";
 import { CopilotCard } from "../feature/copilot-card";
 import { Hint } from "./frame";
 import { buildOverlay, runHref } from "../feature/overlay";
@@ -580,12 +584,15 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   useEffect(() => { setCopilotPoll(copilotThinking); }, [copilotThinking]);
   const [copilotSending, setCopilotSending] = useState(false);
   const [closedSeq, setClosedSeq] = useState<number | null>(null);
-  const askCopilot = useCallback(async (answer?: OperatorAnswer) => {
+  // HOW-131: a refused ANSWER is said on the card, in the server's words; a refused press is a toast
+  const [copilotError, setCopilotError] = useState<string | null>(null);
+  const askCopilot = useCallback(async (answer?: OperatorAnswer, drew = false) => {
     setCopilotSending(true);
+    setCopilotError(null);
     try {
       await flush(); // the co-pilot reads the SAVED drawing
-      const r = await postFeature(id, "/copilot", answer ? { answer } : {});
-      if (!r.ok) { toast(r.error, "error"); return; }
+      const r = await postFeature(id, "/copilot", answer ? { answer, ...(drew ? { drew: true } : {}) } : {});
+      if (!r.ok) { if (answer) setCopilotError(r.error); else toast(r.error, "error"); return; }
       setCopilotPending({ since: Date.now(), seq: copilotAsk?.seq ?? 0 });
       setClosedSeq(null);
       await reload();
@@ -609,6 +616,51 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const showCard = tab === "plan" && !closed && ((copilotAsk && closedSeq !== copilotAsk.seq) || copilotThinking || copilotStopped);
   const onSendAnswer = useCallback((typed: string) => void askCopilot({ kind: "answer", typed, drawn: "" }), [askCopilot]);
   const onSkipQuestion = useCallback(() => void askCopilot({ kind: "skip", typed: "", drawn: "" }), [askCopilot]);
+  // HOW-131 (CP-7, CP-8): the drawn part is the server's — the page only says that it drew
+  const onDrewAnswer = useCallback((typed: string) => void askCopilot({ kind: "answer", typed, drawn: "" }, true), [askCopilot]);
+  const onShowMe = useCallback(() => void askCopilot({ kind: "show-me", typed: "", drawn: "" }), [askCopilot]);
+  useEffect(() => { setCopilotError(null); }, [copilotAsk?.seq]);
+  // the standing question's sketch, laid out on the live drawing: an overlay until accepted
+  const askGhost = copilotAsk?.ghost ?? null;
+  const ghostOpen = !!askGhost && copilotAsk?.ghost_state === "open";
+  const ghostBroken = useMemo(() => !!askGhost && !!copilotScene && ghostMissingEnds(askGhost, copilotScene.elements.filter((e) => e.isDeleted !== true).map((e) => e.id)).length > 0, [askGhost, copilotScene]);
+  const sketch = useMemo(() => (askGhost && ghostOpen && copilotScene && !ghostBroken ? ghostLayout(askGhost, copilotScene.elements) : null), [askGhost, ghostOpen, copilotScene, ghostBroken]);
+  const sketchMarks = useMemo((): readonly Mark[] => {
+    if (!sketch || !view) return NO_MARKS;
+    const names = new Map(view.state.boxes.map((b) => [b.element_id, b.name]));
+    return ghostMarks(sketch, (elementId) => names.get(elementId) ?? (boundText(copilotScene, elementId) || "a shape"));
+  }, [sketch, view, copilotScene]);
+  const [ghostBusy, setGhostBusy] = useState(false);
+  const decideGhost = useCallback(async (decision: "accepted" | "dismissed") => {
+    if (!copilot || !copilotAsk) return;
+    setGhostBusy(true);
+    try {
+      if (decision === "accepted") {
+        if (!sketch || !api) return;
+        // real elements, through the canvas: the ordinary change and the ordinary save follow
+        api.insert(ghostInsert(sketch));
+        // Excalidraw raises its change a render later; hand autosave the drawing as it now is, so
+        // the save below already holds the accepted shapes
+        onSceneChange(api.getScene());
+        await flush();
+      }
+      const r = await postFeature(id, "/copilot/ghost", { generation: copilot.generation, visit: copilotAsk.visit, decision });
+      if (!r.ok) { toast(r.error, "error"); return; }
+      await reload();
+    } finally {
+      setGhostBusy(false);
+    }
+  }, [copilot, copilotAsk, sketch, api, onSceneChange, flush, id, toast, reload]);
+  const onAcceptGhost = useCallback(() => void decideGhost("accepted"), [decideGhost]);
+  const onDismissGhost = useCallback(() => void decideGhost("dismissed"), [decideGhost]);
+  const cardGhost = useMemo(() => (askGhost && copilotAsk?.ghost_state ? { count: ghostCount(askGhost), state: copilotAsk.ghost_state, broken: ghostBroken } : null), [askGhost, copilotAsk?.ghost_state, ghostBroken]);
+  // HOW-131 (CP-9): Pin as decision goes through the decisions route Plan's own form uses
+  const pinFromCopilot = useCallback(async (pin: PinRequest): Promise<string | null> => {
+    const r = await postFeature(id, "/decisions", { text: pin.text, tradeoff: "", boxes: pin.boxes, copilot: pin.copilot });
+    if (!r.ok) return r.error;
+    await reload();
+    return null;
+  }, [id, reload]);
   const onCloseCard = useCallback(() => setClosedSeq(copilotAsk?.seq ?? null), [copilotAsk]);
   const copilotCard = useMemo(() => (showCard ? (
     <CopilotCard
@@ -616,15 +668,24 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       thinking={copilotThinking}
       stopped={copilotStopped && copilot ? { href: `/run/${encodeURIComponent(copilot.run_id)}` } : null}
       sending={copilotSending}
+      onDrew={onDrewAnswer}
+      onShowMe={onShowMe}
+      ghost={cardGhost}
+      ghostBusy={ghostBusy}
+      onAcceptGhost={onAcceptGhost}
+      onDismissGhost={onDismissGhost}
+      error={copilotError}
       onSend={onSendAnswer}
       onSkip={onSkipQuestion}
       onClose={copilotAsk ? onCloseCard : undefined}
       where={cardTarget ? "canvas" : "panel"}
     />
-  ) : null), [showCard, copilotAsk, copilotThinking, copilotStopped, copilot, copilotSending, onSendAnswer, onSkipQuestion, onCloseCard, cardTarget]);
+  ) : null), [showCard, copilotAsk, copilotThinking, copilotStopped, copilot, copilotSending, onSendAnswer, onSkipQuestion, onCloseCard, cardTarget, onDrewAnswer, onShowMe, cardGhost, ghostBusy, onAcceptGhost, onDismissGhost, copilotError]);
   const copilotMarks = useMemo((): readonly Mark[] => (copilotCard && cardTarget
     ? [{ id: "copilot-question", kind: "note", elementId: cardTarget, caption: copilotCard, label: "The co-pilot's question" }]
     : NO_MARKS), [copilotCard, cardTarget]);
+  // the sketch first, the card above it; each keeps its identity while nothing about it changed
+  const planMarks = useMemo((): readonly Mark[] => (sketchMarks.length === 0 ? copilotMarks : [...sketchMarks, ...copilotMarks]), [sketchMarks, copilotMarks]);
   const copilotRing = useMemo((): readonly OutlineItem[] => (copilotCard && cardTarget
     ? [{ elementId: cardTarget, strong: true, label: "What the co-pilot's question is about" }]
     : NO_OUTLINES), [copilotCard, cardTarget]);
@@ -790,7 +851,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const panelCard = copilotCard && !cardTarget ? copilotCard
     : copilotAsk && closedSeq === copilotAsk.seq ? <Button variant="outline" size="sm" data-slot="copilot-reopen" onClick={() => setClosedSeq(null)}><Sparkles aria-hidden />Show the co-pilot's question</Button>
     : null;
-  const copilotPanel = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} copilot={copilot} card={panelCard} onRetry={() => void retryCopilot()} understanding={understanding} /> : null;
+  const copilotPanel = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} copilot={copilot} card={panelCard} onRetry={() => void retryCopilot()} understanding={understanding} boxes={view?.state.boxes ?? NO_BOXES} decisions={view?.state.decisions ?? NO_DECISIONS} onPin={closed ? undefined : pinFromCopilot} /> : null;
   const openGaps = gapCounts(liveGaps);
   const approveConfirm = (
     <Dialog
@@ -826,7 +887,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
     canvas = planLoad.kind === "loading" ? <CanvasSkeleton />
       : planLoad.kind === "unreadable" ? <Unreadable load={planLoad} onOpenPrevious={() => { setBase(planLoad.unreadable); void loadPlan(planLoad.previous); }} />
       : planLoad.kind === "error" ? <div className="flex flex-1 items-center justify-center p-6"><EmptyState title="Could not load the drawing" actions={<Button variant="outline" onClick={() => void loadPlan()}>Retry</Button>}><span role="alert">{planLoad.message}</span></EmptyState></div>
-      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={planCanvasOutlines} marks={copilotMarks} />;
+      : <Canvas key={`plan-${planKey}`} initialScene={planReturn?.load === planLoad ? planReturn.scene : planLoad.scene} readOnly={closed} onSceneChange={onSceneChange} onSelection={setSelection} onReady={setApi} onBindKey={requestBind} outlines={planCanvasOutlines} marks={planMarks} />;
   } else if (tab === "review") {
     canvas = approved === null
       ? <div className="flex flex-1 items-center justify-center p-6" data-slot="review-empty"><EmptyState title="Nothing approved yet">Approve the drawing on Plan; once its runs finish, Review shows where the work sits on it.</EmptyState></div>

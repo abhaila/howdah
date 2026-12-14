@@ -19,6 +19,8 @@ import { StatusGlyph } from "../status";
 import { elementBounds, glyphPoint, outlineRect } from "./overlay-place";
 import { gapOutlines, mergeOutlines, proposalOutlines } from "../screens/feature";
 import { buildOverlay } from "./overlay";
+import { ghostInsert, ghostLayout, ghostMarks } from "./ghost";
+import type { CanvasApi } from "./excalidraw-host";
 import type { FeatureRunView } from "../../feature";
 
 type Scroll = (x: number, y: number, zoom: { value: number }) => void;
@@ -32,6 +34,7 @@ let state = { scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {}
 const scrolls: Scroll[] = [];
 const changes: Change[] = [];
 let updates = 0;
+let lastUpdate: { elements?: Array<Record<string, unknown>>; captureUpdate?: unknown } | null = null;
 
 const fakeApi = {
   getSceneElements: () => elements,
@@ -39,7 +42,7 @@ const fakeApi = {
   getFiles: () => ({}),
   onScrollChange: (f: Scroll) => { scrolls.push(f); return () => { scrolls.splice(scrolls.indexOf(f), 1); }; },
   onChange: (f: Change) => { changes.push(f); return () => { changes.splice(changes.indexOf(f), 1); }; },
-  updateScene: () => { updates++; },
+  updateScene: (u: { elements?: Array<Record<string, unknown>>; captureUpdate?: unknown }) => { updates++; lastUpdate = u; },
   scrollToContent: () => {},
 };
 
@@ -47,6 +50,10 @@ let FeatureCanvas: typeof import("./excalidraw-host").default;
 beforeAll(async () => {
   mock.module("@excalidraw/excalidraw", () => ({
     exportToBlob: async () => new Blob(["png"], { type: "image/png" }),
+    CaptureUpdateAction: { IMMEDIATELY: "IMMEDIATELY" },
+    // the real one fills in every field; what the host relies on is that ids are kept and nothing is bound
+    convertToExcalidrawElements: (skeletons: Array<Record<string, unknown>>, opts: { regenerateIds?: boolean }) =>
+      skeletons.map((sk) => ({ ...sk, id: opts?.regenerateIds === false ? sk.id : "regenerated", version: 1, versionNonce: 1, boundElements: null, startBinding: null, endBinding: null })),
     Excalidraw: ({ excalidrawAPI }: { excalidrawAPI: (a: unknown) => void }) => {
       // the real one hands its API over once, after mount
       queueMicrotask(() => excalidrawAPI(fakeApi));
@@ -306,5 +313,114 @@ describe("HOW-116 (FCD-9): the Where marks are overlay too", () => {
     } finally {
       if (elements.length > 2) elements.splice(2);
     }
+  });
+});
+
+describe("HOW-131 (CP-8): the co-pilot's sketch is an overlay until accepted (FCD-7)", () => {
+  const ghost = { boxes: [{ id: "g1", label: "Retry queue" }], arrows: [{ from: "box-api", to: "g1", label: "after three failures" }] };
+  const mountSketch = async (onSceneChange: (s: unknown) => void, onReady?: (api: CanvasApi) => void) => {
+    const layout = ghostLayout(ghost, elements);
+    const marks = ghostMarks(layout, (id) => id);
+    el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => {
+      root!.render(
+        <FeatureCanvas
+          host={{ Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry }}
+          initialScene={{ elements: elements as unknown as Record<string, unknown>[], files: {} }}
+          marks={marks}
+          onSceneChange={onSceneChange}
+          onReady={onReady}
+        />,
+      );
+    });
+    await act(async () => { await Bun.sleep(5); });
+    return layout;
+  };
+
+  test("drawn dashed in lavender from scene coordinates through scroll and zoom; no scene change, no updateScene, the hash never moves", async () => {
+    const sceneChanges: unknown[] = [];
+    const before = await hashNow();
+    const updatesBefore = updates;
+    state = { scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
+    const layout = await mountSketch((s) => sceneChanges.push(s));
+    const box = el!.querySelector<HTMLElement>('div[data-slot="copilot-ghost"]')!;
+    const line = el!.querySelector<SVGPolylineElement>('polyline[data-slot="copilot-ghost"]')!;
+    expect(box.textContent).toBe("Retry queue");
+    expect(box.getAttribute("role")).toBe("img");
+    expect(box.getAttribute("aria-label")).toContain("not in your drawing");
+    expect(box.className).toContain("border-dashed");
+    expect(box.className).toContain("border-primary");
+    expect(line.getAttribute("stroke")).toBe("var(--primary)");
+    expect(line.getAttribute("stroke-dasharray")).toBeTruthy();
+    expect(el!.querySelector('[data-slot="copilot-ghost-label"]')!.textContent).toBe("after three failures");
+    // never amber, never interactive: the pointer goes through to the drawing
+    const layer = el!.querySelector<HTMLElement>('[data-slot="feature-overlay"]')!;
+    expect(layer.innerHTML).not.toContain("attention");
+    expect(layer.className).toContain("pointer-events-none");
+    expect(box.className).not.toContain("pointer-events-auto");
+
+    const r = layout.boxes[0]!.rect;
+    for (const [x, y, z] of [[0, 0, 1], [-120, 40, 1.75], [300, -60, 0.5]] as const) {
+      state = { ...state, scrollX: x, scrollY: y, zoom: { value: z } };
+      await act(async () => { for (const sc of scrolls) sc(x, y, { value: z }); });
+      expect(box.hidden).toBe(false);
+      expect(box.style.transform).toBe(`translate(${Math.round((r.x + x) * z)}px, ${Math.round((r.y + y) * z)}px)`);
+      expect(box.style.width).toBe(`${Math.round(r.width * z)}px`);
+      const [a, b] = layout.arrows[0]!.line;
+      expect(line.getAttribute("points")).toBe(`${Math.round((a.x + x) * z)},${Math.round((a.y + y) * z)} ${Math.round((b.x + x) * z)},${Math.round((b.y + y) * z)}`);
+      expect(line.getAttribute("visibility")).toBe("visible");
+    }
+
+    expect(sceneChanges).toEqual([]);
+    expect(updates).toBe(updatesBefore);
+    expect(await hashNow()).toBe(before);
+    expect(fakeApi.getSceneElements().map((e) => e.id)).toEqual(["box-api", "box-db"]);
+    expect(JSON.stringify(fakeApi.getSceneElements())).not.toContain("g1");
+    expect(el!.querySelector('[data-fake="excalidraw"] [data-slot="copilot-ghost"]')).toBeNull();
+    state = { scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
+  });
+
+  test("Dismiss is the overlay going away: the marks unmount and the scene is as it was", async () => {
+    const before = await hashNow();
+    const updatesBefore = updates;
+    await mountSketch(() => {});
+    expect(el!.querySelectorAll('[data-slot="copilot-ghost"]').length).toBe(2);
+    await act(async () => {
+      root!.render(<FeatureCanvas host={{ Button, Tooltip, StatusGlyph, isBoundChord, isTextEntry }} initialScene={{ elements: elements as unknown as Record<string, unknown>[], files: {} }} />);
+    });
+    expect(el!.querySelectorAll('[data-slot="copilot-ghost"]').length).toBe(0);
+    expect(updates).toBe(updatesBefore);
+    expect(await hashNow()).toBe(before);
+  });
+
+  test("Accept is ONE undoable scene update of ordinary elements, each arrow bound to its ends both ways", async () => {
+    let api: CanvasApi | null = null;
+    const updatesBefore = updates;
+    const layout = await mountSketch(() => {}, (a) => { api = a; });
+    const ids = api!.insert(ghostInsert(layout));
+    expect(updates).toBe(updatesBefore + 1);
+    expect(lastUpdate!.captureUpdate).toBe("IMMEDIATELY");
+    const out = lastUpdate!.elements!;
+    expect(out.map((e) => e.id).slice(0, 2)).toEqual(["box-api", "box-db"]);
+    expect(out).toHaveLength(4);
+    const box = out.find((e) => e.type === "rectangle" && ids.includes(e.id as string))!;
+    const arrow = out.find((e) => e.type === "arrow")!;
+    expect(box.label).toEqual({ text: "Retry queue" });
+    expect([box.x, box.y, box.width, box.height]).toEqual([layout.boxes[0]!.rect.x, layout.boxes[0]!.rect.y, 180, 80]);
+    expect(arrow.label).toEqual({ text: "after three failures" });
+    // core/feature.ts arrowEnds reads these: the accepted arrow is not a loose end
+    expect((arrow.startBinding as { elementId: string }).elementId).toBe("box-api");
+    expect((arrow.endBinding as { elementId: string }).elementId).toBe(box.id as string);
+    // and each end lists the arrow, so it follows its box; the existing box is a new version of itself
+    const existing = out.find((e) => e.id === "box-api")!;
+    expect(existing.boundElements).toEqual([{ id: arrow.id, type: "arrow" }]);
+    expect(existing.version).toBe(4);
+    expect(box.boundElements).toEqual([{ id: arrow.id, type: "arrow" }]);
+    // the untouched box is the same object: nothing else in the drawing was rewritten
+    expect(out.find((e) => e.id === "box-db")).toBe(elements[1] as never);
+    // the caller's drawing was not mutated in place
+    expect((elements[0] as { boundElements?: unknown }).boundElements).toBeUndefined();
   });
 });

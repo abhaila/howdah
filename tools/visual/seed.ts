@@ -794,6 +794,7 @@ const FEAT = {
   copilotClean: "status-page-fc0011", copilotGaps: "webhook-retries-fc0012",
   review: "order-tracking-fc0013", reviewLive: "gift-cards-fc0014",
   copilotAsking: "refund-requests-fc0015", copilotStuck: "seat-invites-fc0016",
+  copilotSketch: "payment-retries-fc0017", copilotAccept: "dunning-emails-fc0018",
 };
 const featureNamed = (name: string, id: string, goal: string, workspaces = ["acme-api"]) => {
   const r = F.createFeature(FEATURES, { name, goal, workspaces }, ["acme-api", "acme-web", "a-workspace-with-a-deliberately-long-name-to-expose-truncation", "notes"], fixedSuffix(id.slice(-6)));
@@ -1135,18 +1136,19 @@ const bindThree = (id: string) => {
     const { GRAPHS } = await import("../../graphs/index");
     const { resolveReply } = await import("../../engine/control");
     const { copilotRunId, copilotTurnProblem } = await import("../../core/copilot");
-    const copilot = (fid: string, turns: Array<{ question: string; about: string[]; kind: string; levels?: unknown[] } | { fail: string }>) => {
+    const copilot = (fid: string, turns: Array<{ question: string; about: string[]; kind: string; levels?: unknown[]; ghost?: unknown; decision?: string } | { fail: string }>) => {
       const dir = join(RUNS, copilotRunId(fid, 1));
       const agent = scriptedAgent((_node, visit, args) => {
         const t = turns[Math.min(visit - 1, turns.length - 1)]!;
         if ("fail" in t) return { steps: [text("Reading the drawing.")], fail: { reason: t.fail } };
-        const turn = { question: t.question, about: t.about, kind: t.kind, levels: t.levels ?? [] };
+        const turn = { question: t.question, about: t.about, kind: t.kind, levels: t.levels ?? [], ...(t.ghost ? { ghost: t.ghost } : {}), ...(t.decision ? { decision: t.decision } : {}) };
         const refused = copilotTurnProblem({ "copilot.turn": turn, "copilot.question": t.question }, args.reads);
         if (refused) throw new Error(`seed: the co-pilot turn would be refused: ${refused}`);
         return { steps: [think("Read the drawing and the history; pick the highest-value question.")], say: t.question, writes: { "copilot.turn": turn, "copilot.question": t.question } };
       });
       const engine = () => new Engine(questionFeature, { dir, promptsDir: PROMPTS, name: `Co-pilot · ${fid}`, executors: { agent, command: commandExecutor({ featureScene: { featuresDir: FEATURES } } as any) } });
-      return { dir, engine, answer: (typed: string) => { const r = resolveReply(dir, { text: typed, answer: { kind: "answer", typed } }, { graphs: GRAPHS }); if (!r.ok) throw new Error(r.message); } };
+      const reply = (answer: { kind: "answer" | "show-me"; typed: string }) => { const r = resolveReply(dir, { text: answer.typed, answer: { ...answer, drawn: "" } }, { graphs: GRAPHS }); if (!r.ok) throw new Error(r.message); };
+      return { dir, engine, answer: (typed: string) => reply({ kind: "answer", typed }), showMe: () => reply({ kind: "show-me", typed: "" }) };
     };
     featureNamed("Refund requests", FEAT.copilotAsking, "Let a customer ask for a refund from their order page, and have support approve it in one place.", ["acme-api", "acme-web"]);
     await save(FEAT.copilotAsking, threeBoxes([noteEl("n-approve", "Support approves", 300, 120)]), null);
@@ -1168,6 +1170,32 @@ const bindThree = (id: string) => {
     const b = copilot(FEAT.copilotStuck, [{ fail: "The turn's answer named an element that is not in the drawing, twice." }]);
     const rb = await b.engine().start({ feature: featureInput(FEAT.copilotStuck, []) });
     retime(b.dir, 30, 25);
+
+    // HOW-131 (B2): the answer that settled something (Pin as decision on it), then Show me, and
+    // the turn that sketched — a ghost box and an arrow from an existing box, each turn through the
+    // REAL outputs check (a ghost is refused on any turn but the one answering Show me). Two
+    // features with the same session: "Payment retries" is only looked at; the capture harness
+    // presses Accept on "Dunning emails", so the first one's captures never move.
+    for (const [name, fid, goal] of [
+      ["Payment retries", FEAT.copilotSketch, "Retry a failed card payment before telling the customer, and stop after three tries."],
+      ["Dunning emails", FEAT.copilotAccept, "Email a customer whose payment keeps failing, and stop when they pay."],
+    ] as const) {
+      featureNamed(name, fid, goal, ["acme-api"]);
+      await save(fid, threeBoxes(), null);
+      bindThree(fid);
+      const c = copilot(fid, [
+        { question: "When a payment fails, what does the customer see before anything is retried?", about: [], kind: "diagnostic" },
+        { question: "After the third failed try, what happens to the payment?", about: ["b-api"], kind: "failure-owner", decision: "The customer is told nothing until every retry has failed.", levels: [{ slug: "web-app", level: 1, quote: "Nothing at first" }] },
+        { question: "Is this what you meant: failed payments wait in a queue of their own before the API tries again?", about: [], kind: "follow-up", ghost: { boxes: [{ id: "g1", label: "Retry queue" }], arrows: [{ from: "b-api", to: "g1", label: "after a failure" }] } },
+      ]);
+      await c.engine().start({ feature: featureInput(fid, []) });
+      c.answer("Nothing at first. We only tell them once all three tries have failed.");
+      await c.engine().resume();
+      c.showMe();
+      const rc = await c.engine().resume();
+      retime(c.dir, 9, 1);
+      note(copilotRunId(fid, 1), `co-pilot asking with a sketch (Show me) → ${JSON.stringify({ state: rc.state, code: (rc as any).code })}`);
+    }
     note(copilotRunId(FEAT.copilotStuck, 1), `co-pilot parked on a ringing failure → ${JSON.stringify({ state: rb.state, code: (rb as any).code })}`);
   }
   note("features", Object.values(FEAT).join(", "));

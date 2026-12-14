@@ -139,7 +139,8 @@ function askOf(events: readonly LoggedEvent[], history: CopilotHistory, generati
 function pinnedTurnPrompt(events: readonly LoggedEvent[]): number | null {
   for (const e of events) {
     if (e.type !== "run-started" && e.type !== "prompts-pinned") continue;
-    const v = (e.pinned_prompts as Record<string, number | undefined>)[COPILOT_TURN_NODE];
+    // a log that names no pinned prompts is never judged, and never a crash
+    const v = (e.pinned_prompts as Record<string, number | undefined> | undefined)?.[COPILOT_TURN_NODE];
     if (typeof v === "number") return v;
   }
   return null;
