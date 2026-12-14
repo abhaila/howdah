@@ -20,6 +20,11 @@
  *     shared through a shim; two Reacts break hooks) and no other web/app module;
  *   - the stylesheet and EVERY font directory are self-hosted, so the loader's CDN fallback
  *     (esm.sh) never has a reason to fire.
+ *
+ * HOW-148 holds the /panel bundle the same way. The page the menu-bar panel hosts reuses the
+ * viewer's ask card but must carry none of the shell's notifier — the app that hosts it is the
+ * notifier — and "imports none of them" is true of a bundle only if it is true of everything
+ * the entry reaches, which is what the built module list says and a grep of main.tsx cannot.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -127,5 +132,56 @@ describe("no other screen pays for the canvas (FC-2, HOW-110)", () => {
     await buildApp(real);
     expect(readdirSync(join(real, "canvas", "chunks")).length).toBe(before);
     expect(existsSync(join(real, "app.js"))).toBe(true);
+  }, 120_000);
+});
+
+describe("the /panel bundle carries the ask card and none of the shell (HOW-148)", () => {
+  const panelJs = () => join(real, "panel", "panel.js");
+
+  test("it is its own panel.js and panel.css, and imports no chunk", () => {
+    expect(existsSync(panelJs())).toBe(true);
+    expect(existsSync(join(real, "panel", "panel.css"))).toBe(true);
+    expect(read(panelJs())).not.toMatch(/(?:\bfrom|\bimport)\s*\(?\s*["']\.\.?\/[^"']+\.js["']/);
+    expect(readdirSync(join(real, "panel")).sort()).toEqual(["panel.css", "panel.js"]);
+  });
+
+  test("it holds the panel, the viewer's own ask card, and the swarm engine", () => {
+    const mods = modules(panelJs());
+    for (const m of ["web/app/panel/main.tsx", "web/app/panel/bridge.ts", "web/app/panel/shown.ts", "web/app/run/ask.tsx", "web/app/swarm/engine.ts", "web/app/swarm/field.tsx", "web/app/swarm/replay.ts", "web/public/motion/swarm.json"]) {
+      expect(mods.has(m), m).toBe(true);
+    }
+  });
+
+  test("it imports none of the shell's presence, observeAsks, notify or attention-sound modules", () => {
+    const mods = modules(panelJs());
+    for (const m of ["web/app/lib/presence.ts", "web/app/lib/attention-sound.ts", "web/app/lib/notify.ts", "web/app/lib/attention-surfaces.ts", "web/app/main.tsx"]) {
+      expect(mods.has(m), m).toBe(false);
+    }
+    const js = read(panelJs());
+    for (const name of ["startPresence", "observeAsks", "notifyDelivers", "decideNews"]) expect(js.includes(name), name).toBe(false);
+    // and the shell still has them: the names above are real, not misspelt
+    const app = read(join(real, "app.js"));
+    for (const name of ["startPresence", "observeAsks", "notifyDelivers", "decideNews"]) expect(app.includes(name), name).toBe(true);
+  });
+
+  test("it carries no React Flow, no dagre, no Excalidraw, and none of the server's read model", () => {
+    const mods = [...modules(panelJs())];
+    expect(mods.filter((m) => /node_modules\/(@xyflow|@dagrejs|@excalidraw)\//.test(m))).toEqual([]);
+    // engine.ts and field.tsx import TYPES from web/swarm.ts and web/derive.ts; a value import
+    // would pull the log fold into the browser
+    expect(mods.filter((m) => m === "web/swarm.ts" || m === "web/derive.ts" || m === "web/server.ts")).toEqual([]);
+    const js = read(panelJs());
+    for (const m of EXCALIDRAW_MARKERS) expect(js.includes(m), m).toBe(false);
+  });
+
+  test("the same Tailwind plugin built its sheet: the panel's own utilities are in panel.css", () => {
+    const css = read(join(real, "panel", "panel.css"));
+    expect(css).toContain(".max-h-dvh");
+    expect(css).toContain(".grid-cols-5");
+  });
+
+  test("a rebuild replaces the panel bundle and leaves nothing else in its directory", async () => {
+    await buildApp(real);
+    expect(readdirSync(join(real, "panel")).sort()).toEqual(["panel.css", "panel.js"]);
   }, 120_000);
 });

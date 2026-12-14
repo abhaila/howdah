@@ -1,0 +1,19 @@
+{
+  "maxDots": 8,
+  "attentionScale": 1.4,
+  "attentionMs": 320,
+  "breathPeriodMs": 2400,
+  "breathDepth": 0.12,
+  "dimAlpha": 0.6,
+  "dimSpeed": 0.4,
+  "burstMs": 600,
+  "burstRays": 10,
+  "laneSpringMs": 300,
+  "settleMs": 900,
+  "fadeMs": 400,
+  "driftSpeed": 0.00012,
+  "particlesPerLane": 3,
+  "trailLength": 0.07,
+  "clusterScale": 1.25,
+  "replaySpeed": 600
+}

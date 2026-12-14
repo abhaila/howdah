@@ -53,7 +53,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 export function waitedColumn(waited: string): string {
   return waited.replace(/^waiting\s+/i, "").replace(/^(\d+h) (\d)m$/, "$1 0$2m");
 }
-import { useAttentionSurfaces } from "@/lib/hooks";
+import { useAttentionSurfaces } from "@/lib/attention-surfaces";
 import { useListNav } from "@/lib/list-nav";
 import { parkSummary } from "../../../core/park-summary";
 import { Badge } from "@/components/ui/badge";

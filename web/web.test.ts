@@ -1842,6 +1842,28 @@ describe("viewer guard (system-map 0.4)", () => {
       expect(server.port).toBeGreaterThan(0);
     }));
 
+  test("HOW-148: /panel serves panel.html — its own bundle, not the viewer's — with the token meta", () =>
+    withGuardedServer(async ({ runsDir, url }) => {
+      const token = readApiToken(join(runsDir, ".."))!;
+      for (const path of ["/panel", "/panel/", "/panel.html", "/panel?replay=2026-12-14T00:00:00Z"]) {
+        const res = await globalThis.fetch(url(path));
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toContain("text/html");
+        expect(res.headers.get("cache-control")).toBe("no-cache");
+        const html = await res.text();
+        expect(html).toContain(`<meta name="howdah-token" content="${token}" />`);
+        expect(html).toContain('<div id="root">');
+        expect(html).toContain('src="/panel/panel.js"');
+        expect(html).toContain('href="/panel/panel.css"');
+        expect(html).not.toContain("/app.js");
+        expect(html).not.toContain("/app.css");
+      }
+      // the viewer's own routes still get the viewer's shell
+      const run = await (await globalThis.fetch(url("/run/panel"))).text();
+      expect(run).toContain('src="/app.js"');
+      expect(run).not.toContain("/panel/panel.js");
+    }));
+
   test("HOW-81: the shell carries the token for a same-origin page; the report does not", () =>
     withGuardedServer(async ({ runsDir, url, self }) => {
       const home = join(runsDir, "..");

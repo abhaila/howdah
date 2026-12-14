@@ -12,3 +12,5 @@ web/public/app.css
 # HOW-110: buildApp's separately built canvas host and the self-hosted Excalidraw stylesheet + fonts
 web/public/canvas/
 web/public/excalidraw/
+# HOW-148: buildApp's separately built /panel bundle (panel.html and motion/ are source)
+web/public/panel/

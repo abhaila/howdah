@@ -1089,6 +1089,56 @@ async function narrowPass() {
   });
 }
 
+/**
+ * HOW-148: /panel, the page the menu-bar panel hosts — outside the shell, so it gets a pass of
+ * its own, audited in BOTH themes (the other passes audit dark only): the seeded home (a
+ * standing ask, its amber dot, four rows), the empty home, and a replay of the seed's last two
+ * hours. At 1440x900 (a browser tab) and at 420x640 (about the panel's own size). The context
+ * runs with reduced motion, so the field is still.
+ */
+async function panelPass(theme) {
+  for (const [suffix, vp] of [["", { width: 1440, height: 900 }], ["-420x640", { width: 420, height: 640 }]]) {
+    await withPage(theme, vp, async (page) => {
+      const { go, snap, step } = mk(page, theme, suffix);
+      const aud = { audit: true, focus: true };
+      await step("panel", async () => {
+        await go("/panel");
+        await page.waitForSelector("#needs-input", { timeout: 8000 });
+        await page.waitForSelector("[data-slot=swarm-field] canvas");
+        await snap("panel", { ...aud, wait: 900 });
+        // the field is a canvas: prove it was painted, and that the waiting dot is there in words
+        const drawn = await page.evaluate(() => {
+          const c = document.querySelector("[data-slot=swarm-field] canvas");
+          const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+          let inked = 0;
+          for (let i = 3; i < data.length; i += 4) if (data[i] > 0) inked++;
+          return { inked, label: c.getAttribute("aria-label"), rows: document.querySelectorAll("nav[aria-label=Runs] li").length };
+        });
+        if (drawn.inked < 50) failures.push(`${theme}-panel${suffix}: the field is blank (${drawn.inked} inked pixels)`);
+        if (!/waiting on you/.test(drawn.label ?? "")) failures.push(`${theme}-panel${suffix}: field label ${drawn.label}`);
+        if (drawn.rows < 1 || drawn.rows > 4) failures.push(`${theme}-panel${suffix}: ${drawn.rows} run rows`);
+        await page.evaluate(() => document.querySelector("[data-slot=scroll-pane]")?.scrollTo(0, 1e6));
+        await snap("panel-scrolled-bottom", { audit: true });
+      });
+      await step("panel-empty", async () => { await page.goto(EMPTY + "/panel", { waitUntil: "domcontentloaded" }); await page.getByText("No runs yet").waitFor({ timeout: 8000 }); await snap("panel-empty-home", aud); });
+      await step("panel-replay", async () => {
+        await go("/panel"); // the read below must be same-origin
+        const last = await page.evaluate(async (base) => {
+          const runs = await (await fetch(base + "/api/runs")).json();
+          return runs.map((r) => r.last_event_at).filter(Boolean).sort().at(-1);
+        }, BASE);
+        const since = new Date(Date.parse(last) - 2 * 3600_000).toISOString();
+        await go(`/panel?replay=${encodeURIComponent(since)}&until=${encodeURIComponent(last)}`);
+        await page.getByText(/^Replay at/).waitFor({ timeout: 8000 });
+        await snap("panel-replay", { ...aud, wait: 2500 });
+        await go("/panel?replay=soon");
+        await page.getByRole("alert").waitFor({ timeout: 8000 });
+        await snap("panel-replay-refused", { audit: true });
+      });
+    });
+  }
+}
+
 const t0 = Date.now();
 const prog = setInterval(() => console.error(`… ${made.length} shots, ${failures.length} failures, ${Math.round((Date.now() - t0) / 1000)}s`), 30000);
 if (!only || only.startsWith("dark")) await fullPass("dark");
@@ -1097,6 +1147,7 @@ clearInterval(prog);
 if (!only || only.includes("1024") || only === "narrow") await narrowPass();
 if (!only || only.includes("1024x640") || only === "narrow") await floorPass();
 if (!only || only.includes("1024x640") || only === "narrow" || only.includes("feature")) { await featureFloorPass("dark"); await featureFloorPass("light"); }
+if (!only || only.includes("panel")) { await panelPass("dark"); await panelPass("light"); }
 await browser.close();
 
 const prior = (f, d) => { try { return JSON.parse(readFileSync(join(OUT, f), "utf8")); } catch { return d; } };
