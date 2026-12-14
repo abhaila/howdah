@@ -89,7 +89,7 @@ import { typecheckLocalGraph } from "../graphs/typecheck";
 import { newGraph, type GraphKind } from "../cli/new-graph";
 import { readLocalPrompt, saveBuilderGraph } from "../graphs/builder";
 import { parseGraphSpec, specOf, SPEC_PROMPT_ID, type DraftBody } from "../core/graph-spec";
-import { ensureHowdahHome, howdahHome, loadConfig, saveConfig, typesafeKeyState, workspaceNameFor } from "../config/config";
+import { ensureHowdahHome, howdahHome, isTracker, loadConfig, saveConfig, TRACKERS, type Tracker, typesafeKeyState, workspaceNameFor } from "../config/config";
 import { listGithubRepos, registerGithubRepo } from "../config/github";
 import { loadTuning, saveTuning, pruneTuning } from "../config/tuning";
 import { harnessStatuses, latestAllowance, type HarnessStatusRow } from "../engine/harness-status";
@@ -918,8 +918,11 @@ export function createHowdahServer(opts: ServerOpts) {
       }
       if (url.pathname === "/api/workspaces") {
         if (req.method === "POST") {
-          const body = (await req.json()) as { name?: string; path?: string };
+          const body = (await req.json()) as { name?: string; path?: string; tracker?: unknown };
           const name = (body.name ?? "").trim();
+          // HOW-143: a new repo workspace has no issue tracker unless the request names one
+          if (body.tracker !== undefined && !isTracker(body.tracker)) return json({ error: `tracker must be one of ${TRACKERS.join(", ")}` }, 400);
+          const tracker: Tracker = body.tracker ?? "none";
           let p = (body.path ?? "").trim().replace(/^~(?=\/|$)/, process.env.HOME ?? "~");
           if (!/^[\w][\w.-]*$/.test(name)) return json({ error: "name must be alphanumeric/dash/dot" }, 400);
           if (!existsSync(p)) return json({ error: `path does not exist: ${p}` }, 400);
@@ -934,9 +937,9 @@ export function createHowdahServer(opts: ServerOpts) {
               ? new TextDecoder().decode(head.stdout).trim().replace(/^origin\//, "")
               : new TextDecoder().decode(fallback.stdout).trim();
             const defaultBranch = raw && raw !== "HEAD" ? raw : "main";
-            c.repos[name] = { path: p, defaultBranch };
+            c.repos[name] = { path: p, defaultBranch, tracker };
             saveConfig(c);
-            return json({ ok: true, kind: "repo", name, path: p, defaultBranch }, 201);
+            return json({ ok: true, kind: "repo", name, path: p, defaultBranch, tracker }, 201);
           }
           c.folders[name] = { path: p };
           saveConfig(c);

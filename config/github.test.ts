@@ -65,7 +65,8 @@ describe("github workspace registration", () => {
     const config = cfg(root);
     const r = registerGithubRepo(config, "abhaila/abstack", fakeExec(calls));
     expect(r).toMatchObject({ name: "abstack", path: target, cloned: false, defaultBranch: "main" });
-    expect(config.repos["abstack"]).toMatchObject({ path: target });
+    // HOW-143: a newly registered workspace has no issue tracker until the operator names one
+    expect(config.repos["abstack"]).toEqual({ path: target, defaultBranch: "main", tracker: "none" });
     expect(calls.some((c) => c[2] === "clone")).toBe(false);
   });
 

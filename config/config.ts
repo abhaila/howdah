@@ -10,9 +10,25 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
+/**
+ * HOW-143: where a repo workspace's tickets live. `linear` and `github` name a tracker the
+ * agents read (and plan-feature files into); `none` means there is no tracker — the run's goal
+ * is the ticket and nothing is filed.
+ */
+export type Tracker = "linear" | "github" | "none";
+export const TRACKERS: readonly Tracker[] = ["linear", "github", "none"];
+export const isTracker = (v: unknown): v is Tracker => typeof v === "string" && (TRACKERS as readonly string[]).includes(v);
+
 export interface RepoWorkspace {
   path: string;
   defaultBranch?: string;
+  /**
+   * HOW-143: this workspace's issue tracker. Every path that REGISTERS a workspace writes it
+   * explicitly, `none` unless told otherwise. ABSENT means the workspace was registered before
+   * the setting existed, and it reads as `linear` — what every prompt assumed then — so an
+   * existing operator sees no change (`trackerFor`). Change it with `workspace tracker`.
+   */
+  tracker?: Tracker;
   /**
    * HOW-15: the command that sets a FRESH worktree up to build and run — installing dependencies
    * (`bun install`, `npm ci`, `./gradlew --offline dependencies`). Set by a human
@@ -188,6 +204,32 @@ export function verifyCommandFor(config: HowdahConfig, repoPath: string): string
 export function setupCommandFor(config: HowdahConfig, repoPath: string): string | undefined {
   const cmd = Object.values(config.repos).find((r) => r.path === repoPath)?.setupCommand?.trim();
   return cmd ? cmd : undefined;
+}
+
+/**
+ * HOW-143: the issue tracker of the workspace registered at a repo path (matched by path, like
+ * setupCommandFor). A workspace with no setting, an unreadable one, or a path nobody registered
+ * is `linear`: that is what every prompt said before the setting existed, so nothing an
+ * operator already has renders differently. Only a NEWLY registered workspace is `none`, and it
+ * says so in config.json.
+ */
+export function trackerFor(config: HowdahConfig, repoPath: string): Tracker {
+  const t = Object.values(config.repos).find((r) => r.path === repoPath)?.tracker;
+  return isTracker(t) ? t : "linear";
+}
+
+/**
+ * HOW-143: set an existing REPO workspace's issue tracker. Throws in words for an unknown name,
+ * a Plain folder (no graph that runs there reads a tracker) or a value that is not one of the three.
+ */
+export function setTracker(config: HowdahConfig, name: string, tracker: string): void {
+  const repo = config.repos[name];
+  if (!repo) {
+    if (config.folders[name]) throw new Error(`"${name}" is a Plain folder — only a repo workspace has an issue tracker`);
+    throw new Error(`unknown repo workspace "${name}"`);
+  }
+  if (!isTracker(tracker)) throw new Error(`unknown tracker "${tracker}" — it is one of ${TRACKERS.join(", ")}`);
+  repo.tracker = tracker;
 }
 
 /**

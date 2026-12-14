@@ -863,7 +863,16 @@ describe("workspace registration (repo-picker gap)", () => {
       execSync("git init -q -b main && git config user.email t@t && git config user.name t", { cwd: repoDir });
       const r1 = await post({ name: "my-api", path: repoDir });
       expect(r1.status).toBe(201);
-      expect(await r1.json()).toMatchObject({ kind: "repo", defaultBranch: "main" });
+      expect(await r1.json()).toMatchObject({ kind: "repo", defaultBranch: "main", tracker: "none" });
+      // HOW-143: a new repo workspace has no issue tracker unless the request names one of the three
+      expect(loadConfig(base).repos["my-api"]?.tracker).toBe("none");
+      const gh = await post({ name: "my-web", path: repoDir, tracker: "github" });
+      expect(await gh.json()).toMatchObject({ kind: "repo", tracker: "github" });
+      expect(loadConfig(base).repos["my-web"]?.tracker).toBe("github");
+      const bad = await post({ name: "my-jira", path: repoDir, tracker: "jira" });
+      expect(bad.status).toBe(400);
+      expect(((await bad.json()) as { error: string }).error).toBe("tracker must be one of linear, github, none");
+      expect((await fetch(url("/api/workspaces"), { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "my-web" }) })).status).toBe(200);
 
       // a plain folder → kind plain
       const folder = mkdtempSync(join(tmpdir(), "howdah-ws-plain-"));

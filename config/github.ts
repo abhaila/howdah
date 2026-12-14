@@ -123,6 +123,7 @@ export function registerGithubRepo(
 
   // short name unless taken; then owner-name
   const wsName = config.repos[short] || config.folders[short] ? `${owner}-${short}` : short;
-  config.repos[wsName] = { path: target, defaultBranch };
+  // HOW-143: a newly registered workspace has no issue tracker until the operator names one
+  config.repos[wsName] = { path: target, defaultBranch, tracker: "none" };
   return { name: wsName, path: target, defaultBranch, cloned };
 }
