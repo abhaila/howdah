@@ -64,6 +64,7 @@
  *     when the server starts listening. `base` is the address BOUND (so port 0 records the
  *     real port); a reader ignores the file when its pid is dead.
  */
+import { assetRoot, buildInfo, isInstalled, notInstalledReason, selfCommand, sourceRoot } from "../install/assets";
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -280,13 +281,24 @@ function tokenMatches(sent: string | null, token: string): boolean {
  * same way as the viewer's — a second copy of the injection is a second place to forget it.
  */
 function shellWithToken(token: string, file: "index.html" | "panel.html" = "index.html"): Response {
-  const html = readFileSync(join(import.meta.dir, "public", file), "utf8")
+  const html = readFileSync(join(assetRoot(), "web", "public", file), "utf8")
     .replace("<head>", `<head>\n  <meta name="howdah-token" content="${token}" />`);
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
 }
 
 /** prompts/, feedback/ and reviser/proposals/ come from the repo; runs come from the server's dir */
-const libraryPaths = (opts: ServerOpts): LibraryPaths => ({ root: opts.repoRoot ?? repoRoot(), runsDir: opts.runsDir });
+const libraryPaths = (opts: ServerOpts): LibraryPaths => {
+  const feedbackDir = installedFeedbackDir(opts);
+  return { root: opts.repoRoot ?? repoRoot(), runsDir: opts.runsDir, ...(feedbackDir ? { feedbackDir } : {}) };
+};
+
+/**
+ * HOW-141: an installed binary's root is its unpacked assets, a cache that the next upgrade
+ * replaces, so feedback is kept in `$HOWDAH_HOME/feedback` there. A checkout (and a test's
+ * `repoRoot`) keeps `<root>/feedback`, where the reviser reads it.
+ */
+const installedFeedbackDir = (opts: ServerOpts): string | undefined =>
+  opts.repoRoot === undefined && isInstalled() ? join(dirname(opts.runsDir), "feedback") : undefined;
 
 function listRunIds(runsDir: string): string[] {
   if (!existsSync(runsDir)) return [];
@@ -345,7 +357,7 @@ export function createHowdahServer(opts: ServerOpts) {
       let fd: number | "ignore" = "ignore";
       try { if (existsSync(join(opts.runsDir, id))) fd = openSync(join(opts.runsDir, id, "resume.stderr.log"), "a"); } catch { /* still spawn */ }
       try {
-        Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), "resume", id], {
+        Bun.spawn(selfCommand(["resume", id]), {
           stdout: "ignore", stderr: fd, env: { ...process.env },
         }).unref();
       } finally {
@@ -382,7 +394,7 @@ export function createHowdahServer(opts: ServerOpts) {
   /** HOW-66/HOW-115: the ONE spawn of `cli/main.ts run …` the viewer makes (the test seam is opts.spawnRun) */
   const spawnCli = (args: string[]) => {
     if (opts.spawnRun) opts.spawnRun(args);
-    else Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), ...args], {
+    else Bun.spawn(selfCommand(args), {
       stdout: "ignore", stderr: "ignore", env: { ...process.env },
     }).unref();
   };
@@ -490,7 +502,9 @@ export function createHowdahServer(opts: ServerOpts) {
           attentionDir: opts.attentionDir,
           repoRoot: root,
           configPath: join(home, "config.json"),
-          source: root === repoRoot() ? "repo checkout" : "custom repo root",
+          // HOW-141: an installed binary has no checkout; its root is the unpacked assets
+          source: root !== repoRoot() ? "custom repo root" : isInstalled() ? "installed binary" : "repo checkout",
+          ...buildInfo(),
           supervisorHeartbeat: existsSync(join(home, "heartbeat.json")) ? join(home, "heartbeat.json") : null,
         });
       }
@@ -628,7 +642,11 @@ export function createHowdahServer(opts: ServerOpts) {
           const saved = await saveLocalSource(home, name, body.source, root);
           return saved.ok ? json({ ok: true }) : json({ error: saved.error }, 422);
         }
-        if (sm[2] === "typecheck" && req.method === "POST") return json(await typecheckLocalGraph(home, name, root));
+        if (sm[2] === "typecheck" && req.method === "POST") {
+          // HOW-141: tsc and Howdah's own types are files of a checkout
+          if (opts.repoRoot === undefined && isInstalled()) return json({ error: notInstalledReason("Typechecking a .ts graph") }, 409);
+          return json(await typecheckLocalGraph(home, name, root));
+        }
         return json({ error: "method not allowed" }, 405);
       }
 
@@ -759,7 +777,7 @@ export function createHowdahServer(opts: ServerOpts) {
             const rendered_hash = String(body.rendered_hash ?? "");
             // HOW-100: the entry is tied to the version of the text it judged, read from the run
             const version_key = renderVersionKey(opts.runsDir, run, rendered_hash);
-            const entry = appendFeedback(join(root, "feedback"), id, {
+            const entry = appendFeedback(installedFeedbackDir(opts) ?? join(root, "feedback"), id, {
               run,
               node: String(body.node ?? ""),
               visit: Number(body.visit),
@@ -817,6 +835,8 @@ export function createHowdahServer(opts: ServerOpts) {
       if (url.pathname === "/api/proposals") return json(listProposals(proposalsDir(root), promptStore, root));
       const prm = url.pathname.match(/^\/api\/proposals\/([^/]+)\/(accept|reject|redraft)$/);
       if (prm && req.method === "POST") {
+        // HOW-141: all three rewrite files of a checkout (the prompt, its proposal, the reviser's output)
+        if (opts.repoRoot === undefined && isInstalled()) return json({ error: notInstalledReason("The prompt revision loop") }, 409);
         const file = decodeURIComponent(prm[1]!);
         const dir = proposalsDir(root);
         // basename-only, and it must already exist in the proposals dir — no traversal
@@ -866,7 +886,7 @@ export function createHowdahServer(opts: ServerOpts) {
           // saying "the reviser is running" forever. Same rule, applied where it can be seen.
           if (loadFeedback(source, root).length === 0)
             return json({ error: `no feedback recorded for ${source}, so there is nothing to re-draft from — reject this proposal instead, or add feedback first` }, 409);
-          const argv = [process.execPath, join(import.meta.dir, "..", "reviser", "revise.ts"), view.id, ...(evidenceFrom ? ["--evidence-from", evidenceFrom] : [])];
+          const argv = [process.execPath, join(sourceRoot("Re-drafting a prompt"), "reviser", "revise.ts"), view.id, ...(evidenceFrom ? ["--evidence-from", evidenceFrom] : [])];
           if (opts.spawnReviser) opts.spawnReviser(argv);
           else if (process.env.HOWDAH_STUB) return json({ ok: true, drafting: view.id, stubbed: true }, 202);
           else Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
@@ -1201,7 +1221,7 @@ export function createHowdahServer(opts: ServerOpts) {
         // HOW-148: the menu-bar panel's page. Named before the by-name lookup because
         // public/panel/ is a DIRECTORY (its bundle), and panel.html by name must carry the token.
         if (asset === "panel" || asset === "panel/" || asset === "panel.html") return shellWithToken(apiToken, "panel.html");
-        const file = Bun.file(join(import.meta.dir, "public", asset));
+        const file = Bun.file(join(assetRoot(), "web", "public", asset));
         if (asset && (await file.exists())) return new Response(file, { headers: noCache });
         return shellWithToken(apiToken);
       }
@@ -1403,8 +1423,7 @@ export function createHowdahServer(opts: ServerOpts) {
         // detached, so a refusal from it would never reach the operator
         const check = jumpRefusal(join(opts.runsDir, id), body.node, (await registry()).graphs, body.message);
         if (!check.ok) return json({ error: check.message }, 400);
-        const cli = join(import.meta.dir, "..", "cli", "main.ts");
-        const args = ["bun", cli, "jump", id, body.node, ...(body.message ? [body.message] : [])];
+        const args = selfCommand(["jump", id, body.node, ...(body.message ? [body.message] : [])]);
         Bun.spawn(args, { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
         return json({ ok: true }, 202);
       }

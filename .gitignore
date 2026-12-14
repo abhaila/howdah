@@ -14,3 +14,8 @@ web/public/canvas/
 web/public/excalidraw/
 # HOW-148: buildApp's separately built /panel bundle (panel.html and motion/ are source)
 web/public/panel/
+
+# HOW-141: the installable binary — the asset pack, the built binaries, and bun build --compile scratch files
+install/.build/
+dist/
+*.bun-build

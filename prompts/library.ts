@@ -29,6 +29,7 @@
  * system-map 0.1 the hash covers the prompt as SENT (skill hint + outputs contract), and
  * reconstruction rebuilds those from the logged suffix inputs with versioned builders.
  */
+import { assetRoot } from "../install/assets";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -851,7 +852,10 @@ export function reconstructRender(runDir: string, renderedHashWanted: string): R
   };
 }
 
-/** The repo root, from this file's location — the default for LibraryPaths.root. */
+/**
+ * The default for LibraryPaths.root: the checkout, or (HOW-141) the installed binary's unpacked
+ * assets, which carry `prompts/` and nothing else the library writes.
+ */
 export function repoRoot(): string {
-  return dirname(dirname(new URL(import.meta.url).pathname));
+  return assetRoot();
 }

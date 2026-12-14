@@ -94,6 +94,8 @@ bun run check                    # tsc --noEmit + prompt-id codegen staleness ga
 bun prompts/codegen.ts           # regenerate core/prompt-ids.ts after adding/removing a prompt
 bun run web                      # bundle the React app and serve the viewer on :4711
 bun run watchdog                 # one watchdog tick (normally driven by launchd)
+bun install/build.ts --target host   # HOW-141: build the installable binary into dist/ (host | all | <os>-<arch>)
+HOWDAH_BINARY=dist/howdah-darwin-arm64 bun test install/binary.test.ts   # prove a built binary from an empty directory
 ```
 
 `bun run check` shells out to `bunx tsc`, which runs under **node**, and TypeScript 7 needs
@@ -105,9 +107,12 @@ PATH="$HOME/.nvm/versions/node/v25.8.2/bin:$PATH" bun run check   # what shaping
 bun node_modules/typescript/lib/tsc.js --noEmit                   # typecheck only, via bun
 ```
 
-CLI (there is no installed `howdah` binary — invoke the entrypoint):
+CLI (from a checkout, invoke the entrypoint; the installed binary takes the same verbs as `howdah …`):
 
 ```bash
+bun cli/main.ts --version                    # HOW-141: version and commit (baked into the binary; package.json + git here)
+bun cli/main.ts web                          # HOW-141: serve the viewer (bundles the app first from a checkout; the binary serves its packed one)
+bun cli/main.ts watchdog                     # HOW-141: one watchdog tick, so launchd needs no checkout
 bun cli/main.ts run <graph> -i goal=... -i work=... --workspace <name> [--name <text>] [--parent <run-id>] [--model/--harness/--effort/...]
                                              # --name: display label only (HOW-18); the run id stays identity
                                              # --parent: which run launched this one (HOW-23); lineage only
@@ -224,6 +229,29 @@ Break one of these and the design stops working, so check them before changing t
   UI). Never add a mutable sidecar record of something the log already implies; add an event
   type to `log/events.ts` instead. Events are never edited or deleted — late facts (a PR
   merged days later) arrive as follow-up events joined on `rendered_hash`.
+- **Every repo-relative path goes through `install/assets.ts` (HOW-141).** Howdah also runs as
+  one compiled binary (`install/build.ts`, entry `install/entry.ts`), which has no checkout. What
+  it reads at run time — `prompts/`, `web/public` with the built app, `map/queries`, the map's
+  versioned sources, the grammar `.wasm` files — travels inside it as one pack
+  (`install/pack.ts`) and is unpacked once per build, atomically, into a cache directory that
+  mirrors the repo layout (`HOWDAH_ASSETS_DIR`, else the platform cache). So no run-time module
+  may ask where it is: `assetRoot()` is the root of what is read, `selfCommand()` /
+  `internalCommand()` are the argv that start Howdah again (a detached resume, a child run, the
+  map CLI, claude's diagnostics hook, the QA browser's MCP server — the binary starts itself as
+  `howdah __internal <entry>`), `mapWorkerEntry()` is the parse worker, and `sourceRoot()` is the
+  checkout itself, which THROWS in the binary — that throw is the dev-only flag.
+  `install/repo-reads.test.ts` fails any `import.meta.dir`/`url`/`path`, `__dirname` or
+  `require.resolve` outside that module unless the file is in its `DEV_ONLY` list with a reason
+  (or the line is `buildApp`'s, which only a checkout runs). A new run-time asset is added to
+  `packedPaths()` in `install/build.ts`, and `install/binary.test.ts` (run in CI against the
+  built binary, from an empty directory) is what proves it arrived. The installed binary refuses,
+  each in one sentence: a local `.ts` graph (its import would load a second `Graph` class, so it
+  is reported like any broken local graph; a graph directory imports nothing and runs),
+  `new-graph`, the typecheck route, and the prompt revision routes. Feedback goes to
+  `$HOWDAH_HOME/feedback` there, because the asset cache is replaced on upgrade. The Homebrew
+  formula is rendered by the release workflow (`install/formula.ts`) and `bunx howdah` is a
+  launcher (`install/npm/`) that downloads the release binary and checks its sha256 before it
+  runs anything.
 - **An operator's own graphs live in `$HOWDAH_HOME`, not in this repo.** `graphs/local.ts`
   scans `$HOWDAH_HOME/graphs/*.ts`, imports each and validates it; `graphs/registry.ts` merges
   them after the built-ins, which win a name collision. Two deliberate differences from the
@@ -1105,6 +1133,7 @@ Break one of these and the design stops working, so check them before changing t
 | `web/` | Bun server (read model + reply/launch/control writes, SSE), `derive.ts` read model, `draft.ts` (HOW-65: a draft-graph run's draft, its Save, and the builder's provenance rule), `swarm.ts` (HOW-146: the step-to-stage table, the rule for how a run ended, and the replay fold behind `GET /api/swarm/replay` — `deriveSummary` puts `stage` and `ending` on every run summary through it), `copilot.ts` (HOW-126: the co-pilot's read model and `pressCopilot`), `feature.ts` (HOW-114: `$HOWDAH_HOME/features/<id>/` — the feature log, gzipped scenes and images stored once by hash, every decided write under the log lock, and `/api/features`), `/panel` in `app/panel/` (HOW-148: `main.tsx` the page, `bridge.ts` the three messages to the Mac app, `shown.ts` the shown/acknowledge rule) over the swarm in `app/swarm/` (`engine.ts` pure, `replay.ts` the replay as its input, `field.tsx` the canvas), Features screens in `app/screens/features.tsx` + `feature.tsx` with their parts in `app/feature/` (the canvas host and its loader, autosave, the glyph overlay, the Plan and Build panels), React app in `app/`: `main.tsx` is the shell/nav/router only, screens in `app/screens/` (HOW-65 adds `draft-review.tsx`, `/runs/:id/draft`), run-detail panes in `app/run/` (`draft.tsx` is the draft card and the list the review page shares; Chat is the default: `run/chat.tsx` folds the run into one conversation and carries the standing ask inline, HOW-25; HOW-27 made it ONE scrolling transcript with the composer permanently at its foot — the Transcript/Ask tab split is gone, not moved, and the composer asks the read-only route and never replies to the agent, because one box that silently changes target on whether the run is parked is a box that sends the wrong one), builder in `app/builder/` (HOW-24: `canvas.tsx` + `node-card.tsx` + `edge.tsx` + `palette.tsx` + `properties.tsx`, with `step-form.tsx`/`branching.tsx`/`fields.tsx` as the panel bodies and `routing.ts` choosing each wire's sides, lanes and caption), the read-only graph in `app/graph-dag.tsx` (HOW-68: a React Flow viewport over cards and wires it draws itself — the run's Graph tab, the Graphs screen, the draft review) laid out by `app/lib/dag-layout.ts` (dagre, the only file that imports it), primitives in `app/components/ui/`, helpers in `app/lib/` (`layout.ts` is the builder's placement, `timeline.ts` the poll fold) |
 | `reviser/` | GEPA-method revision script, eval cases, generated proposals; `eval/ab.ts` the paired A/B, `eval/mine.ts` + `eval/scrub.ts` the golden set's miner and its privacy rules, `eval/split.ts` the held-out split, `eval/kappa.ts` judge–human agreement (HOW-100) |
 | `watchdog/` | out-of-process heartbeat/attention checker + launchd plist |
+| `install/` | HOW-141, the installable binary: `assets.ts` (the one owner of repo-relative paths: `assetRoot`, `sourceRoot`, `selfCommand`, `internalCommand`, `buildInfo`), `pack.ts` (the embedded asset pack and its atomic unpack), `entry.ts` (the compile entry: unpack, then `__internal` helpers or the CLI), `build.ts` (bundle the viewer, write the pack, `bun build --compile` per target, tarballs + `checksums.txt`), `formula.ts` (the Homebrew formula, rendered per release), `npm/` (the `bunx howdah` launcher and its staging script) |
 | `tools/` | `tools/visual/` — the viewer's capture harness (HOW-68): `seed.ts`/`lib.ts`/`content.ts` build a demo home by driving the real engine with scripted executors, `live.ts` holds genuinely live runs, `serve.sh` serves it (and an empty home on the next port), `shoot.mjs` captures and measures every screen, `analyze.py` is the standards gate. Outside `tsconfig.json`'s `include` on purpose |
 | `research/` | Orbital spec, feedback doc, DOT exports, UI captures — the inputs this design was built from |
 

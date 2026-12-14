@@ -17,6 +17,7 @@
  * every object key, so cached facts from the old adapter are never reused.
  */
 
+import { assetRoot } from "../install/assets";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Query } from "web-tree-sitter";
@@ -25,7 +26,7 @@ import { HTTP_METHODS, joinPaths, normTemplate } from "./keys";
 import type { AdapterInfo, CoverageFact, HandlerRef, Language, OwnerRef, RefSite, RouteFact, UrlFact } from "./types";
 import { cmpStr } from "./util";
 
-export const QUERY_DIR = join(import.meta.dir, "queries");
+export const QUERY_DIR = join(assetRoot(), "map", "queries");
 
 export interface AdapterRun {
   root: N;

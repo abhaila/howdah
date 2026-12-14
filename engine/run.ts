@@ -66,6 +66,7 @@
  * appends at once (a sequential run logs exactly what it did before), `runParallel` once for
  * the whole step after the running siblings have finished. See runParallel for resume.
  */
+import { assetRoot } from "../install/assets";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentConfigOf, hasTools, independentHarness, inputKeys, isReviewerNode, nodeReads, resolveAgentConfigLayers, questionKey, seededInputs, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
@@ -1484,7 +1485,7 @@ export class Engine {
    */
   private pinPrompts(opts: { onlyUnpinned?: boolean } = {}): { pinned: Partial<Record<PromptId, number>>; includes: Record<string, Record<string, number>> } {
     const dirs = this.opts.promptsDir === undefined
-      ? [join(import.meta.dir, "..", "prompts")]
+      ? [join(assetRoot(), "prompts")]
       : Array.isArray(this.opts.promptsDir) ? this.opts.promptsDir : [this.opts.promptsDir];
     const fromDirs = promptReader(dirs);
     const inline = this.opts.inlinePrompts ?? {};

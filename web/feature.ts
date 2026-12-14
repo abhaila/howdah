@@ -42,6 +42,7 @@
  * (finding 2-3). A feature's runs are found by reading ONLY the first line of each run log —
  * `run-started`, which never changes — cached by run id (finding 4-1), through `featureRunTag`.
  */
+import { selfCommand } from "../install/assets";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -546,7 +547,7 @@ export function planLaunchRequest(state: FeatureState, id: string, revision: num
 }
 
 const defaultSpawn = (argv: string[]) =>
-  void Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), ...argv], { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
+  void Bun.spawn(selfCommand(argv), { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
 
 /**
  * THE way a feature's plan is launched (R6): the Approve route and `feature launch` both call

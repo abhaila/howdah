@@ -89,8 +89,9 @@ export function summarise(map: AssembledMap): string {
   return lines.join("\n");
 }
 
-if (import.meta.main) {
-  const args = parseArgs(process.argv.slice(2));
+/** `howdah map …`: `bun map/cli.ts` in a checkout, `howdah __internal map-cli` in the installed binary (HOW-141) */
+export async function main(argv: string[]): Promise<void> {
+  const args = parseArgs(argv);
   const store = new MapStore(args.store);
   let last = 0;
   const res = await extract({
@@ -118,3 +119,5 @@ if (import.meta.main) {
     console.log(`timing      extract ${s.ms} ms (${s.parsed} parsed, ${s.cached} cached), assemble ${assembleMs} ms   store ${store.dir}`);
   }
 }
+
+if (import.meta.main) await main(process.argv.slice(2));

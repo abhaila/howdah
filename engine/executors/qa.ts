@@ -39,6 +39,7 @@
  * `pass` whose named screenshot is not in the out dir is downgraded to not-checked — a pass is
  * never silent. A failed step is evidence for the reviewer, never a park: the attempt succeeds.
  */
+import { internalCommand } from "../../install/assets";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AttemptResult, ExecArgs, Executor } from "../run";
@@ -177,12 +178,14 @@ export function qaRunExecutor(inner: Executor, opts: QaRunOpts): Executor {
         owned = start.preview;
         say(`preview up on ${owned.url} in ${owned.bootMs}ms`);
 
+        // HOW-141: the script beside this file in a checkout, the binary itself when installed
+        const mcpCommand = opts.mcpScript === undefined ? internalCommand("qa-browser-mcp") : [process.execPath, opts.mcpScript];
         const mcpConfig = join(outDir, "mcp.json");
         writeFileSync(mcpConfig, JSON.stringify({
           mcpServers: {
             [QA_MCP_SERVER]: {
-              command: process.execPath,
-              args: [opts.mcpScript ?? join(import.meta.dir, "qa-browser-mcp.ts"), "--out", outDir, "--base", owned.url, "--browser", browser, "--live", join(runDir, QA_LIVE_FRAME)],
+              command: mcpCommand[0]!,
+              args: [...mcpCommand.slice(1), "--out", outDir, "--base", owned.url, "--browser", browser, "--live", join(runDir, QA_LIVE_FRAME)],
             },
           },
         }, null, 2));

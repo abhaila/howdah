@@ -31,3 +31,7 @@ jobs:
       # many tests build throwaway git repos and commit in them
       - run: git config --global user.name ci && git config --global user.email ci@localhost && git config --global init.defaultBranch main
       - run: bun test
+      # HOW-141: build the installable binary and prove it from an empty directory — setup, doctor,
+      # run, up, the viewer and the map, with no checkout to read from (install/binary.test.ts)
+      - run: bun install/build.ts --target host
+      - run: HOWDAH_BINARY=dist/howdah-linux-x64 bun test install/binary.test.ts

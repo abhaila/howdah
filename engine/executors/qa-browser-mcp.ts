@@ -351,8 +351,7 @@ function argValue(argv: string[], flag: string): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
-async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
+export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   const outDir = argValue(argv, "--out");
   if (!outDir) {
     process.stderr.write("qa-browser-mcp: --out <dir> is required (screenshots go to the run dir, never the worktree)\n");

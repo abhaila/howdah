@@ -14,8 +14,7 @@ import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensureLocalDirs, LOCAL_NAME, loadLocalGraph, localGraphPath, localPromptsDir } from "../graphs/local";
 import { howdahHome } from "../config/config";
-
-const ROOT = join(import.meta.dir, "..");
+import { sourceRoot } from "../install/assets";
 
 export type GraphKind = "doc" | "research" | "code" | "custom";
 
@@ -158,7 +157,9 @@ export const ${v} = defineGraph<${v[0]!.toUpperCase()}${v.slice(1)}Ctx>({
  * The gate is the same one a save passes: the graph must import, validate, and name prompt
  * files that exist. A scaffold that does not is rolled back whole.
  */
-export async function newGraph(name: string, kind: GraphKind, home: string, repoRoot = ROOT): Promise<string> {
+export async function newGraph(name: string, kind: GraphKind, home: string, repoRootOpt?: string): Promise<string> {
+  // HOW-141: a .ts graph imports Howdah's own source by path, so it needs a checkout
+  const repoRoot = repoRootOpt ?? sourceRoot("Scaffolding a .ts graph");
   if (!LOCAL_NAME.test(name)) throw new Error(`graph name must be kebab-case: "${name}"`);
   const graphPath = localGraphPath(home, name);
   if (existsSync(graphPath)) throw new Error(`${name} already exists at ${graphPath}`);

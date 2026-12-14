@@ -10,11 +10,9 @@
  */
 
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { packageDir } from "../install/assets";
 import type { Language } from "./types";
-
-const require = createRequire(import.meta.url);
 
 interface GrammarSpec {
   pkg: string;
@@ -56,13 +54,8 @@ export function familyOf(lang: Language): "jvm" | "ts" {
   return lang === "kotlin" || lang === "java" ? "jvm" : "ts";
 }
 
-function pkgDir(pkg: string): string | null {
-  try {
-    return dirname(require.resolve(`${pkg}/package.json`));
-  } catch {
-    return null;
-  }
-}
+/** HOW-141: node_modules in a checkout, the unpacked assets in the installed binary */
+const pkgDir = packageDir;
 
 function pkgVersion(pkg: string): string {
   const dir = pkgDir(pkg);

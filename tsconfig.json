@@ -15,6 +15,6 @@
     "paths": { "@/*": ["./web/app/*"] },
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["core", "reviser", "graphs", "scripts", "prompts", "log", "adapter", "engine", "watchdog", "web", "cli", "config", "map"],
+  "include": ["core", "reviser", "graphs", "scripts", "prompts", "log", "adapter", "engine", "watchdog", "web", "cli", "config", "map", "install"],
   "exclude": ["map/fixtures", "reviser/eval/cases"]
 }
