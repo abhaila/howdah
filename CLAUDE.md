@@ -739,7 +739,12 @@ Break one of these and the design stops working, so check them before changing t
   reconstruction words it the same. delivery.review_repairs declares the four code-changing
   repairs. Before this it re-judged the whole stack against main and found a new repository
   rule to reject on every visit, each about code an earlier repair had written, and the CI fix
-  sat unpushed behind the loop for a day.
+  sat unpushed behind the loop for a day. HOW-87: when that commit is no longer an ancestor of HEAD (a repair
+  that rebased), suffix v13 briefs `git range-diff <old base>..<start> <new base>..HEAD` against
+  the run's target instead of `git diff <start>`, which would replay every upstream commit. The
+  ancestry and both merge-bases are observed in git at render and logged as
+  `repair_scope.rebase`, so reconstruction re-words them from the log; when git cannot say, the
+  briefing is v9's.
 - **A loop that changes nothing parks (HOW-54).** Progress-checked steps (on a cycle, not
   readOnly, not `changesFiles: false`) record `node-finished.tree`, the worktree's content tree
   id; a visit whose tree equals its previous visit's parks `no-progress`. HOW-75: the three

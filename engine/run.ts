@@ -78,7 +78,7 @@ import { EventLog } from "../log/write";
 import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
 import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
 import { waivedCriteria } from "./acceptance-decision";
-import { repairScope } from "./repair-scope";
+import { scopeForReview } from "./repair-scope";
 import { softStopState, stopResumeFor, undeliveredSteers } from "./steer-state";
 import { previousTree, sameTrees } from "./no-progress";
 import { replayState, effectKey, parallelProgress, type AnswerNote, type ReplayedState } from "./replay";
@@ -1707,7 +1707,7 @@ export class Engine {
     // a review of repairs judges only the repairs' range (core/graph.ts reviewsWorkOf)
     const def = this.graph.def.nodes[nodeId];
     const reviewed = def?.kind === "agent" ? def.reviewsWorkOf : undefined;
-    const scope = reviewed && reviewed.length > 0 ? repairScope(logged, nodeId, reviewed) : undefined;
+    const scope = reviewed && reviewed.length > 0 ? scopeForReview(logged, nodeId, reviewed, { cwd: this.workCwd(), logPath: this.log.path }) : undefined;
     // HOW-72: a publish step is told which criteria this run did not prove, to disclose them
     const unproven = this.notProvenFor(nodeId, visit, logged);
     // system-map 0.1: every suffix goes in BEFORE hashing, so the hash covers what is sent

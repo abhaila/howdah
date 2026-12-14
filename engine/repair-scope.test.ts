@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, type AttemptResult } from "./run";
 import { defineGraph } from "../core/graph";
-import { repairScope } from "./repair-scope";
+import { rebaseOf, repairScope } from "./repair-scope";
 import { Reconciler } from "./reconcile";
 import { reconstructRender } from "../prompts/library";
 import type { LoggedEvent } from "../log/events";
@@ -209,6 +209,10 @@ describe("HOW-87: a rebase repair is briefed with only the repair's own changes"
     expect(renders).toHaveLength(2);
     const scope = renders[1]!.repair_scope!;
     expect(scope).toBeDefined();
+    // the rebase is observed at render and logged: the target and both merge-bases, full shas
+    const initSha = git(cwd, "rev-list", "--max-parents=0", "HEAD").trim();
+    expect(scope.rebase).toEqual({ target: "origin/main", oldBase: initSha, newBase: git(cwd, "rev-parse", "origin/main").trim() });
+    expect(renders[1]!.suffix_version).toBe(13);
     // the bug's premise: the start commit is no longer an ancestor, so a plain diff from it drags in upstream's commit
     expect(spawnSync("git", ["merge-base", "--is-ancestor", scope.sha, "HEAD"], { cwd }).status).toBe(1);
     expect(git(cwd, "diff", "--stat", scope.sha)).toContain("upstream.txt");
@@ -230,5 +234,57 @@ describe("HOW-87: a rebase repair is briefed with only the repair's own changes"
     const r = reconstructRender(dir, renders[1]!.rendered_hash)!;
     expect(r.verified).toBe(true);
     expect(r.text).toBe(briefing);
+  });
+});
+
+describe("HOW-87: rebaseOf leaves the scope alone unless a rebase is proven", () => {
+  const scope = { node: "repair", visit: 1, sha: "0".repeat(40) };
+  const repo = (): { cwd: string; first: string } => {
+    const cwd = mkdtempSync(join(tmpdir(), "howdah-rs87u-"));
+    git(cwd, "init", "-q", "-b", "main");
+    writeFileSync(join(cwd, "a.txt"), "a\n");
+    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "init");
+    return { cwd, first: git(cwd, "rev-parse", "HEAD").trim() };
+  };
+
+  test("no cwd → unchanged", () => {
+    expect(rebaseOf(scope, { cwd: undefined })).toBe(scope);
+  });
+
+  test("a fast-forward repair (the start is an ancestor of HEAD) → unchanged", () => {
+    const { cwd, first } = repo();
+    writeFileSync(join(cwd, "b.txt"), "b\n");
+    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "fix");
+    const s = { ...scope, sha: first };
+    expect(rebaseOf(s, { cwd, target: "main" })).toBe(s);
+  });
+
+  test("not an ancestor but no target resolves (no origin, no recorded base) → unchanged", () => {
+    const { cwd, first } = repo();
+    git(cwd, "commit", "-q", "--amend", "-m", "rewritten");
+    const s = { ...scope, sha: first };
+    expect(spawnSync("git", ["merge-base", "--is-ancestor", first, "HEAD"], { cwd }).status).toBe(1);
+    expect(rebaseOf(s, { cwd })).toBe(s);
+    expect(rebaseOf(s, { cwd, target: "HEAD" })).toBe(s);
+  });
+
+  test("git cannot answer (an unknown start commit) → unchanged, never a guessed range", () => {
+    const { cwd } = repo();
+    expect(rebaseOf(scope, { cwd, target: "main" })).toBe(scope);
+  });
+
+  test("a recorded base that resolves is the target", () => {
+    const { cwd, first } = repo();
+    git(cwd, "checkout", "-q", "-b", "feat");
+    writeFileSync(join(cwd, "f.txt"), "f\n");
+    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "feat");
+    const start = git(cwd, "rev-parse", "HEAD").trim();
+    git(cwd, "checkout", "-q", "main");
+    writeFileSync(join(cwd, "up.txt"), "u\n");
+    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "up");
+    const up = git(cwd, "rev-parse", "HEAD").trim();
+    git(cwd, "checkout", "-q", "feat");
+    git(cwd, "rebase", "-q", "main");
+    expect(rebaseOf({ ...scope, sha: start }, { cwd, target: "main" }).rebase).toEqual({ target: "main", oldBase: first, newBase: up });
   });
 });

@@ -46,8 +46,8 @@ describe("versioned suffix builders (system-map 0.1)", () => {
     expect(v1.outputContract([])).toBe(V1_SUMMARY_ONLY);
   });
 
-  test("the current version is 12 and buildOutputInstruction is its contract builder", () => {
-    expect(SUFFIX_VERSION).toBe(12);
+  test("the current version is 13 and buildOutputInstruction is its contract builder", () => {
+    expect(SUFFIX_VERSION).toBe(13);
     expect(buildOutputInstruction(["a", "b"])).toBe(V1_CONTRACT);
   });
 
@@ -379,5 +379,32 @@ describe("suffix v12 — the operator's answer (HOW-125, R6b)", () => {
     const [reply, answer, refusal] = ["## Operator reply", "## The operator answered", "## Your previous proposal was refused"].map((h) => out.indexOf(h));
     expect(reply).toBeLessThan(answer!);
     expect(answer).toBeLessThan(refusal!);
+  });
+
+  test("v13 (HOW-87) is v12 plus a rebase-aware repair scope: without `rebase` byte-identical to v9, with it a range-diff pinned literally", () => {
+    const v9 = suffixBuilders(9)!;
+    const v12 = suffixBuilders(12)!;
+    const v13 = suffixBuilders(13)!;
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const plain = { node: "delivery.resolve_conflicts", visit: 2, sha, branch: "howdah/r" };
+    expect(v13.repairScopeInstruction!(plain)).toBe(v9.repairScopeInstruction!(plain));
+    expect(v13.repairScopeInstruction!(plain)).toBe(v12.repairScopeInstruction!(plain));
+    expect(v13.outputContract(["a"])).toBe(v12.outputContract(["a"]));
+    expect(v13.stackedInstruction!({ branch: "b", sha })).toBe(v12.stackedInstruction!({ branch: "b", sha }));
+    const rebase = { target: "origin/main", oldBase: "aaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbb", newBase: "ccccccccccccdddddddddddddddddddddddddddd" };
+    const text = v13.repairScopeInstruction!({ ...plain, rebase });
+    expect(text).toBe(
+      "\n\n## Repair scope\n" +
+        "This is a review of a repair, not of the whole branch. The repair began at delivery.resolve_conflicts@2 from 0123456789ab on howdah/r; " +
+        "everything on the branch up to that commit was reviewed and published already — it is context, not the subject. " +
+        "The repair rebased the branch onto origin/main, so 0123456789ab is no longer an ancestor of HEAD and `git diff` from it would show origin/main's commits as if they were the repair's. " +
+        "Judge only `git range-diff aaaaaaaaaaaa..0123456789ab cccccccccccc..HEAD` (how the branch's commits changed in the rebase, and any commit the repair added) " +
+        "and `git diff HEAD` (uncommitted work). `git log cccccccccccc..HEAD` lists the branch's commits now; " +
+        "the commits in `aaaaaaaaaaaa..cccccccccccc` are origin/main's, not the repair's work. " +
+        "A defect you notice outside this range is a note for the summary, not a blocking finding.",
+    );
+    expect(text).not.toContain("`git diff 0123456789ab`");
+    // v12 has no notion of a rebase: a v12 render of the same scope keeps the v9 words (old runs reconstruct unchanged)
+    expect(v12.repairScopeInstruction!({ ...plain, rebase })).toBe(v9.repairScopeInstruction!(plain));
   });
 });
