@@ -68,6 +68,7 @@ import { LiveGitHub, liveTargetOf, type LiveTarget } from "./live-git";
 import { softStop, steer } from "../engine/steer";
 import { SOFT_STOP_ESCALATE_MS } from "../core/steer";
 import { isEvidencePath } from "../core/evidence";
+import { serveQaLive } from "./qa-live";
 import { waiveCriterion, waiveUnprovable } from "../engine/acceptance-decision";
 import { replayState } from "../engine/replay";
 import { BoardCache, boardRow } from "./board";
@@ -979,6 +980,13 @@ export function createHowdahServer(opts: ServerOpts) {
         const type = rel.endsWith(".png") ? "image/png" : "text/plain; charset=utf-8";
         return new Response(Bun.file(real), { headers: { "content-type": type, "cache-control": "no-cache" } });
       }
+
+      /**
+       * HOW-118 (FC-10): the live QA frame — a dedicated route, never the evidence one (the frame
+       * is liveness under qa-live/, outside evidence/). `?once=1` is one JPEG; otherwise MJPEG.
+       */
+      const qlm = url.pathname.match(/^\/api\/runs\/([^/]+)\/qa-live$/);
+      if (qlm && req.method === "GET") return serveQaLive(req, opts.runsDir, decodeURIComponent(qlm[1]!));
 
       /**
        * HOW-78: the run report — one self-contained HTML page derived from the log

@@ -947,6 +947,15 @@ Break one of these and the design stops working, so check them before changing t
   `web/feature-flows.ts`) through `launchArgs`, only in one of the feature's own registered repo
   workspaces (R15). qa-flow runs are proof, not builds: phase, Build and Where skip them, and a
   run handed an older case than the flow now holds is shown as such, its verdicts not borrowed.
+  HOW-118 (FC-10): WATCHING IS LIVENESS, NOT RUN STATE. While a browser step runs, qa-browser-mcp
+  (`--live`) writes the screencast's latest frame to `runs/<id>/qa-live/frame.jpg` (core/qa.ts
+  `QA_LIVE_FRAME`), throttled and temp-then-rename (`writeFileAtomic` takes bytes), never a log
+  event. qa.ts clears `qa-live/` when it takes the lock and again in the visit's `finally`.
+  `GET /api/runs/:id/qa-live` (web/qa-live.ts, outside the evidence route) streams it as MJPEG, or
+  one JPEG with `?once=1`. `FlowRunView.live` needs a RUNNING run as well as the file, so a frame a
+  dead runner left is never shown as live. The Proof lens plays the stream beside the steps, and
+  afterwards Replay screenshots walks `qa.result`'s per-step screenshots (←/→ inside the region,
+  no autoplay).
 
 ### Module map
 

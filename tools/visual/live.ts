@@ -11,8 +11,13 @@
  * it) and a later one is left pending, so the transcript draws both states. And a second
  * engine holds a stacked run inside its `deps.wait` — waiting on a dependency, with a real
  * runner behind it, which is the difference between "waiting" and "harness dead".
+ *
+ * HOW-118 adds a third: a qa-flow run of the seeded "Track an order as a guest" flow, held inside
+ * its `qa.run` with a live frame at `qa-live/frame.jpg` (from qa-live-fixture.jpg, rewritten every
+ * few seconds as the real browser server would), so the Proof lens draws its live view.
+ * SEAM: the agent writes the frame itself; the real one comes from qa-browser-mcp.ts.
  */
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, RUNS, WORK, ROOT, ok, scriptedAgent, streamTurn, text, tool } from "./lib";
 import { ticketScripts } from "./content";
@@ -91,6 +96,46 @@ const stacked = new Engine(implementStacked, {
   },
 });
 void stacked.start({ goal: "Deleted accounts appear in the audit-log export", work: "HOW-444: the CSV export should carry soft-deleted accounts with their deletion date.", deps: JSON.stringify(deps) }).catch((e: unknown) => console.error(WAITING, e));
+
+// ---- a qa-flow run WATCHED live (HOW-118), with this process as its runner ---------------------------
+{
+  const { qaFlow } = await import("../../graphs/qa-flow");
+  const { featureInput } = await import("../../core/feature");
+  const { QA_LIVE_DIR, QA_LIVE_FRAME, flowCase } = await import("../../core/qa");
+  const { flowRunId } = await import("../../web/feature-flows");
+  const { featureView } = await import("../../web/feature");
+  const { writeFileAtomic } = await import("../../engine/atomic-write");
+  const FEATURE = "order-tracking-fc0013";
+  const fctx = { featuresDir: join(HOME, "features"), runsDir: RUNS, workspaceNames: () => ["acme-api", "acme-web"], runInfo: () => null };
+  const guest = (() => { try { return featureView(fctx as any, FEATURE).state.flows.find((f) => f.name === "Track an order as a guest"); } catch { return undefined; } })();
+  if (guest) {
+    for (const d of readdirSync(RUNS)) if (d.startsWith(`qaflow--${FEATURE}--${guest.id}--`)) rmSync(join(RUNS, d), { recursive: true, force: true });
+    const QID = flowRunId(FEATURE, guest.id, Date.now());
+    const qdir = join(RUNS, QID);
+    const frame = join(qdir, QA_LIVE_FRAME);
+    const fixture = readFileSync(join(import.meta.dir, "qa-live-fixture.jpg"));
+    const qa = new Engine(qaFlow, {
+      dir: qdir, promptsDir: join(ROOT, "prompts"), cwd: join(WORK, "acme-web"), folderKind: "repo", name: `QA: ${guest.name}`,
+      executors: {
+        worktree: async () => ok({}),
+        command: async () => ok({ "qa.result": { status: "pending", steps: [] } }),
+        wait: async () => ok(),
+        agent: async (a) => {
+          a.log.append({ type: "chunk", node: a.nodeId, visit: a.visit, turn: 1, index: 0, kind: "text", content: "Opening the tracking link from the receipt, signed out.\n" } as any);
+          mkdirSync(join(qdir, QA_LIVE_DIR), { recursive: true });
+          for (;;) { writeFileAtomic(frame, fixture); await Bun.sleep(3000); }
+        },
+      },
+    });
+    const cleanup = () => { rmSync(join(qdir, QA_LIVE_DIR), { recursive: true, force: true }); };
+    process.on("exit", cleanup);
+    for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { cleanup(); process.exit(0); });
+    void qa.start({
+      goal: guest.name, work: `Check the flow "${guest.name}" of the feature "Order tracking" in the running app, step by step.`,
+      qa_case: JSON.stringify(flowCase(guest)), flow: guest.id, feature: featureInput(FEATURE, []),
+    }).catch((e: unknown) => console.error(QID, e));
+  } else console.error("live.ts: no seeded 'Track an order as a guest' flow — the QA live view is not shown");
+}
 
 console.log("live run:", ID, "pid", process.pid);
 await engine.start({ goal: "Add idempotency keys to outgoing webhooks so a retried delivery is never processed twice", work: "HOW-436: receivers report duplicate events after our retries. Send an Idempotency-Key header, persist it, and refuse a replay.",

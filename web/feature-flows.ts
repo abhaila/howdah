@@ -18,11 +18,16 @@
  * that wrote one), read through core/qa.ts asQaResult — the run's log is the authority, nothing is
  * copied into the feature log. A qa-flow run is proof, not a build: web/feature.ts keeps it out
  * of the phase and the Where lens.
+ *
+ * HOW-118 (FC-10): `live` says a run's QA browser can be watched right now — the run is running
+ * AND its live frame (core/qa.ts QA_LIVE_FRAME) exists. It is an existence check on a liveness
+ * file, never stored, and the status half means a frame a dead runner left behind is never
+ * presented as live.
  */
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { featureInput, foldFeature, type Flow } from "../core/feature";
-import { asQaResult, flowCase, qaCaseHash, QA_RESULT_KEY, type QaResult } from "../core/qa";
+import { asQaResult, flowCase, qaCaseHash, QA_LIVE_FRAME, QA_RESULT_KEY, type QaResult } from "../core/qa";
 import { launchArgs } from "../core/launch-args";
 import { normalizeRunName } from "../core/run-name";
 import { readLog } from "../log/write";
@@ -50,6 +55,8 @@ export interface FlowRunView {
   /** the case the run was handed, and whether it is the flow as it stands now */
   case_hash: string | null;
   current: boolean;
+  /** HOW-118: the run is running and its QA browser's live frame is on disk — watch it now */
+  live: boolean;
 }
 
 export interface FlowView {
@@ -172,8 +179,13 @@ export function flowViews(
     return {
       id: f.id, name: f.name, steps: [...f.steps], path: qaCase.path, case_hash: caseHash, runs: mine.length,
       latest: top
-        ? { run_id: top.r.id, name: top.r.name, status: top.r.status, started_at: top.of.at, result: writtenQaResult(runsDir, top.r.id), case_hash: top.of.caseHash, current: top.of.caseHash === caseHash }
+        ? { run_id: top.r.id, name: top.r.name, status: top.r.status, started_at: top.of.at, result: writtenQaResult(runsDir, top.r.id), case_hash: top.of.caseHash, current: top.of.caseHash === caseHash, live: isQaLive(runsDir, top.r.id, top.r.status) }
         : null,
     };
   });
+}
+
+/** HOW-118: a run's QA browser is watchable — running, with its live frame on disk */
+export function isQaLive(runsDir: string, runId: string, status: FeatureRunStatus): boolean {
+  return status === "running" && existsSync(join(runsDir, runId, QA_LIVE_FRAME));
 }
