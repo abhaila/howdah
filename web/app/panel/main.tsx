@@ -54,7 +54,7 @@ export const MAX_ROWS = 4;
 const FAILED_LINGER_MS = 24 * 3600_000;
 
 /** what a row and the field need of a run — a live summary and a replayed state both have it */
-export interface PanelRun extends SwarmRun { name: string | null; last_event_at: string | null }
+export interface PanelRun extends SwarmRun { name: string | null; last_event_at: string | null; started_at?: string | null }
 
 const RANK: Record<RunStatus, number> = {
   "needs-input": 0, "failed-recoverable": 1, "harness-dead": 1, running: 2, queued: 3, waiting: 3, "failed-terminal": 4, done: 5,
@@ -71,7 +71,7 @@ export function fieldRuns<R extends PanelRun>(runs: readonly R[], nowMs: number)
   return runs.filter((r) => r.ending !== "failed" || r.last_event_at === null || nowMs - Date.parse(r.last_event_at) < FAILED_LINGER_MS);
 }
 
-const ROW = "flex min-h-8 items-center gap-2 rounded-[var(--radius-sm)] px-2 text-sm text-foreground no-underline hover:bg-card active:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
+const ROW = "flex min-h-10 items-center gap-3 px-3 text-sm text-foreground no-underline hover:bg-card active:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
 const LINK = "rounded-[var(--radius-sm)] text-sm text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2";
 
 /**
@@ -99,25 +99,51 @@ function ViewerLink({ path, className, children, label }: { path: string; classN
 }
 
 const runName = (r: { id: string; name: string | null }): string => r.name ?? r.id;
+/**
+ * A run id without its graph's name — `implement-ticket-mxnrsj0l-sscuo` → `mxnrsj0l-sscuo`,
+ * `implement-ticket-mxmfc027` → `mxmfc027`: from the first segment with a digit in it, which
+ * is where the stamp that tells runs apart begins. An id with no such segment is kept whole.
+ */
+export function shortRunId(id: string): string {
+  const parts = id.split("-");
+  const at = parts.findIndex((p) => /\d/.test(p));
+  return at <= 0 ? id : parts.slice(at).join("-");
+}
 const STAGE_WORD: Record<Stage, string> = { plan: "Plan", build: "Build", review: "Review", publish: "Publish", done: "Done" };
 
+/** how long a run has been going (or went): "1:42:05" over an hour, else "42:05"; null when it has no start */
+export function runDuration(r: Pick<PanelRun, "started_at" | "last_event_at" | "ending">, nowMs: number): string | null {
+  if (!r.started_at) return null;
+  const end = r.ending !== null && r.last_event_at ? Date.parse(r.last_event_at) : nowMs;
+  const s = Math.max(0, Math.floor((end - Date.parse(r.started_at)) / 1000));
+  const two = (n: number): string => String(n).padStart(2, "0");
+  const hh = Math.floor(s / 3600);
+  return hh > 0 ? `${hh}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+
 function RunRows({ runs, total }: { runs: readonly PanelRun[]; total: number }) {
+  const now = Date.now();
   return (
-    <nav aria-label="Runs" className="flex flex-col">
-      <ul className="m-0 flex list-none flex-col p-0">
-        {runs.map((r) => (
-          <li key={r.id}>
-            <ViewerLink path={`/run/${encodeURIComponent(r.id)}`} className={ROW}>
-              <StatusGlyph status={r.status} />
-              <Truncate className="min-w-0 flex-1">{runName(r)}</Truncate>
-              <span className="shrink-0 text-xs text-muted-foreground">{r.ending === null ? STAGE_WORD[r.stage] : STATUS_LABEL[r.status]}</span>
-            </ViewerLink>
-          </li>
-        ))}
+    <nav aria-label="Runs" className="flex flex-col overflow-hidden rounded-[var(--radius-card)] border border-border">
+      <ul className="m-0 flex list-none flex-col divide-y divide-border p-0">
+        {runs.map((r) => {
+          const took = runDuration(r, now);
+          return (
+            <li key={r.id}>
+              <ViewerLink path={`/run/${encodeURIComponent(r.id)}`} className={ROW}>
+                <StatusGlyph status={r.status} />
+                <Truncate className="min-w-0 flex-1">{runName(r)}</Truncate>
+                <span className="w-16 shrink-0 text-xs text-muted-foreground">{r.ending === null ? STAGE_WORD[r.stage] : STATUS_LABEL[r.status]}</span>
+                <span className="w-32 shrink-0 text-right font-mono text-xs text-muted-foreground" aria-label={`run ${r.id}`}>{shortRunId(r.id)}</span>
+                {took !== null && <span className="w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{took}</span>}
+              </ViewerLink>
+            </li>
+          );
+        })}
       </ul>
-      <ViewerLink path="/" className={`${ROW} text-muted-foreground`}>
+      <ViewerLink path="/" className={`${ROW} border-t border-border text-muted-foreground`}>
         <span className="flex-1">All runs</span>
-        <span className="text-xs">{total}</span>
+        <span className="text-xs tabular-nums">{total}</span>
       </ViewerLink>
     </nav>
   );
@@ -194,9 +220,12 @@ function useReplay(window: { since: string; until: string | null } | null): Repl
         const at = replayClock(replay, performance.now() - began, DEFAULT_DIALS.replaySpeed);
         const runs = runsAt(replay, at);
         const key = JSON.stringify(runs);
-        // a new array only when something changed, or the field would re-fold on every tick
-        setState((s) => (key === last ? { ...s, at } : { runs: runs.map((r) => ({ ...r, name: names.get(r.id) ?? null, last_event_at: null })), at, error: null }));
+        // a new array only when something changed, or the field would re-fold on every tick —
+        // decided HERE, not inside the updater: React runs an updater later, by which time
+        // `last` already holds this key, and the replay froze on whatever it first drew
+        const changed = key !== last;
         last = key;
+        setState((s) => (changed ? { runs: runs.map((r) => ({ ...r, name: names.get(r.id) ?? null, last_event_at: null })), at, error: null } : { ...s, at }));
         if (at >= Date.parse(replay.until) && timer !== undefined) clearInterval(timer);
       };
       timer = setInterval(tick, 100);
@@ -222,6 +251,8 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
   const replay = useReplay(replaying);
   const { shown, visible } = useShown();
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  // in the app the native panel is the frame; in a browser tab the page draws one like it
+  const hosted = useMemo(() => hasBridge(), []);
 
   const all: PanelRun[] | null = replaying ? replay.runs : live.runs;
   const field = useMemo(() => fieldRuns(all ?? [], Date.now()), [all]);
@@ -280,14 +311,21 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
   return (
     <div className="flex max-h-dvh flex-col">
       <ScrollPane label="Panel">
-        <main ref={content} data-slot="panel" data-shown={shown || undefined} className="mx-auto flex w-full max-w-[440px] flex-col gap-3 p-3">
+        <main
+          ref={content}
+          data-slot="panel"
+          data-shown={shown || undefined}
+          className={hosted
+            ? "flex w-full flex-col gap-3 p-3"
+            : "mx-auto my-[3dvh] flex w-[min(1120px,94vw)] flex-col gap-4 rounded-[var(--radius-card)] border border-border bg-card p-4 shadow-float"}
+        >
           <h1 className="sr-only">Howdah</h1>
           {empty && !replaying ? (
             <EmptyState title="No runs yet" actions={<ViewerLink path="/new" className={`${LINK} inline-flex min-h-6 items-center`}>Start a run</ViewerLink>}>
               Runs appear here as they move from plan to done.
             </EmptyState>
           ) : (
-            <SwarmField runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} />
+            <SwarmField runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} tall={!hosted} />
           )}
           {replaying && (
             <p className="m-0 text-xs text-muted-foreground" role={replay.error ? "alert" : undefined}>

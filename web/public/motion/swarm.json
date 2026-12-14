@@ -8,12 +8,12 @@
   "dimSpeed": 0.4,
   "burstMs": 600,
   "burstRays": 10,
-  "laneSpringMs": 300,
+  "laneSpringMs": 900,
   "settleMs": 900,
   "fadeMs": 400,
   "driftSpeed": 0.00012,
-  "particlesPerLane": 3,
-  "trailLength": 0.07,
+  "particlesPerLane": 44,
+  "trailLength": 0.05,
   "clusterScale": 1.25,
   "replaySpeed": 600
 }
