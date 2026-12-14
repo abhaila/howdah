@@ -4,6 +4,7 @@
  * the engine writes — storage unchanged, the server is a read model plus one write: the
  * reply. SSE streams new events by tailing the log file.
  *
+ *   GET  /panel                    HOW-148: the menu-bar panel's page (public/panel.html + its own bundle), with the write token
  *   GET  /api/runs                 run summaries, needs-input first
  *   GET  /api/runs/:id             full detail (thread, timeline, usage, allowance, ask)
  *   GET  /api/runs/:id/shell       the same detail without the transcript or the log — what the page loads
@@ -273,9 +274,13 @@ function tokenMatches(sent: string | null, token: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** the app shell, carrying the write token for the same-origin page that loads it (HOW-81) */
-function shellWithToken(token: string): Response {
-  const html = readFileSync(join(import.meta.dir, "public", "index.html"), "utf8")
+/**
+ * A page's shell, carrying the write token for the same-origin page that loads it (HOW-81).
+ * HOW-148: it takes the file, so /panel's own shell (`panel.html`) gets the token injected the
+ * same way as the viewer's — a second copy of the injection is a second place to forget it.
+ */
+function shellWithToken(token: string, file: "index.html" | "panel.html" = "index.html"): Response {
+  const html = readFileSync(join(import.meta.dir, "public", file), "utf8")
     .replace("<head>", `<head>\n  <meta name="howdah-token" content="${token}" />`);
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
 }
@@ -1193,6 +1198,9 @@ export function createHowdahServer(opts: ServerOpts) {
         const noCache = { "cache-control": "no-cache" };
         const asset = url.pathname.replace(/^\//, "");
         if (asset === "index.html") return shellWithToken(apiToken);
+        // HOW-148: the menu-bar panel's page. Named before the by-name lookup because
+        // public/panel/ is a DIRECTORY (its bundle), and panel.html by name must carry the token.
+        if (asset === "panel" || asset === "panel/" || asset === "panel.html") return shellWithToken(apiToken, "panel.html");
         const file = Bun.file(join(import.meta.dir, "public", asset));
         if (asset && (await file.exists())) return new Response(file, { headers: noCache });
         return shellWithToken(apiToken);
@@ -1699,6 +1707,13 @@ export function baseIndex(runDir: string, events: RunLogEvents, now: () => numbe
  *     font fails, falls back to a CDN (esm.sh). EVERY font directory is copied — Xiaolai (CJK,
  *     12 MB) included — so no glyph can trigger a request off 127.0.0.1.
  *
+ * HOW-148: a THIRD build, `app/panel/main.tsx` → public/panel/panel.{js,css}, is the page the
+ * menu-bar panel hosts (/panel, served from public/panel.html). It is a separate build for the
+ * reason the host is — it cannot share anything into app.js — and so that it carries none of
+ * the shell: no router, no React Flow, and none of the shell's notifier (lib/presence,
+ * lib/attention-sound, lib/notify), which `web/bundle-split.test.ts` proves from its module
+ * list. Same Tailwind plugin, so its utilities come from the same globals.css.
+ *
  * public/canvas/ is cleared first: its chunk names are content-hashed, so without that every
  * rebuild would leave the previous ones behind. `appPlugins` exists for that test's baseline.
  */
@@ -1708,7 +1723,7 @@ export async function buildApp(
 ): Promise<void> {
   const tailwind = (await import("bun-plugin-tailwind")).default;
   // leftovers from the splitting build this replaced
-  for (const d of ["chunks", "assets", "canvas"]) rmSync(join(outdir, d), { recursive: true, force: true });
+  for (const d of ["chunks", "assets", "canvas", "panel"]) rmSync(join(outdir, d), { recursive: true, force: true });
   const result = await Bun.build({
     entrypoints: [join(import.meta.dir, "app", "main.tsx")],
     outdir,
@@ -1726,6 +1741,14 @@ export async function buildApp(
     minify: false,
   });
   if (!host.success) throw new Error("canvas host bundle failed: " + host.logs.join("\n"));
+  const panel = await Bun.build({
+    entrypoints: [join(import.meta.dir, "app", "panel", "main.tsx")],
+    outdir: join(outdir, "panel"),
+    naming: "panel.[ext]",
+    plugins: [tailwind],
+    minify: false,
+  });
+  if (!panel.success) throw new Error("panel bundle failed: " + panel.logs.join("\n"));
   copyExcalidrawAssets(join(outdir, "excalidraw"));
 }
 

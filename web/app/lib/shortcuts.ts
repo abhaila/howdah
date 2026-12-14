@@ -325,6 +325,16 @@ function topEscapeLayer(): EscapeLayer | null {
   return [...escapeLayers].reverse().sort((a, b) => RANK[b.kind] - RANK[a.kind])[0] ?? null;
 }
 
+/**
+ * HOW-148: is anything open that Escape would close? The /panel page asks before it treats Esc
+ * as "close the panel" — a layer registered here, the platform's dialog or a Base UI popup
+ * takes the key first. Read-only: the registry is still written only by `pushEscapeLayer`.
+ */
+export function escapeLayerOpen(): boolean {
+  if (escapeLayers.length > 0) return true;
+  return typeof document !== "undefined" && document.querySelector(SELF_CLOSING) !== null;
+}
+
 // ---- the one listener ------------------------------------------------------------------
 
 let pending: string[] = [];

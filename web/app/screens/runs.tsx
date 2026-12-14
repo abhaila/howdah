@@ -41,7 +41,8 @@ import { boardGroup, matchesFilter, prChip, runAge, runLine, type BoardGroup, ty
 import type { AppInfo } from "@/lib/types";
 import { getJSON } from "@/lib/net";
 import { fmtWhen, runLabel } from "@/lib/format";
-import { useAttentionSurfaces, useNow } from "@/lib/hooks";
+import { useAttentionSurfaces } from "@/lib/attention-surfaces";
+import { useNow } from "@/lib/hooks";
 import { useListNav } from "@/lib/list-nav";
 import { parkSummary } from "../../../core/park-summary";
 import { Badge } from "@/components/ui/badge";

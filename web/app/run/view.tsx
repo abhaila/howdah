@@ -46,7 +46,8 @@ import { StatusBadge, StatusGlyph, askRowKey, resolveStepKey, stepInterrupted, s
 import { Row } from "@/components/ui/row";
 import { getJSON, HttpError } from "@/lib/net";
 import { fmtClock, fmtDur, fmtWait, liveDuration, runLabel } from "@/lib/format";
-import { useAttentionSurfaces, useNow } from "@/lib/hooks";
+import { useAttentionSurfaces } from "@/lib/attention-surfaces";
+import { useNow } from "@/lib/hooks";
 import { submitOnEnter } from "@/lib/keys";
 import { useEscapeLayer, useShortcuts } from "@/lib/shortcuts";
 import { RUN_STATUS_ID, focusRunStatus, useDocumentTitle } from "@/lib/page";
