@@ -623,6 +623,33 @@ describe("engine loop + routing", () => {
     expect(outcomes.some((o) => o.rendered_hash === reviewHash && o.verdict_downstream === "verdict == 'pass'")).toBe(true);
     expect(outcomes.some((o) => o.rendered_hash === reviewHash && o.terminal_outcome === "success")).toBe(true);
   });
+
+  // HOW-100 repro: shaping.md:124 — a human rescue is never scored against (or for) the prompt.
+  // Today the terminal prompt-outcome of a steered run is indistinguishable from a clean one.
+  test("HOW-100: a terminal prompt-outcome says whether the operator intervened ([] when clean)", async () => {
+    const run = async (steer: boolean) => {
+      const engine = new Engine(pipelineGraph(), {
+        dir: mkdtempSync(join(tmpdir(), "howdah-run-")),
+        promptsDir: promptFixtures(),
+        executors: {
+          agent: async ({ nodeId, visit, log }) => {
+            if (steer && nodeId === "implement")
+              log.append({ type: "operator-steered", node: nodeId, visit, text: "use the other API", by: "operator" });
+            return nodeId === "review" ? ok({ verdict: "pass" }) : ok({ summary: "s" });
+          },
+          command: async () => ok(),
+        },
+      });
+      expect(await engine.start({ goal: "ship", summary: "" })).toEqual({ state: "finished", outcome: "success" });
+      return engine.log.read().filter((e: any) => e.type === "prompt-outcome" && e.terminal_outcome) as any[];
+    };
+    const clean = await run(false);
+    expect(clean.length).toBeGreaterThan(0);
+    for (const o of clean) expect(o.interventions).toEqual([]);
+    const rescued = await run(true);
+    expect(rescued.length).toBeGreaterThan(0);
+    for (const o of rescued) expect(o.interventions).toEqual(["steered"]);
+  });
 });
 
 describe("exactly-once side effects (OV-1)", () => {
