@@ -7,8 +7,9 @@ written would change.
 **Answer.** Yes. `quick-task` and `implement-ticket` both compile to exactly the `Graph` that
 `graphs/spec-equivalence.test.ts` pins today. The parser is about 830 lines with no dependency,
 and every error names a file and a line. Three facts about the built-ins do not fit cleanly, and
-none of them is about DOT: read order is part of `graph_hash`, two reads are not in the prompt
-text, and includes hide reads. The recommendation at the end is a **conditional go**.
+none of them is about DOT: read order is part of `graph_hash`, one declared read is not in the
+prompt text (a second closed itself when HOW-15 landed), and includes hide reads. The
+recommendation at the end is a **conditional go**.
 
 Everything built here is in `tools/dot-spike/` (see its README). No production path imports it,
 and no fixture was regenerated or edited.
@@ -18,11 +19,12 @@ and no fixture was regenerated or edited.
 | Graph | Compared against | Result |
 |---|---|---|
 | `quick-task` | `graphs/fixtures/pre-spec-shapes.json["quick-task"]` | `shapeOf` deep-equal; `validate()` passes; no blocking `specProblems`; the inline body is byte-identical to `prompts/quick-task.work.md` |
-| `implement-ticket` | `graphs/fixtures/feature-shapes.json["implement-ticket"]` | `shapeOf` deep-equal; `validate()` passes; the parsed spec deep-equals `graphs/implement-ticket.ts`'s `spec`, edge for edge in the same order (field descriptions and field order aside); probe_pr routes all five PR states where spec-equivalence says |
+| `implement-ticket` | `graphs/fixtures/environment-shapes.json["implement-ticket"]` | `shapeOf` deep-equal; `validate()` passes; the parsed spec deep-equals `graphs/implement-ticket.ts`'s `spec`, edge for edge in the same order (field descriptions and field order aside); probe_pr routes all five PR states where spec-equivalence says |
 
 `implement-ticket` is compared against the **sibling** fixture on purpose. Its shape moved after
-`pre-spec-shapes.json` was frozen (HOW-115 and HOW-117 feature additions). spec-equivalence holds
-it against `feature-shapes.json`, and so does this spike. The test also re-checks the pre-spec
+`pre-spec-shapes.json` was frozen (HOW-115 and HOW-117 feature additions, then HOW-15's
+environment contract). spec-equivalence holds it against `environment-shapes.json` today, and so
+does this spike. The test also re-checks the pre-spec
 fixture's sha256 (`62659ca9…`), the same hash spec-equivalence pins.
 
 ## The format as built
@@ -155,18 +157,18 @@ core's `Predicate`:
 
    (b) is the cleaner end state. Only quick-task matches exactly today.
 
-2. **Two declared reads are not in the prompt text.**
-   - (c) `implementation.implement` declares `worktree.verify_command`, and its body
-     (`prompts/implementation.implement.md`) never names it. The HOW-44 comment calls it
-     headroom.
+2. **Declared reads that are not in the prompt text.**
+   - (c) `implementation.implement` declared `worktree.verify_command`, and its v2 body never
+     named it (the HOW-44 comment called it headroom). HOW-15 (implementation.implement v3)
+     names it, so this one closed while the spike was open: the compiler stopped reporting it
+     with no change to the spike. That is the check working as intended.
    - (d) `delivery.publish` declares `acceptance` because of `disclosesAcceptance`: the engine
      hands that step the "Not proven by this run" list (suffix v11) because it reads `acceptance`
      and does not write it. `structuralReads()` covers only `requiresAcceptance`, not disclosure.
 
-   The spike reports both as notes (`reads "…", which the instructions never name`), and the test
-   pins exactly these two. Fix (d) with an explicit disclosure flag that `structuralReads`
-   derives from, so the read stays derived. Fix (c) by naming the key in the prompt or dropping
-   the read. Either fix is a deliberate shape change.
+   The spike reports these as notes (`reads "…", which the instructions never name`), and the
+   test pins exactly the one left, (d). Fix it with an explicit disclosure flag that
+   `structuralReads` derives from, so the read stays derived. That is a deliberate shape change.
 
 3. **Includes hide reads.** `implementation.local_review` and `delivery.review_repairs` get
    `verify.result` only through `{{> review._verify_result }}`. The compiler must expand includes
@@ -285,10 +287,9 @@ Described here only. None has been created in Linear.
 4. **Decide the read-order and `graph_hash` policy.** Either an order-insensitive `reads` in
    `shapeOf`/`graph_hash` with a hash-version marker and a one-time migration, or keep ordered
    `reads:` for built-ins. This blocks converting any built-in.
-5. **Make disclosure a structural read, and fix the undeclared read.** Add a flag that
-   `structuralReads` derives `acceptance` from for `delivery.publish`. Then either name
-   `worktree.verify_command` in `implementation.implement`'s prompt or drop the read. Each is a
-   deliberate sibling-fixture move.
+5. **Make disclosure a structural read.** Add a flag that `structuralReads` derives `acceptance`
+   from for `delivery.publish`. It is a deliberate sibling-fixture move. (The other undeclared
+   read, `worktree.verify_command` on `implementation.implement`, was closed by HOW-15.)
 6. **A label policy for closure conditions.** Either a `label=` override or a deliberate re-label
    (`slice.approval.outcome == 'approved'`) with fixture moves and pinned-run migration. Add
    `approval` step attributes to the format.

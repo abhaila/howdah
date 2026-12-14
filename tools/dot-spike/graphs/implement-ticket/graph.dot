@@ -14,7 +14,7 @@ digraph "implement-ticket" {
   start [shape=Mdiamond]
 
   // ---- the implementation half ----
-  create_worktree [worktree=create, writes="worktree.verify_command:text:sticky, worktree.preview_paths:text:sticky"]
+  create_worktree [worktree=create, writes="worktree.verify_command:text:sticky, worktree.preview_paths:text:sticky, worktree.setup_command:text:sticky, worktree.preview_command:text:sticky"]
   "implementation.criteria"  [prompt="implementation.criteria.md", read_only=true, class=implementation]
   "implementation.plan"      [prompt="implementation.plan.md", class=implementation]
   "implementation.reproduce" [prompt="implementation.reproduce.md", class=implementation]

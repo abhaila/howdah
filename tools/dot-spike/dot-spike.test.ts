@@ -4,8 +4,9 @@
  * The equivalence is checked against what graphs/spec-equivalence.test.ts pins TODAY, read
  * straight from its fixtures and never regenerated:
  *   quick-task        fixtures/pre-spec-shapes.json      (unchanged since the B1 conversion)
- *   implement-ticket  fixtures/feature-shapes.json       (its shape moved on purpose in
- *                     HOW-115/117; spec-equivalence holds it against that sibling)
+ *   implement-ticket  fixtures/environment-shapes.json   (its shape moved on purpose in
+ *                     HOW-115/117, then HOW-15's environment contract; spec-equivalence holds
+ *                     it against that sibling today)
  * and the pre-spec fixture's own hash is re-asserted so "never regenerated" is checked here too.
  */
 import { describe, expect, test } from "bun:test";
@@ -25,7 +26,7 @@ const PROMPTS = join(REPO, "prompts");
 const FIXTURES = join(REPO, "graphs", "fixtures");
 const PRE_SPEC_TEXT = readFileSync(join(FIXTURES, "pre-spec-shapes.json"), "utf8");
 const PRE_SPEC = JSON.parse(PRE_SPEC_TEXT);
-const FEATURE_SHAPES = JSON.parse(readFileSync(join(FIXTURES, "feature-shapes.json"), "utf8"));
+const ENVIRONMENT_SHAPES = JSON.parse(readFileSync(join(FIXTURES, "environment-shapes.json"), "utf8"));
 
 const compile = (name: string) => compileGraphDir(join(import.meta.dir, "graphs", name), { promptsDir: PROMPTS, root: REPO });
 const shape = (spec: GraphSpec) => JSON.parse(JSON.stringify(shapeOf(buildGraph(spec))));
@@ -48,9 +49,9 @@ describe("the converted graphs compile to the Graph spec-equivalence pins today"
     expect(bodies["quick-task.work"]).toBe(splitFrontMatter(readFileSync(join(PROMPTS, "quick-task.work.md"), "utf8")).body);
   });
 
-  test("implement-ticket: shape equals feature-shapes.json, and validates", () => {
+  test("implement-ticket: shape equals environment-shapes.json, and validates", () => {
     const { spec } = compile("implement-ticket");
-    expect({ "implement-ticket": shape(spec) }).toEqual({ "implement-ticket": FEATURE_SHAPES["implement-ticket"] });
+    expect({ "implement-ticket": shape(spec) }).toEqual({ "implement-ticket": ENVIRONMENT_SHAPES["implement-ticket"] });
     expect(() => buildGraph(spec).validate()).not.toThrow();
   });
 
@@ -90,11 +91,11 @@ describe("the converted graphs compile to the Graph spec-equivalence pins today"
     expect(qa.test({ "qa.result": { status: "not-checked" } } as any)).toBe(false);
   });
 
-  test("implement-ticket: the two reads its instructions never name are reported, and only those", () => {
-    // the report's findings (c) and (d): the front matter must declare them to keep the shape
+  test("implement-ticket: the one read its instructions never name is reported, and only that", () => {
+    // the report's finding (d): the front matter must declare it to keep the shape. Finding (c)
+    // closed itself when HOW-15 named worktree.verify_command in implementation.implement v3.
     const { notes } = compile("implement-ticket");
     expect(notes.filter((n) => !n.message.startsWith("builder rule:")).map((n) => `${n.file}:${n.line} ${n.message}`)).toEqual([
-      'tools/dot-spike/graphs/implement-ticket/implementation.implement.md:3 reads "worktree.verify_command", which the instructions never name',
       'tools/dot-spike/graphs/implement-ticket/delivery.publish.md:3 reads "acceptance", which the instructions never name',
     ]);
     // finding (4): every agent step is on a shared library prompt the builder would refuse a local graph
