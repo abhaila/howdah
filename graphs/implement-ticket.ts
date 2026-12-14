@@ -153,6 +153,13 @@ export interface ImplementTicketCtx {
   "worktree.setup_command": string;
   /** HOW-15: the workspace's preview (start-the-app) command ("" when none), published by create_worktree */
   "worktree.preview_command": string;
+  /**
+   * HOW-143: the workspace's issue tracker, published by create_worktree — exactly one of the
+   * three holds the tracker's name and the other two are "" (core/tracker.ts)
+   */
+  "tracker.linear": string;
+  "tracker.github": string;
+  "tracker.none": string;
   "evidence.items": unknown;
   acceptance: unknown;
   /** HOW-78: what the change is, as data — the run report (core/run-report.ts) draws it */
@@ -208,6 +215,10 @@ export const spec: GraphSpec = {
     // HOW-15: the environment contract the build step is told, from the workspace config
     { key: "worktree.setup_command", kind: "text", scope: "sticky" },
     { key: "worktree.preview_command", kind: "text", scope: "sticky" },
+    // HOW-143: the workspace's issue tracker, one key non-empty — the prompts' {{#if}} blocks read them
+    { key: "tracker.linear", kind: "text", scope: "sticky" },
+    { key: "tracker.github", kind: "text", scope: "sticky" },
+    { key: "tracker.none", kind: "text", scope: "sticky" },
     // HOW-52: what the reviewer LOOKS at — screenshots of the worktree's preview, per review
     { key: "evidence.items", kind: "json", scope: "per-visit" },
     // HOW-51: the default-FAIL contract — opened by the criteria step, flipped only by the evaluator
@@ -224,14 +235,14 @@ export const spec: GraphSpec = {
   ],
   nodes: [
     // HOW-44: publishes the verify command so the build prompt can say the harness verifies after it
-    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths", "worktree.setup_command", "worktree.preview_command"] },
+    { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths", "worktree.setup_command", "worktree.preview_command", "tracker.linear", "tracker.github", "tracker.none"] },
 
     // HOW-51: the criteria, from the ticket's checkboxes or proposed from the ticket — all failing.
     // Read-only, because only a read-only node may write `acceptance` (core/graph.ts validate).
     // HOW-86: written BEFORE the plan and without reading it, so the contract is the ticket's,
     // not the author's plan grading itself
     { id: "implementation.criteria", kind: "agent", prompt: "ticket.criteria", reads: ["goal", "work", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
-    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
+    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work", "tracker.github", "tracker.none"], writes: ["implementation_plan"], class: impl },
     // HOW-85: on a bug or behaviour ticket, a test that fails now for the reported reason,
     // committed alone before the build; verify.run runs it at base and at HEAD
     { id: "implementation.reproduce", kind: "agent", prompt: "implementation.reproduce", reads: ["goal", "work", "implementation_plan", "worktree.verify_command"], writes: ["repro"], class: impl },
@@ -262,7 +273,7 @@ export const spec: GraphSpec = {
     // (suffix v11), and the PR description carries it
     // HOW-113: reads `verify.result` too, so the PR description states the harness's own test run
     // HOW-117 (R13): with a QA case, the PR description gains a "QA run by this PR" section
-    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish_qa", reads: ["goal", "work", "acceptance", "verify.result", "qa_case", "qa.result"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
+    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish_qa", reads: ["goal", "work", "acceptance", "verify.result", "qa_case", "qa.result", "tracker.linear", "tracker.github", "tracker.none"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
     // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
     { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
@@ -281,7 +292,7 @@ export const spec: GraphSpec = {
     { id: "delivery.verify", kind: "command", run: "verify:run", reads: [], writes: ["verify.result"], class: deliv },
     { id: "delivery.wait", kind: "wait", duration: "5m", class: deliv },
 
-    { id: "complete_ticket", kind: "agent", prompt: "complete_ticket", reads: ["goal", "work", "publication_summary"], writes: ["completion_summary"] },
+    { id: "complete_ticket", kind: "agent", prompt: "complete_ticket", reads: ["goal", "work", "publication_summary", "tracker.github", "tracker.none"], writes: ["completion_summary"] },
     { id: "cleanup_merged", kind: "worktree", action: "remove", writes: ["worktree.clean"] },
     { id: "cleanup_closed", kind: "worktree", action: "remove", writes: ["worktree.clean"] },
     { id: "complete", kind: "terminal", outcome: "success" },

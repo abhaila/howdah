@@ -64,6 +64,13 @@ export interface ImplementSliceCtx extends VerifiedDeliveryCtx {
   "worktree.setup_command": string;
   /** HOW-15: the workspace's preview (start-the-app) command ("" when none), published by create_worktree */
   "worktree.preview_command": string;
+  /**
+   * HOW-143: the workspace's issue tracker, published by create_worktree and read by the shared delivery half — exactly one of the
+   * three holds the tracker's name and the other two are "" (core/tracker.ts)
+   */
+  "tracker.linear": string;
+  "tracker.github": string;
+  "tracker.none": string;
   "map.neighbourhood": string;
   "slice.feedback": FeedbackItem[];
   "slice.approval": ApprovalDecision;
@@ -111,7 +118,7 @@ export const implementSlice = defineGraph<ImplementSliceCtx>({
   validateProposal: (proposal, _approval, run) => validateSliceProposal(proposal, run),
   nodes: {
     // HOW-44: publishes the verify command so a build prompt can say the harness verifies after it
-    create_worktree: { kind: "worktree", action: "create", writes: { "worktree.verify_command": sticky, "worktree.setup_command": sticky, "worktree.preview_command": sticky } },
+    create_worktree: { kind: "worktree", action: "create", writes: { "worktree.verify_command": sticky, "worktree.setup_command": sticky, "worktree.preview_command": sticky, "tracker.linear": sticky, "tracker.github": sticky, "tracker.none": sticky } },
 
     "map.extract": {
       kind: "command",

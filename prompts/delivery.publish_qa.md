@@ -1,8 +1,8 @@
 ---
 id: delivery.publish_qa
-version: 1
+version: 2
 tags: [delivery, pr]
-provenance: HOW-117 — delivery.publish v6 plus one trailing block, shown only when the slice has a QA case: the PR description gains a "QA run by this PR" section, one line per step with its verdict (R13). A copy rather than a bump, because improve-codebase and implement-slice share delivery.publish; graphs/qa-prompts.test.ts holds the copy minus its block equal to the original byte for byte
+provenance: HOW-143 — follows delivery.publish v7 (the tracker blocks), so a linear workspace renders exactly as v1; v1 was HOW-117 — delivery.publish v6 plus one trailing block, shown only when the slice has a QA case: the PR description gains a "QA run by this PR" section, one line per step with its verdict (R13). A copy rather than a bump, because improve-codebase and implement-slice share delivery.publish; graphs/qa-prompts.test.ts holds the copy minus its block equal to the original byte for byte
 ---
 Discover and use relevant installed skills for publishing pull requests and communicating the change.
 
@@ -20,7 +20,7 @@ Push the intended local commits. Update the existing open PR, or create one agai
 
 Write the PR description in the team structure, using exactly these three sections in this order. Apply the structure whether creating a new PR or updating an existing one; rewrite an existing description that does not follow it.
 
-- `## Why` — the business context: the problem being solved, who it affects and why it matters now. When the work scope identifies an existing Linear ticket, read that ticket and, where useful, the broader Linear project it belongs to, and draw the context from there. Otherwise derive it from the user supplied goal and work scope. State how the change relates to the work scope.
+- `## Why` — the business context: the problem being solved, who it affects and why it matters now. {{#if context.tracker.linear}}When the work scope identifies an existing Linear ticket, read that ticket and, where useful, the broader Linear project it belongs to, and draw the context from there. Otherwise derive it{{/if}}{{#if context.tracker.github}}When the work scope identifies an existing GitHub issue, read it with `gh issue view <number> --comments` and draw the context from there. Otherwise derive it{{/if}}{{#if context.tracker.none}}Derive it{{/if}} from the user supplied goal and work scope. State how the change relates to the work scope.
 - `## What` — the changes as bullets in simple English, written for a reader who has not seen the diff. Describe behaviour and outcomes. Do not reference or quote specific bits of code: no file names, class, function or variable names, identifiers, or code snippets.
 - `## Notes for testing / reviewing` — anything that helps people review or test the work: the verification performed, how to exercise the change, areas that deserve close attention, known limitations, deliberate omissions and follow-ups.
 
@@ -48,9 +48,11 @@ Open `## Notes for testing / reviewing` with a short "Tests run by the harness" 
 
 These bullets may name the command, the outcome and the test files: that is the evidence, not a reference to code. Do not claim that tests pass beyond what this result shows. A `pass` that comes with integrity findings is not evidence that the work is done, so say so beside the findings.
 
-Reading the Linear ticket or project for context is permitted; do not modify tracker records.
+{{#if context.tracker.linear}}Reading the Linear ticket or project for context is permitted; do not modify tracker records.
 
-Use ticket references only when the work scope identifies an existing ticket.
+{{/if}}{{#if context.tracker.github}}Reading the GitHub issue with `gh issue view` for context is permitted; do not edit, comment on or close issues.
+
+{{/if}}Use ticket references only when the work scope identifies an existing ticket.
 
 Never merge a PR yourself, in any form, and do not enable auto-merge: a later harness step turns on the forge's own auto-merge where the repository allows it. Merging a stacked PR is a human decision, always.
 

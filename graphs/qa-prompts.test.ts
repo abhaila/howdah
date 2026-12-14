@@ -27,6 +27,7 @@ import { renderContext, renderNode } from "./feature-renders";
 import { implementTicket, spec as ticketSpec } from "./implement-ticket";
 import { implementStacked } from "./implement-stacked";
 import { qaFlow } from "./qa-flow";
+import { trackerFacts } from "../core/tracker";
 
 const PROMPTS = join(import.meta.dir, "..", "prompts");
 const body = (id: string) => splitFrontMatter(readFileSync(join(PROMPTS, `${id}.md`), "utf8")).body;
@@ -67,7 +68,7 @@ async function toReview(qa_case: string) {
   const engine = new Engine(implementTicket, {
     dir, promptsDir: PROMPTS,
     executors: {
-      worktree: async (a) => (order.push(a.nodeId), ok({ "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" })),
+      worktree: async (a) => (order.push(a.nodeId), ok({ "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...trackerFacts("linear") })),
       command: async (a: ExecArgs) => {
         order.push(a.nodeId);
         if (a.nodeId === "qa.replay") return replay(a);

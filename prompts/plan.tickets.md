@@ -1,8 +1,8 @@
 ---
 id: plan.tickets
-version: 3
+version: 4
 tags: [plan-feature]
-provenance: HOW-23 — raise one ticket per approved slice, through the tracker's own workflow; v2 records depends_on with its until, now enforced (HOW-57); v3 lists a feature slice's boxes by name in its ticket, inside blocks shown only when a feature is given, so a plan with no feature renders exactly as v2 (HOW-115)
+provenance: HOW-23 — raise one ticket per approved slice, through the tracker's own workflow; v4 files GitHub issues through `gh`, and files nothing at all when the workspace has no tracker (each slice is returned with its own id and no url), inside blocks a linear workspace never renders, so it renders exactly as v3 (HOW-143); v2 records depends_on with its until, now enforced (HOW-57); v3 lists a feature slice's boxes by name in its ticket, inside blocks shown only when a feature is given, so a plan with no feature renders exactly as v2 (HOW-115)
 ---
 Discover and use relevant installed skills for creating and organising tickets.
 
@@ -30,9 +30,17 @@ The plan was made against this drawn feature. Each slice's `boxes` and `neighbou
 
 {{ context.feature }}
 
+{{/if}}{{#if context.tracker.none}}## This workspace has no issue tracker
+
+File NOTHING. Do not search for, create or update a ticket anywhere, and do not use any ticketing tool. Everything below that describes raising a ticket does not apply here; only the shape of what you return does.
+
+Return `tickets` with one entry per slice in the approved plan: `slice_id` and `identifier` are both the slice's `id`, exactly as the plan has it; `title` is the slice's `title`; `url` is the empty string `""`. The run launched for each slice is given the slice's own `work` and `verify` as its ticket.
+
 {{/if}}## What to do
 
-Create one ticket per slice in the approved plan, using the tracker's own workflow — the same tracker the work scope above came from, in the same team and project unless the scope says otherwise.
+Create one ticket per slice in the approved plan, using the tracker's own workflow — the same tracker the work scope above came from, in the same team and project unless the scope says otherwise.{{#if context.tracker.github}}
+
+The tracker is GitHub Issues, in this repository, reached through `gh`. Search before creating with `gh issue list --search "<title> in:title" --state all`. Create an issue with `gh issue create --title "<title>" --body-file <file>`, and update one with `gh issue edit <number> --body-file <file>`. The `identifier` you return is `#<number>` and the `url` is the issue's URL as `gh` prints it.{{/if}}
 
 For each slice:
 

@@ -21,6 +21,7 @@ import { Reconciler } from "../engine/reconcile";
 import { commit, lonelyRepo } from "../engine/executors/git-testkit";
 import { replyVerdict } from "../engine/control";
 import type { LoggedEvent } from "../log/events";
+import { trackerFacts } from "../core/tracker";
 
 const PROMPTS = join(import.meta.dir, "..", "prompts");
 const PR = "https://github.com/acme/app/pull/9";
@@ -87,7 +88,7 @@ function deliveryRun(o: { probes: Probe[]; repairCommits?: (node: string, visit:
       },
       executors: {
         agent, command, wait: async () => ok(),
-        worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "" }),
+        worktree: async ({ nodeId }) => ok(nodeId.startsWith("cleanup") ? { "worktree.clean": true } : { "worktree.verify_command": "", "worktree.preview_paths": "", "worktree.setup_command": "", "worktree.preview_command": "", ...trackerFacts("linear") }),
       },
     });
     return e;

@@ -110,6 +110,13 @@ export interface DeliveryCtx {
   /** HOW-84: the verify:run after a changed repair, read by review_repairs */
   "verify.result": VerifyResult;
   "worktree.clean": boolean;
+  /**
+   * HOW-143: the workspace's issue tracker — one key non-empty (core/tracker.ts). The host
+   * graph's create_worktree publishes all three before delivery is reached.
+   */
+  "tracker.linear": string;
+  "tracker.github": string;
+  "tracker.none": string;
 }
 
 /** verifyAfterRepair: the slice keys the re-verification reads and writes. */
@@ -150,7 +157,8 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
         prompt: "delivery.publish",
         // HOW-113: the PR description states the latest verify:run result — verify.run before
         // the local review and delivery.verify after a changed repair write it on every path here
-        reads: ["goal", "work", "verify.result"],
+        // HOW-143: and names the workspace's tracker only inside its own {{#if}} block
+        reads: ["goal", "work", "verify.result", "tracker.linear", "tracker.github", "tracker.none"],
         writes: { publication_summary: sticky },
         class: "delivery",
         maxVisits: 5, // system-map 0.3: bounds repairs → review_repairs → publish → probe_pr
@@ -218,7 +226,7 @@ function plainDelivery(): DeliveryParts<DeliveryCtx> {
       complete_ticket: {
         kind: "agent",
         prompt: "complete_ticket",
-        reads: ["goal", "work", "publication_summary"],
+        reads: ["goal", "work", "publication_summary", "tracker.github", "tracker.none"],
         writes: { completion_summary: sticky },
       },
       cleanup_merged: { kind: "worktree", action: "remove", writes: { "worktree.clean": perVisit } },
