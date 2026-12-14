@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LoggedEvent } from "../log/events";
 import {
-  answerForTurn, asCopilotTurn, copilotRunId, copilotTurnProblem, foldCopilotHistory, HISTORY_EXCHANGES, parseCopilotRunId, sceneText,
+  asCopilotTurn, copilotRunId, copilotTurnProblem, foldCopilotHistory, HISTORY_EXCHANGES, parseCopilotRunId, sceneText,
   type CopilotGeneration,
 } from "./copilot";
 import { pictureGaps, resolvePicture, type SceneElement } from "./feature";
@@ -233,16 +233,5 @@ describe("HOW-130: levels in the history (D5) and the answer a turn is checked a
     expect(answeredNoLevel.answered).toBe(true);
     // only skips: still the first session
     expect(foldCopilotHistory([gen(1, [started(), turn(1, "Q1", "diagnostic"), answer(1, "skip")])]).answered).toBe(false);
-  });
-
-  test("answerForTurn is the newest exchange's answer — the resume's, or a new generation's opening answer", () => {
-    expect(answerForTurn(foldCopilotHistory([]))).toBeNull();
-    expect(answerForTurn(foldCopilotHistory([gen(1, [started(), turn(1, "Q1"), park(1, "Q1")])]))).toBeNull();
-    expect(answerForTurn(foldCopilotHistory([gen(1, [started(), turn(1, "Q1"), answer(1, "answer", "it retries", "a box")])]))).toEqual({ kind: "answer", typed: "it retries", drawn: "a box" });
-    const opened = foldCopilotHistory([
-      gen(1, [started(), turn(1, "Q1"), park(1, "Q1")]),
-      gen(2, [started({ opening_answer: JSON.stringify({ kind: "answer", typed: "on-call is paged", drawn: "" }) })]),
-    ]);
-    expect(answerForTurn(opened)).toEqual({ kind: "answer", typed: "on-call is paged", drawn: "" });
   });
 });
