@@ -100,7 +100,9 @@ export function compileGraphDir(dir: string, opts: CompileOptions): Compiled {
 
   // ---- fields: declared where they are written, merged by key, conflicts named ------------
   const fields = new Map<string, FieldDecl>();
-  const declare = (d: FieldDecl) => {
+  // Not `declare`: Bun 1.3.14 (the version CI pins) parses a statement that begins `declare(`
+  // as a TypeScript ambient declaration and drops it, so every input and command write vanished.
+  const declareField = (d: FieldDecl) => {
     if (!SPEC_FIELD_KEY.test(d.key)) err(d.line, `"${d.key}" is not a valid field key`, d.file);
     const prev = fields.get(d.key);
     if (!prev) { fields.set(d.key, d); return; }
@@ -113,7 +115,7 @@ export function compileGraphDir(dir: string, opts: CompileOptions): Compiled {
 
   const inputsAttr = g.get("inputs");
   const inputs = inputsAttr ? list(inputsAttr.value) : [];
-  for (const k of inputs) declare({ key: k, kind: "text", scope: "sticky", file: dotFile, line: inputsAttr!.line, fallback: true });
+  for (const k of inputs) declareField({ key: k, kind: "text", scope: "sticky", file: dotFile, line: inputsAttr!.line, fallback: true });
   let optionalInputs: Record<string, string> | undefined;
   const opt = g.get("optional_inputs");
   if (opt) {
@@ -123,7 +125,7 @@ export function compileGraphDir(dir: string, opts: CompileOptions): Compiled {
       if (eq < 0) err(opt.line, `optional input "${item}" needs a default: \`${item}=\` for an empty one`);
       const key = item.slice(0, eq).trim();
       optionalInputs[key] = item.slice(eq + 1);
-      declare({ key, kind: "text", scope: "sticky", file: dotFile, line: opt.line, fallback: true });
+      declareField({ key, kind: "text", scope: "sticky", file: dotFile, line: opt.line, fallback: true });
     }
   }
 
@@ -168,7 +170,7 @@ export function compileGraphDir(dir: string, opts: CompileOptions): Compiled {
       nodes.push({ id: n.id, kind: "terminal", outcome: outcome as "success", ...(a.get("label") ? { label: a.get("label")!.value } : {}), ...(base.position ? { position: base.position } : {}) });
     } else if (a.has("run")) {
       only(n, a, COMMAND_ATTRS, "a command step", err);
-      const writes = writesAttr(a.get("writes"), dotFile, declare, err);
+      const writes = writesAttr(a.get("writes"), dotFile, declareField, err);
       nodes.push({
         ...base, kind: "command", run: a.get("run")!.value,
         reads: a.get("reads") ? keys(a.get("reads")!, err) : [], writes,
@@ -178,14 +180,14 @@ export function compileGraphDir(dir: string, opts: CompileOptions): Compiled {
       only(n, a, WORKTREE_ATTRS, "a worktree step", err);
       const action = a.get("worktree")!;
       if (action.value !== "create" && action.value !== "remove") err(action.line, `worktree="${action.value}" — it is create or remove`);
-      const writes = writesAttr(a.get("writes"), dotFile, declare, err);
+      const writes = writesAttr(a.get("writes"), dotFile, declareField, err);
       nodes.push({ ...base, kind: "worktree", action: action.value as "create", writes, ...(a.get("reads") ? { reads: keys(a.get("reads")!, err) } : {}) });
     } else if (a.has("wait")) {
       only(n, a, WAIT_ATTRS, "a wait step", err);
       nodes.push({ ...base, kind: "wait", duration: a.get("wait")!.value, ...(a.get("backoff") ? { backoff: list(a.get("backoff")!.value) } : {}) });
     } else {
       only(n, a, AGENT_ATTRS, "an agent step", err);
-      nodes.push(agentStep(n, a, base, { graph: dot.id, dir, promptsDir: opts.promptsDir, show, declare, notes, bodies, libraryBacked, err }));
+      nodes.push(agentStep(n, a, base, { graph: dot.id, dir, promptsDir: opts.promptsDir, show, declareField, notes, bodies, libraryBacked, err }));
     }
   }
 
@@ -273,7 +275,7 @@ function agentStep(
   a: Map<string, DotAttr>,
   base: { id: string; title?: string; class?: string; position?: { x: number; y: number } },
   ctx: {
-    graph: string; dir: string; promptsDir: string; show: (p: string) => string; declare: (d: FieldDecl) => void;
+    graph: string; dir: string; promptsDir: string; show: (p: string) => string; declareField: (d: FieldDecl) => void;
     notes: CompileNote[]; bodies: Record<string, string>; libraryBacked: Set<string>; err: (line: number, msg: string, file?: string) => never;
   },
 ): NodeSpec {
@@ -334,7 +336,7 @@ function agentStep(
     if (writesEntry.value.kind !== "map") fail(writesEntry.line, "writes: is a block of `key: <kind> <scope>` lines");
     for (const w of (writesEntry.value as Extract<FmValue, { kind: "map" }>).entries) {
       writes.push(w.key);
-      ctx.declare({ key: w.key, file, line: w.line, ...fieldOf(w.key, w.value, fail) });
+      ctx.declareField({ key: w.key, file, line: w.line, ...fieldOf(w.key, w.value, fail) });
     }
   }
 
@@ -397,12 +399,12 @@ function fieldOf(key: string, v: FmValue, fail: (line: number, msg: string) => n
 }
 
 /** `key[:kind[:scope[:a|b]]]`, comma-separated — a command's or worktree's outputs */
-function writesAttr(attr: DotAttr | undefined, file: string, declare: (d: FieldDecl) => void, err: (line: number, msg: string) => never): string[] {
+function writesAttr(attr: DotAttr | undefined, file: string, declareField: (d: FieldDecl) => void, err: (line: number, msg: string) => never): string[] {
   if (!attr) return [];
   return list(attr.value).map((item) => {
     const [key, kind, scope, choices, ...rest] = item.split(":").map((s) => s.trim());
     if (rest.length || !key) err(attr.line, `"${item}" — a write is key[:kind[:scope[:a|b|c]]]`);
-    declare({
+    declareField({
       key: key!, file, line: attr.line,
       ...(kind !== undefined ? { kind: fieldKind(kind, attr.line, err), scope: scope === undefined ? "sticky" : fieldScope(scope, attr.line, err) } : {}),
       ...(choices !== undefined ? { choices: choices.split("|") } : {}),
