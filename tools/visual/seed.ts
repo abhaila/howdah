@@ -165,6 +165,8 @@ function engineFor(id: string, o: TicketOpts): EngineT {
         const w: Record<string, unknown> = {};
         if (d.writes && "worktree.verify_command" in d.writes) w["worktree.verify_command"] = "./gradlew test && bun test";
         if (d.writes && "worktree.preview_paths" in d.writes) w["worktree.preview_paths"] = "/, /login, /sign-in-failed";
+        // HOW-15: create_worktree also publishes the environment contract ("" when unset), as live.ts does
+        for (const k of ["worktree.setup_command", "worktree.preview_command"]) if (d.writes && k in d.writes) w[k] = "";
         return ok(w);
       },
       command: async (a) => {
