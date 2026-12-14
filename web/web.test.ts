@@ -702,6 +702,29 @@ describe("settings + open-ide (T19)", () => {
     }
   });
 
+  // HOW-147: a Mac app inherits no shell environment and cannot see HOWDAH_PORT, so the server
+  // says where it is. Port 0 proves the record is the address BOUND, not the one asked for.
+  test("HOW-147: a started server records its bound address and its pid in server.json", () => {
+    const home = mkdtempSync(join(tmpdir(), "howdah-server-record-"));
+    mkdirSync(join(home, "runs"), { recursive: true });
+    const before = Date.now();
+    const srv = createHowdahServer({ runsDir: join(home, "runs"), attentionDir: join(home, "attention"), port: 0 });
+    try {
+      expect(srv.port).not.toBe(0);
+      expect(existsSync(join(home, "server.json"))).toBe(true);
+      const file = JSON.parse(readFileSync(join(home, "server.json"), "utf8"));
+      expect(file.base).toBe(`http://127.0.0.1:${srv.port}`);
+      expect(file.pid).toBe(process.pid);
+      const started = new Date(file.started_at).getTime();
+      expect(started).toBeGreaterThanOrEqual(before - 1000);
+      expect(started).toBeLessThanOrEqual(Date.now() + 1000);
+      // written whole: no half-written temp file is left beside it
+      expect(readdirSync(home).filter((f) => f.startsWith("server.json") && f !== "server.json")).toEqual([]);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
   test("the TypeSafe key is write-only: never served back, a blank save keeps it, null clears it, env wins", async () => {
     process.env.HOWDAH_HOME = base2;
     delete process.env.TYPESAFE_API_KEY;
