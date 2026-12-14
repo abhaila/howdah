@@ -35,3 +35,18 @@ jobs:
       # run, up, the viewer and the map, with no checkout to read from (install/binary.test.ts)
       - run: bun install/build.ts --target host
       - run: HOWDAH_BINARY=dist/howdah-linux-x64 bun test install/binary.test.ts
+
+  # HOW-142: the whole suite on macOS as well. `test` above is the Linux run and the one
+  # required check; this job reports beside it and gates nothing, so dropping it is deleting it.
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+      # many tests build throwaway git repos and commit in them
+      - run: git config --global user.name ci && git config --global user.email ci@localhost && git config --global init.defaultBranch main
+      - run: bun test

@@ -218,7 +218,7 @@ interface SettingsDto {
    * A fact about this machine, not a setting (engine/attention.ts `notifierStatus`): whether
    * the notification that fires with NO viewer open can be clicked, and the line that fixes it.
    */
-  notifier?: { clickable: boolean; detail: string; fix?: string };
+  notifier?: { clickable: boolean; detail: string; fix?: string; os?: "macos" | "linux" | "other"; available?: boolean };
   /** HOW-77: config.json's harness choices, edited in the Harnesses section */
   defaultHarness?: string | null;
   fallbackChain?: string[] | null;
@@ -404,9 +404,12 @@ export function Settings() {
             <p className="m-0 text-sm leading-5">
               <span className="font-medium">With no viewer open.</span>{" "}
               <span className="text-muted-foreground">
-                {s.notifier.clickable
-                  ? "macOS shows the notification as Howdah's own, and clicking it opens the ask."
-                  : "macOS shows the notification as “Script Editor”, and clicking it does not open the ask. Install terminal-notifier to get one that does:"}
+                {/* HOW-142: the two macOS sentences are macOS's; any other platform reads the server's own sentence */}
+                {s.notifier.os !== undefined && s.notifier.os !== "macos"
+                  ? `${s.notifier.detail}.${s.notifier.fix ? " Install it with:" : ""}`
+                  : s.notifier.clickable
+                    ? "macOS shows the notification as Howdah's own, and clicking it opens the ask."
+                    : "macOS shows the notification as “Script Editor”, and clicking it does not open the ask. Install terminal-notifier to get one that does:"}
               </span>
             </p>
             {s.notifier.fix && (

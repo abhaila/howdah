@@ -38,6 +38,7 @@ import { chooseGraph, resumeGraph, type GraphChoice } from "../engine/graph-pin"
 import { liveExecutors, stubExecutors } from "../engine/executors";
 import { CorruptLogError, EventLog, readLog } from "../log/write";
 import { crashBackoffUntil, guardRunner } from "../engine/runner-crash";
+import { installWatchdogTimer, watchdogStatus } from "../watchdog/systemd";
 import { AttentionCenter, notifierStatus, osNotifier, writeHeartbeat, type NotifierStatus } from "../engine/attention";
 import { replayState } from "../engine/replay";
 import { Reconciler, readsForgeFacts } from "../engine/reconcile";
@@ -560,7 +561,11 @@ export async function upCommand(opts: { intervalMs?: number; once?: boolean } = 
  * the same sentence (GET /api/settings `notifier`).
  */
 export function notifierCheck(status: NotifierStatus = notifierStatus()): [string, boolean, string, boolean] {
-  return ["clickable notifications", status.clickable, status.fix ? `${status.detail} — run \`${status.fix}\`` : status.detail, true];
+  const detail = status.fix ? `${status.detail} — run \`${status.fix}\`` : status.detail;
+  // HOW-142: off macOS the question is whether there is a system notification at all, not
+  // whether it can be clicked. Still optional: a missing notifier is reported, never silent,
+  // and an open viewer's browser notification still rings.
+  return status.os === "macos" ? ["clickable notifications", status.clickable, detail, true] : ["notifications", status.available, detail, true];
 }
 
 export async function doctorCommand(): Promise<boolean> {
@@ -648,6 +653,9 @@ export async function doctorCommand(): Promise<boolean> {
     ...Object.entries(config.folders).map(([name, w]) => ({ name, inherits: w.inheritUserSettings === true })),
   ])) checks.push([r.name, true, r.detail]);
   checks.push(notifierCheck());
+  // HOW-142: on Linux, whether the watchdog's systemd user timer is running
+  const watchdog = watchdogStatus();
+  if (watchdog) checks.push(watchdog);
   const hb = existsSync(join(base, "heartbeat.json"));
   checks.push(["howdah up heartbeat", hb, hb ? join(base, "heartbeat.json") : "not running — start `howdah up`"]);
 
@@ -666,6 +674,9 @@ export function setupCommand(): void {
   console.log(`config: ${join(base, "config.json")}`);
   console.log(`runs: ${runsDir}`);
   console.log(`repos: ${join(base, "repos")}`);
+  // HOW-142: on Linux the watchdog's schedule is a systemd user timer; nothing is printed elsewhere
+  const timer = installWatchdogTimer({ home: base });
+  if (timer.detail) console.log(timer.detail);
   console.log("");
   console.log("Next:");
   console.log("  howdah doctor");

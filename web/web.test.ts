@@ -168,6 +168,9 @@ describe("server API", () => {
   const server = createHowdahServer({
     runsDir, attentionDir, port: 0, pollMs: 20,
     openTerminal: (argv) => void opened.push(argv),
+    // HOW-142: the open actions are per platform; this suite pins macOS's so it reads the same
+    // on the Linux runner (web/open.test.ts covers Linux)
+    platform: "darwin",
   });
   const url = (p: string) => `http://localhost:${server.port}${p}`;
   afterAll(() => server.stop(true));
@@ -236,22 +239,20 @@ describe("server API", () => {
     for (const [harness, command] of [["claude", "claude auth login"], ["codex", "codex login"], ["cursor", "cursor-agent login"]] as const) {
       const r = await post({ harness });
       const b = (await r.json()) as { command?: string };
-      expect([200, 501]).toContain(r.status); // 501 off macOS, where no terminal is opened
+      expect(r.status).toBe(200);
       expect(b.command).toBe(command);
     }
 
-    // the side effect goes through the seam, never to the real osascript. On macOS each
-    // login opened a terminal; off it the route answers 501 and opens none.
-    expect(opened.length).toBe(process.platform === "darwin" ? 3 : 0);
+    // the side effect goes through the seam, never to the real osascript: each login opened
+    // a terminal (the server is pinned to macOS above)
+    expect(opened.length).toBe(3);
     for (const argv of opened) {
       expect(argv[0]).toBe("osascript");
       expect(argv.join(" ")).toContain("tell application \"Terminal\"");
     }
-    if (process.platform === "darwin") {
-      expect(opened[0]!.join(" ")).toContain("claude auth login");
-      expect(opened[1]!.join(" ")).toContain("codex login");
-      expect(opened[2]!.join(" ")).toContain("cursor-agent login");
-    }
+    expect(opened[0]!.join(" ")).toContain("claude auth login");
+    expect(opened[1]!.join(" ")).toContain("codex login");
+    expect(opened[2]!.join(" ")).toContain("cursor-agent login");
 
     // anything not in the table is refused BEFORE it could reach osascript
     opened.length = 0;
@@ -696,7 +697,7 @@ describe("settings + open-ide (T19)", () => {
 
   test("HOW-68 D18: settings say whether the OS banner is clickable, with the fix", async () => {
     const base3 = mkdtempSync(join(tmpdir(), "howdah-notifier-"));
-    const mk = (which: (b: string) => string | null) => createHowdahServer({ runsDir: join(base3, "runs"), attentionDir: join(base3, "attention"), port: 0, which });
+    const mk = (which: (b: string) => string | null) => createHowdahServer({ runsDir: join(base3, "runs"), attentionDir: join(base3, "attention"), port: 0, which, platform: "darwin" });
     const absent = mk(() => null);
     const present = mk((b) => `/opt/homebrew/bin/${b}`);
     try {

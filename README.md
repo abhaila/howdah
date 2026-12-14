@@ -24,6 +24,23 @@ howdah up            # the supervisor
 howdah web           # the viewer, on http://localhost:4711
 ```
 
+### On Linux
+
+- **Notifications.** With no viewer open, a waiting run rings through `notify-send`
+  (`sudo apt install libnotify-bin`, or your distribution's libnotify package). Without it no
+  system notification is sent and only an open viewer's browser notification rings;
+  `howdah doctor` says which you have on its `notifications` line.
+- **The watchdog.** `howdah setup` installs a systemd user timer (`howdah-watchdog.timer`) that
+  runs `howdah watchdog` every minute, so a waiting run still rings after Howdah itself dies.
+  `howdah doctor` reports it on its `watchdog` line. Where `systemctl --user` is not usable (a
+  container, WSL without systemd) setup says so; run `howdah watchdog` every minute from cron
+  instead. To remove it: `systemctl --user disable --now howdah-watchdog.timer`.
+- **Opening a terminal.** "Log in" on a run that parked on a logged-out agent opens the
+  terminal named by `$TERMINAL`, else `x-terminal-emulator`. The run folder opens with
+  `xdg-open`.
+
+On macOS the watchdog is a launchd job installed by hand from `watchdog/howdah-watchdog.plist`.
+
 Everything below writes commands as `bun cli/main.ts …`, which is how Howdah runs from a
 clone. With the binary installed, read that as `howdah …`.
 

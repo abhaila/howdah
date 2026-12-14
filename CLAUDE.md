@@ -126,7 +126,11 @@ bun cli/main.ts feature launch <id> [--retry] # HOW-115: claim and start the app
                                              # same claimAndLaunchPlan Approve runs; --retry restarts a claim
                                              # whose run never started ("Launch did not start")
 bun cli/main.ts setup                        # create $HOWDAH_HOME's layout (config.json, runs/, repos/, attention/)
-bun cli/main.ts runs | graphs | doctor
+                                             # HOW-142: on Linux it also installs the watchdog's systemd user timer
+                                             # (watchdog/systemd.ts); skipped with a reason under HOWDAH_STUB or with no
+                                             # usable `systemctl --user`
+bun cli/main.ts runs | graphs | doctor       # HOW-142: on Linux doctor has a `notifications` row (notify-send) and a
+                                             # `watchdog` row (the timer); macOS keeps `clickable notifications`
 bun cli/main.ts reply <run-id> <text>        # answers the current ask, resumes if the runner died
 bun cli/main.ts reply <run-id> [text] --kind skip|show-me|look-again   # HOW-125: answer an asking step's question without words
 bun cli/main.ts reply <run-id>               # HOW-28: no text, on a terminal, while the run asks an AskUserQuestion:
@@ -648,6 +652,18 @@ Break one of these and the design stops working, so check them before changing t
   watchdog (`escalated_at`; a failed post retries next tick; no webhook, nothing posted) —
   Slack is in no first-ring notifier list. Records, the heartbeat and viewer.json are written
   temp-then-rename (`engine/atomic-write.ts`) and `pending()` skips a torn record.
+  HOW-142: THE OS RING IS ONE INTERFACE WITH A BACKEND PER PLATFORM (`notifierBackend`,
+  engine/attention.ts): macOS keeps terminal-notifier / osascript, Linux rings through
+  `notify-send` (an argv; the link spelled out in the body) when it is on PATH. With no backend
+  the notifier answers `"unavailable"`: it spawns nothing — never a macOS binary on Linux — and
+  does not throw, and a ring EVERY notifier could not make is NOT stamped `notified_at`, so the
+  record stays due for the viewer's browser notification, the Slack escalation and the first
+  tick after a notifier is installed; the watchdog's `notified` lists only what was stamped.
+  `notifierStatus(which, platform)` is the one sentence doctor and Settings both print, so a
+  missing notifier is reported, never silent. The watchdog's schedule is launchd's plist on
+  macOS and a systemd user timer on Linux, written by `howdah setup` (`watchdog/systemd.ts`),
+  whose ExecStart is `selfCommand(["watchdog"])`. A test that injects `spawn` or `which` into
+  `makeOsNotifier` / `notifierStatus` pins `platform` too, or it reads differently in CI.
 - **A page-scoped park is durable but quiet, and ONE predicate says so (HOW-125, D4).** A graph
   declares which park codes are page-scoped (`GraphDef.pageScopedParks`), and its type admits
   ONLY `awaiting-answer`, so every other park of that graph — a failed turn, a logged-out CLI,
@@ -1132,7 +1148,7 @@ Break one of these and the design stops working, so check them before changing t
 | `config/` | `config.json` workspaces + settings, `tuning.json` overlay, GitHub repo registration |
 | `web/` | Bun server (read model + reply/launch/control writes, SSE), `derive.ts` read model, `draft.ts` (HOW-65: a draft-graph run's draft, its Save, and the builder's provenance rule), `swarm.ts` (HOW-146: the step-to-stage table, the rule for how a run ended, and the replay fold behind `GET /api/swarm/replay` — `deriveSummary` puts `stage` and `ending` on every run summary through it), `copilot.ts` (HOW-126: the co-pilot's read model and `pressCopilot`), `feature.ts` (HOW-114: `$HOWDAH_HOME/features/<id>/` — the feature log, gzipped scenes and images stored once by hash, every decided write under the log lock, and `/api/features`), `/panel` in `app/panel/` (HOW-148: `main.tsx` the page, `bridge.ts` the three messages to the Mac app, `shown.ts` the shown/acknowledge rule) over the swarm in `app/swarm/` (`engine.ts` pure, `replay.ts` the replay as its input, `field.tsx` the canvas), Features screens in `app/screens/features.tsx` + `feature.tsx` with their parts in `app/feature/` (the canvas host and its loader, autosave, the glyph overlay, the Plan and Build panels), React app in `app/`: `main.tsx` is the shell/nav/router only, screens in `app/screens/` (HOW-65 adds `draft-review.tsx`, `/runs/:id/draft`), run-detail panes in `app/run/` (`draft.tsx` is the draft card and the list the review page shares; Chat is the default: `run/chat.tsx` folds the run into one conversation and carries the standing ask inline, HOW-25; HOW-27 made it ONE scrolling transcript with the composer permanently at its foot — the Transcript/Ask tab split is gone, not moved, and the composer asks the read-only route and never replies to the agent, because one box that silently changes target on whether the run is parked is a box that sends the wrong one), builder in `app/builder/` (HOW-24: `canvas.tsx` + `node-card.tsx` + `edge.tsx` + `palette.tsx` + `properties.tsx`, with `step-form.tsx`/`branching.tsx`/`fields.tsx` as the panel bodies and `routing.ts` choosing each wire's sides, lanes and caption), the read-only graph in `app/graph-dag.tsx` (HOW-68: a React Flow viewport over cards and wires it draws itself — the run's Graph tab, the Graphs screen, the draft review) laid out by `app/lib/dag-layout.ts` (dagre, the only file that imports it), primitives in `app/components/ui/`, helpers in `app/lib/` (`layout.ts` is the builder's placement, `timeline.ts` the poll fold) |
 | `reviser/` | GEPA-method revision script, eval cases, generated proposals; `eval/ab.ts` the paired A/B, `eval/mine.ts` + `eval/scrub.ts` the golden set's miner and its privacy rules, `eval/split.ts` the held-out split, `eval/kappa.ts` judge–human agreement (HOW-100) |
-| `watchdog/` | out-of-process heartbeat/attention checker + launchd plist |
+| `watchdog/` | out-of-process heartbeat/attention checker + launchd plist; `systemd.ts` (HOW-142: the Linux schedule — the two user units as a pure function, the install `howdah setup` runs, and doctor's `watchdog` row) |
 | `install/` | HOW-141, the installable binary: `assets.ts` (the one owner of repo-relative paths: `assetRoot`, `sourceRoot`, `selfCommand`, `internalCommand`, `buildInfo`), `pack.ts` (the embedded asset pack and its atomic unpack), `entry.ts` (the compile entry: unpack, then `__internal` helpers or the CLI), `build.ts` (bundle the viewer, write the pack, `bun build --compile` per target, tarballs + `checksums.txt`), `formula.ts` (the Homebrew formula, rendered per release), `npm/` (the `bunx howdah` launcher and its staging script) |
 | `tools/` | `tools/visual/` — the viewer's capture harness (HOW-68): `seed.ts`/`lib.ts`/`content.ts` build a demo home by driving the real engine with scripted executors, `live.ts` holds genuinely live runs, `serve.sh` serves it (and an empty home on the next port), `shoot.mjs` captures and measures every screen, `analyze.py` is the standards gate. Outside `tsconfig.json`'s `include` on purpose |
 | `research/` | Orbital spec, feedback doc, DOT exports, UI captures — the inputs this design was built from |
@@ -1210,7 +1226,12 @@ with no fallback are legal.
 
 `web/server.ts` is a read model over the same run logs plus a few writes (reply, launch,
 pause/abort/resume/jump, open-in-IDE, open-run-folder, settings, tuning, feedback, proposal
-accept/reject, slice comments/approval/redesign). Jump is spawned detached (it resumes the
+accept/reject, slice comments/approval/redesign). HOW-142: what the two open actions ARE per
+platform is `web/open.ts`, pure over `platform`/`env`/`which` (`ServerOpts` carries all three):
+the login terminal is Terminal.app on macOS and `$TERMINAL`, else `x-terminal-emulator`, on
+Linux, with the directory a positional argument of `sh -c`, never shell text; the run folder is
+`open` / `xdg-open`. With none found the route answers 501 naming the command or the path, and
+both spawn through seams (`openTerminal`, `openPath`) a test replaces. Jump is spawned detached (it resumes the
 run), so the route refuses in-process first with the CLI's own precheck (`jumpRefusal`). It binds 127.0.0.1 and `guardRequest()` runs before every
 route: a foreign Host is refused (DNS rebinding), a foreign Origin on a write is refused
 (CSRF), a write must carry the `$HOWDAH_HOME/api-token` capability as `x-howdah-token` (401

@@ -31,6 +31,13 @@
  *      has acknowledged after SLACK_ESCALATE_AFTER_MS is escalated to the Slack webhook
  *      (`escalate`, driven by watchdog/check.ts so it survives kill -9). Records are written
  *      temp-then-rename (engine/atomic-write.ts) and `pending()` skips a torn one.
+ *
+ * HOW-142: the OS ring is one interface with a backend per platform (`notifierBackend`): macOS
+ * keeps terminal-notifier / osascript, Linux rings through `notify-send` when it is on PATH.
+ * With no backend the notifier answers `"unavailable"` — it spawns nothing and does not throw —
+ * and a ring EVERY notifier could not make is not stamped, so the record stays undelivered for
+ * the viewer's browser notification, the Slack escalation, and the first tick after a notifier
+ * is installed. `doctor` and Settings report the missing notifier (`notifierStatus`).
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -93,11 +100,14 @@ export interface Notification {
 export const DEFAULT_VIEWER_BASE = "http://localhost:4711";
 
 /**
- * A notifier delivers, says it LEFT the delivery to the open viewer (`"viewer"`), or says it
- * posted nothing on purpose because notifications are off here (`"suppressed"`, HOW-106).
- * Anything else it cannot do is a throw, which leaves the record undelivered for the watchdog.
+ * A notifier delivers, says it LEFT the delivery to the open viewer (`"viewer"`), says it
+ * posted nothing on purpose because notifications are off here (`"suppressed"`, HOW-106), or
+ * says this machine has nothing to post with (`"unavailable"`, HOW-142: Linux with no
+ * `notify-send`). Anything else it cannot do is a throw, which leaves the record undelivered
+ * for the watchdog.
  */
-export type Notifier = (n: Notification) => Promise<void | "viewer" | "suppressed">;
+export type NotifierResult = void | "viewer" | "suppressed" | "unavailable";
+export type Notifier = (n: Notification) => Promise<NotifierResult>;
 
 /**
  * HOW-106: whether this process must post NO operating-system notification. A stub run
@@ -144,10 +154,55 @@ export const OS_SOUND = "Tink";
 export const CLICKABLE_NOTIFIER = "terminal-notifier";
 export const CLICKABLE_NOTIFIER_FIX = "brew install terminal-notifier";
 
+/** HOW-142: the Linux deliverer (libnotify's CLI), and the one line that installs it */
+export const LINUX_NOTIFIER = "notify-send";
+export const LINUX_NOTIFIER_FIX = "sudo apt install libnotify-bin";
+
+type Which = (bin: string) => string | null;
+const realWhich: Which = (b) => Bun.which(b);
+
+/**
+ * HOW-142: which deliverer this machine rings through. One decision, read by the notifier
+ * itself and by `notifierStatus`, so what doctor reports is what a ring does.
+ */
+export type NotifierBackend =
+  | { kind: "macos-clickable"; path: string }
+  | { kind: "macos-osascript" }
+  | { kind: "linux-notify-send"; path: string }
+  | { kind: "none" };
+
+export function notifierBackend(platform: string = process.platform, which: Which = realWhich): NotifierBackend {
+  if (platform === "darwin") {
+    const path = which(CLICKABLE_NOTIFIER);
+    return path ? { kind: "macos-clickable", path } : { kind: "macos-osascript" };
+  }
+  if (platform === "linux") {
+    const path = which(LINUX_NOTIFIER);
+    return path ? { kind: "linux-notify-send", path } : { kind: "none" };
+  }
+  return { kind: "none" };
+}
+
+/**
+ * HOW-142: the Linux ring. An argv, never a shell line. `notify-send` cannot open a URL without
+ * blocking on the notification (`--wait`/`--action`), so the link is spelled out in the body,
+ * as the osascript fallback does. Notification servers may parse the BODY as markup, so the
+ * reason's `&`, `<` and `>` are escaped; the summary is plain text. `--` ends the options, so
+ * a title can never be read as one. No sound: the server owns that.
+ */
+export function linuxNotifierArgv(n: Notification): string[] {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return [LINUX_NOTIFIER, "--app-name=Howdah", "--", n.title, `${esc(n.body)}\n${n.link}`];
+}
+
 export interface NotifierStatus {
+  /** HOW-142: which platform's notifier this describes */
+  os: "macos" | "linux" | "other";
+  /** HOW-142: an OS notification can be posted at all; false = only an open viewer's browser notification rings */
+  available: boolean;
   /** `terminal-notifier` is on PATH: the banner is Howdah's and opens the ask when clicked */
   clickable: boolean;
-  /** the deliverer's path, or null when the banner falls back to `osascript` */
+  /** the deliverer's path, or null when there is none (macOS then falls back to `osascript`) */
   path: string | null;
   /** one sentence saying which banner the operator gets */
   detail: string;
@@ -155,17 +210,35 @@ export interface NotifierStatus {
   fix?: string;
 }
 
-/** Pure over `which`, so doctor, the settings route and their tests share one sentence. */
-export function notifierStatus(which: (bin: string) => string | null = (b) => Bun.which(b)): NotifierStatus {
-  const path = which(CLICKABLE_NOTIFIER);
-  return path
-    ? { clickable: true, path, detail: `${CLICKABLE_NOTIFIER} — with no viewer open, the banner opens the ask when clicked` }
-    : {
+/** Pure over `which` and the platform, so doctor, the settings route and their tests share one sentence. */
+export function notifierStatus(which: Which = realWhich, platform: string = process.platform): NotifierStatus {
+  const backend = notifierBackend(platform, which);
+  switch (backend.kind) {
+    case "macos-clickable":
+      return { os: "macos", available: true, clickable: true, path: backend.path, detail: `${CLICKABLE_NOTIFIER} — with no viewer open, the banner opens the ask when clicked` };
+    case "macos-osascript":
+      return {
+        os: "macos",
+        available: true,
         clickable: false,
         path: null,
         detail: `${CLICKABLE_NOTIFIER} is not installed — with no viewer open, the banner arrives as “Script Editor” and cannot be clicked`,
         fix: CLICKABLE_NOTIFIER_FIX,
       };
+    case "linux-notify-send":
+      return { os: "linux", available: true, clickable: false, path: backend.path, detail: `${LINUX_NOTIFIER} — with no viewer open, the notification names the run and spells out its link` };
+    case "none":
+      return platform === "linux"
+        ? {
+            os: "linux",
+            available: false,
+            clickable: false,
+            path: null,
+            detail: `${LINUX_NOTIFIER} (your distribution's libnotify package) is not installed — no system notification is sent, and only an open viewer's browser notification rings`,
+            fix: LINUX_NOTIFIER_FIX,
+          }
+        : { os: "other", available: false, clickable: false, path: null, detail: `no system notifier on ${platform} — only an open viewer's browser notification rings` };
+  }
 }
 
 /**
@@ -196,6 +269,9 @@ export function resolveViewerBase(home: string, env: Record<string, string | und
  * record still says it rang. This is the ONE place a banner is posted, and every call site
  * (the CLI's park and runner-lock rings, the watchdog, the claude/codex executors) shares
  * `osNotifier`, so the switch needs no help from them.
+ *
+ * HOW-142: the deliverer is the platform's (`notifierBackend`). With none it returns
+ * `"unavailable"`: nothing is spawned — never a macOS binary on Linux — and nothing throws.
  */
 export function makeOsNotifier(opts: {
   home?: string;
@@ -204,14 +280,22 @@ export function makeOsNotifier(opts: {
   which?: (bin: string) => string | null;
   /** default: `process.env`, read at CALL time */
   env?: Record<string, string | undefined>;
+  /** HOW-142: default `process.platform` */
+  platform?: string;
 } = {}): Notifier {
   return async (n) => {
     const home = opts.home ?? howdahHome();
     if (!n.reminder && viewerDelivers(readPresence(home), opts.clock?.() ?? new Date())) return "viewer";
     if (notificationsOff(opts.env ?? process.env)) return "suppressed";
-    let sound = false;
-    try { sound = loadConfig(home).chime === true; } catch { /* deliver silently */ }
-    const argv = notifierArgv(n, (opts.which ?? ((b: string) => Bun.which(b)))(CLICKABLE_NOTIFIER), sound);
+    const backend = notifierBackend(opts.platform ?? process.platform, opts.which ?? realWhich);
+    if (backend.kind === "none") return "unavailable";
+    let argv: string[];
+    if (backend.kind === "linux-notify-send") argv = linuxNotifierArgv(n);
+    else {
+      let sound = false;
+      try { sound = loadConfig(home).chime === true; } catch { /* deliver silently */ }
+      argv = notifierArgv(n, backend.kind === "macos-clickable" ? backend.path : null, sound);
+    }
     (opts.spawn ?? ((a: string[]) => void Bun.spawnSync(a)))(argv);
   };
 }
@@ -350,16 +434,24 @@ export class AttentionCenter {
    *
    * Given MORE THAN ONE record it delivers ONE notification that counts them and links the
    * inbox, instead of a banner per record (what the watchdog tick does with a backlog).
+   *
+   * Answers whether the records were stamped as rung — false when there was nothing to ring or
+   * no notifier on this machine could post (HOW-142).
    */
-  async notify(records: AttentionRecord | AttentionRecord[]): Promise<void> {
+  async notify(records: AttentionRecord | AttentionRecord[]): Promise<boolean> {
     // HOW-125 (D4): the one ring path never rings a page-scoped record, whoever hands it one
     const list = (Array.isArray(records) ? records : [records]).filter((r) => !isPageScoped(r));
-    if (list.length === 0) return;
+    if (list.length === 0) return false;
     // HOW-94: a batch holding any record that has rung before is a reminder, and a reminder is
     // never left to the viewer (makeOsNotifier)
     const n: Notification = { ...this.message(list), ...(list.some((r) => !!r.notified_at) ? { reminder: true } : {}) };
-    const results: (void | "viewer" | "suppressed")[] = [];
+    const results: NotifierResult[] = [];
     for (const fire of this.notifiers) results.push(await fire(n));
+    // HOW-142: no notifier on this machine could post anything (Linux with no notify-send).
+    // The ring did not happen, so it is NOT stamped: the record stays undelivered on disk and in
+    // the inbox — the viewer's browser notification and the Slack escalation still carry it, and
+    // the first watchdog tick after a notifier is installed rings it.
+    if (results.length > 0 && results.every((r) => r === "unavailable")) return false;
     const suppressed = results.length > 0 && results.every((r) => r === "suppressed");
     const deferred = !suppressed && results.includes("viewer");
     // stamped only after every notifier returned: a throw above leaves the records
@@ -376,6 +468,7 @@ export class AttentionCenter {
       else delete r.notified_via;
       this.write(r);
     }
+    return true;
   }
 
   /** the one wording of a ring — one record names itself, several are counted and link the inbox */
@@ -438,7 +531,7 @@ export class AttentionCenter {
     );
     if (list.length === 0) return [];
     const result = await notifier(this.message(list));
-    if (result === "suppressed") return [];
+    if (result === "suppressed" || result === "unavailable") return [];
     const at = this.now().toISOString();
     for (const r of list) {
       r.escalated_at = at;

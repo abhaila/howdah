@@ -90,6 +90,7 @@ import { loadSnapshot } from "../engine/slice-map";
 import { MapStore, defaultStoreDir } from "../map/store";
 import type { AssembledMap } from "../map/types";
 import { AttentionCenter, notifierStatus } from "../engine/attention";
+import { folderOpener, openFolderArgv, terminalArgv } from "./open";
 import { writePresence } from "../engine/viewer-presence";
 import { inboxItems } from "../engine/attention-inbox";
 import { graphCatalog, GRAPHS } from "../graphs/index";
@@ -176,6 +177,17 @@ export interface ServerOpts {
   spawnRun?: (argv: string[]) => void;
   /** HOW-68 D18: resolves a binary on PATH (default Bun.which) — tests decide what is installed */
   which?: (bin: string) => string | null;
+  /**
+   * HOW-142: the platform and environment the open actions and the notifier row are decided
+   * for (default `process.platform` / `process.env`), so one test file covers macOS and Linux.
+   */
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  /**
+   * HOW-142: opens a folder in the file manager with this argv (default: Bun.spawn, unref'd).
+   * Tests inject a recorder, as for `openTerminal`.
+   */
+  openPath?: (argv: string[]) => void;
   /** HOW-49: how often a watched live step's worktree is probed; small in tests */
   liveGitIntervalMs?: number;
   /**
@@ -444,6 +456,15 @@ export function createHowdahServer(opts: ServerOpts) {
   const shellCache = new Map<string, { shellCount: number; shellSeq: number; alive: boolean; lastSeq: number; lastAt: string | null; body: string; detail: Record<string, unknown> }>();
   const launchTerminal =
     opts.openTerminal ??
+    ((argv: string[]) => Bun.spawn(argv, { stdout: "ignore", stderr: "ignore" }).unref());
+  // HOW-142: what the open actions are decided over (web/open.ts)
+  const openEnv = {
+    platform: opts.platform ?? process.platform,
+    env: opts.env ?? process.env,
+    which: opts.which ?? ((bin: string) => Bun.which(bin)),
+  };
+  const launchPath =
+    opts.openPath ??
     ((argv: string[]) => Bun.spawn(argv, { stdout: "ignore", stderr: "ignore" }).unref());
   /**
    * HOW-66: the ONE way the viewer starts a run — New run and a draft's Ask for changes both
@@ -946,7 +967,7 @@ export function createHowdahServer(opts: ServerOpts) {
         const { repos, folders, typesafeApiKey, ...settings } = loadConfig();
         // `notifier` is a fact about this machine, not a setting: whether the OS banner (the
         // one that rings with no viewer open) is clickable, and the line that makes it so
-        return json({ ...settings, typesafeApiKeyState: typesafeKeyState({ ...settings, typesafeApiKey, repos, folders }), notifier: notifierStatus(opts.which) });
+        return json({ ...settings, typesafeApiKeyState: typesafeKeyState({ ...settings, typesafeApiKey, repos, folders }), notifier: notifierStatus(openEnv.which, openEnv.platform) });
       }
       if (url.pathname === "/api/github/repos") {
         try {
@@ -1263,8 +1284,12 @@ export function createHowdahServer(opts: ServerOpts) {
       if (sub === "open-run-folder" && req.method === "POST") {
         const runDir = join(opts.runsDir, id);
         if (!existsSync(runDir)) return json({ error: "run folder is gone" }, 410);
-        const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-        Bun.spawn([opener, runDir], { stdout: "ignore", stderr: "ignore" }).unref();
+        // HOW-142: a missing opener (a Linux box with no xdg-utils) is an answer naming the
+        // path, never a throw out of the route
+        const argv = openFolderArgv({ ...openEnv, path: runDir });
+        if (!argv)
+          return json({ ok: false, path: runDir, error: `${folderOpener(openEnv.platform)} is not installed — the run folder is ${runDir}` }, 501);
+        launchPath(argv);
         return json({ ok: true, opened: runDir });
       }
 
@@ -1291,14 +1316,14 @@ export function createHowdahServer(opts: ServerOpts) {
         const started = events.find((e) => e.type === "run-started");
         const cwd = effectiveCwd(path, started?.type === "run-started" ? started.cwd : undefined);
         const dir = cwd && existsSync(cwd) ? cwd : opts.runsDir;
-        if (process.platform !== "darwin")
-          return json({ ok: false, command, cwd: dir, error: "opening a terminal is macOS-only so far — run the command yourself" }, 501);
-        // AppleScript string literal: the only untrusted part is the path, and a quote in a
-        // directory name would otherwise end the literal
-        const script = `tell application "Terminal" to do script "cd ${dir.replace(/(["\\$`])/g, "\\$1")} && ${command}"`;
+        // HOW-142: Terminal.app on macOS, $TERMINAL (else x-terminal-emulator) on Linux; the
+        // path is the only untrusted part and web/open.ts keeps it out of any shell text
+        const argv = terminalArgv({ ...openEnv, dir, command });
+        if (!argv)
+          return json({ ok: false, command, cwd: dir, error: "no terminal found — set $TERMINAL, or run the command yourself" }, 501);
         // through the seam, never Bun.spawn directly: this is the one route whose side effect
         // lands on the operator's screen, so the test suite has to be able to hold it back
-        launchTerminal(["osascript", "-e", script, "-e", 'tell application "Terminal" to activate']);
+        launchTerminal(argv);
         return json({ ok: true, command, cwd: dir });
       }
 
