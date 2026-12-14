@@ -30,8 +30,8 @@ import "../globals.css";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { InboxItem } from "../../../engine/attention-inbox";
-import type { RunDetail, RunStatus, RunSummary } from "../../derive";
-import type { Replay, Stage } from "../../swarm";
+import type { RunDetail, RunSummary } from "../../derive";
+import type { Replay } from "../../swarm";
 import { getJSON, installApiToken } from "@/lib/net";
 import { ackAttention } from "@/lib/attention-ack";
 import { useMediaQuery } from "@/lib/hooks";
@@ -45,32 +45,14 @@ import { STATUS_LABEL, StatusGlyph } from "../status";
 import { DEFAULT_DIALS, type SwarmRun } from "../swarm/engine";
 import { SwarmField } from "../swarm/field";
 import { replayClock, runsAt } from "../swarm/replay";
+import { fieldRuns, panelRows, runDuration, shortRunId, STAGE_WORD, type PanelRun } from "../swarm/runs";
 import { hasBridge, post } from "./bridge";
 import { decidePanelAck, useShown } from "./shown";
 
 const POLL_MS = 5000;
-export const MAX_ROWS = 4;
-/** a run that failed and was left: after a day it is history, not part of the live picture */
-const FAILED_LINGER_MS = 24 * 3600_000;
 
-/** what a row and the field need of a run — a live summary and a replayed state both have it */
-export interface PanelRun extends SwarmRun { name: string | null; last_event_at: string | null; started_at?: string | null }
-
-const RANK: Record<RunStatus, number> = {
-  "needs-input": 0, "failed-recoverable": 1, "harness-dead": 1, running: 2, queued: 3, waiting: 3, "failed-terminal": 4, done: 5,
-};
-
-/** The rows: waiting on you first, then failed, then running, then the rest — newest first within each. Pure. */
-export function panelRows<R extends Pick<PanelRun, "status" | "last_event_at">>(runs: readonly R[], max = MAX_ROWS): R[] {
-  const when = (r: R): number => (r.last_event_at ? Date.parse(r.last_event_at) : 0);
-  return [...runs].sort((a, b) => RANK[a.status] - RANK[b.status] || when(b) - when(a)).slice(0, max);
-}
-
-/** The runs the field draws: everything live, and a failed run only while it is recent. Pure. */
-export function fieldRuns<R extends PanelRun>(runs: readonly R[], nowMs: number): R[] {
-  return runs.filter((r) => r.ending !== "failed" || r.last_event_at === null || nowMs - Date.parse(r.last_event_at) < FAILED_LINGER_MS);
-}
-
+// the pure helpers moved to swarm/runs.ts so the Runs screen can share them; kept importable here
+export { fieldRuns, MAX_ROWS, panelRows, runDuration, shortRunId, type PanelRun } from "../swarm/runs";
 const ROW = "flex min-h-10 items-center gap-3 px-3 text-sm text-foreground no-underline hover:bg-card active:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
 const LINK = "rounded-[var(--radius-sm)] text-sm text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2";
 
@@ -99,28 +81,6 @@ function ViewerLink({ path, className, children, label }: { path: string; classN
 }
 
 const runName = (r: { id: string; name: string | null }): string => r.name ?? r.id;
-/**
- * A run id without its graph's name — `implement-ticket-mxnrsj0l-sscuo` → `mxnrsj0l-sscuo`,
- * `implement-ticket-mxmfc027` → `mxmfc027`: from the first segment with a digit in it, which
- * is where the stamp that tells runs apart begins. An id with no such segment is kept whole.
- */
-export function shortRunId(id: string): string {
-  const parts = id.split("-");
-  const at = parts.findIndex((p) => /\d/.test(p));
-  return at <= 0 ? id : parts.slice(at).join("-");
-}
-const STAGE_WORD: Record<Stage, string> = { plan: "Plan", build: "Build", review: "Review", publish: "Publish", done: "Done" };
-
-/** how long a run has been going (or went): "1:42:05" over an hour, else "42:05"; null when it has no start */
-export function runDuration(r: Pick<PanelRun, "started_at" | "last_event_at" | "ending">, nowMs: number): string | null {
-  if (!r.started_at) return null;
-  const end = r.ending !== null && r.last_event_at ? Date.parse(r.last_event_at) : nowMs;
-  const s = Math.max(0, Math.floor((end - Date.parse(r.started_at)) / 1000));
-  const two = (n: number): string => String(n).padStart(2, "0");
-  const hh = Math.floor(s / 3600);
-  return hh > 0 ? `${hh}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
-}
-
 function RunRows({ runs, total }: { runs: readonly PanelRun[]; total: number }) {
   const now = Date.now();
   return (

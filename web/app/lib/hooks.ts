@@ -29,6 +29,21 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+/**
+ * Is this tab on screen. The live well (swarm/live-well.tsx) draws only while it is: an
+ * animation in a background tab is battery for nothing.
+ */
+export function usePageVisible(): boolean {
+  const read = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+  const [visible, setVisible] = useState(read);
+  useEffect(() => {
+    const on = () => setVisible(read());
+    document.addEventListener("visibilitychange", on);
+    return () => document.removeEventListener("visibilitychange", on);
+  }, []);
+  return visible;
+}
+
 /** a ticking clock, so live durations count up without the read model refetching */
 export function useNow(tickMs = 1000): number {
   const [now, setNow] = useState(Date.now());

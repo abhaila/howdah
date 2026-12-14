@@ -43,6 +43,8 @@ import { getJSON } from "@/lib/net";
 import { fmtWhen, runLabel } from "@/lib/format";
 import { useAttentionSurfaces } from "@/lib/attention-surfaces";
 import { useNow } from "@/lib/hooks";
+import { readStored, writeStored } from "@/lib/panel";
+import { useShortcuts } from "@/lib/shortcuts";
 import { useListNav } from "@/lib/list-nav";
 import { parkSummary } from "../../../core/park-summary";
 import { Badge } from "@/components/ui/badge";
@@ -58,6 +60,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { STATUS_LABEL, StatusGlyph } from "../status";
 import { Mark } from "../brand";
+import { anyLive, LiveWell } from "../swarm/live-well";
 import { KeyHints, LoadError, Screen, ScreenLoading } from "./frame";
 
 const GROUPS: Array<{ key: BoardGroup; label: string }> = [
@@ -152,6 +155,28 @@ function RunRow({ r, now, selected }: { r: RunBoardRow; now: number; selected: b
   );
 }
 
+/** where the live well's shown-or-hidden preference is kept: a preference, never run state */
+const LIVE_KEY = "howdah.runs.live";
+
+/**
+ * The live well (DESIGN.md "The live well"): the panel's swarm over the rows below it, only
+ * while something is live. Hiding it keeps its label row, so the way back is on screen.
+ */
+function LiveSection({ runs, open, onToggle }: { runs: RunBoardRow[]; open: boolean; onToggle: () => void }) {
+  if (!anyLive(runs)) return null;
+  return (
+    <section data-group="live" aria-label="Live" className="flex flex-col gap-2">
+      <div className="flex items-center justify-between border-b border-border px-2 pb-1">
+        <SectionLabel as="h2" count={runs.filter((r) => r.ending === null).length}>Live</SectionLabel>
+        <Button variant="ghost" size="sm" aria-expanded={open} onClick={onToggle}>
+          {open ? "Hide" : "Show"} <Kbd keys="v" decorative />
+        </Button>
+      </div>
+      {open && <LiveWell runs={runs} />}
+    </section>
+  );
+}
+
 /** what a notification about each waiting run says: its name, and the question (lib/notify.ts) */
 export function waitingNotes(runs: readonly RunBoardRow[]): Record<string, { name: string; body: string }> {
   const out: Record<string, { name: string; body: string }> = {};
@@ -203,6 +228,9 @@ export function RunsList() {
   // ALL waiting runs, never the filtered ones: a filter must not make a standing ask look answered
   useAttentionSurfaces(!!waitingIds?.length, runs && waitingIds ? { waiting: waitingIds, cleared: "others", info: waitingNotes(runs) } : null);
   const nav = useListNav({ noun: "run", filterRef, enabled: !!runs?.length });
+  const [liveOpen, setLiveOpen] = useState(() => readStored(LIVE_KEY, true, (raw) => (raw === "open" ? true : raw === "hidden" ? false : null)));
+  const toggleLive = useCallback(() => setLiveOpen((o) => { writeStored(LIVE_KEY, o ? "hidden" : "open"); return !o; }), []);
+  useShortcuts([{ id: "runs.live", scope: "Runs", label: "Show or hide the live view", keys: "v", keywords: "swarm field picture", disabled: !runs || !anyLive(runs), run: toggleLive }]);
 
   if (!runs) return failed ? <Screen name="runs" title="Runs"><LoadError what="the runs" onRetry={() => void load()} /></Screen> : <ScreenLoading name="runs" title="Runs" label="Loading runs" />;
 
@@ -257,6 +285,8 @@ export function RunsList() {
           No run matches “{query}”. The filter looks at name, goal, id, graph, status and step.
         </EmptyState>
       ) : (
+        <div className="flex flex-col gap-5">
+        <LiveSection runs={shown} open={liveOpen} onToggle={toggleLive} />
         <div ref={nav.ref} {...nav.containerProps} className="flex flex-col gap-5">
           {groups.map((g) => (
             <section key={g.key} data-group={g.key} aria-label={g.label} className="flex flex-col">
@@ -267,6 +297,7 @@ export function RunsList() {
               </div>
             </section>
           ))}
+        </div>
         </div>
       )}
     </Screen>
