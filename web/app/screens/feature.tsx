@@ -88,6 +88,7 @@ import { useToast } from "@/components/ui/toast";
 import { approvalProblems, gapCounts, isTerminal, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
 import { adrFiles, featureAdr } from "../../../core/feature-adr";
 import type { OperatorAnswer } from "../../../core/answer";
+import { levelsSummary, understandingRows } from "../../../core/copilot-levels";
 import type { FeatureView } from "../../feature";
 
 const NO_OUTLINES: readonly OutlineItem[] = [];
@@ -557,6 +558,9 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   }, [copilotFocus]);
   // ---- the co-pilot (HOW-126): Question my drawing, its card, and the stopped timer
   const copilot = view?.copilot ?? null;
+  // HOW-130: Approve's confirm also shows the operator's levels — information, never a block
+  const understanding = understandingRows(livePicture?.boxes ?? [], copilot?.history.levels);
+  const levels = levelsSummary(understanding);
   const copilotAsk = copilot?.state === "asking" ? copilot.ask : null;
   const newerAsk = !!copilotPending && !!copilotAsk && copilotAsk.seq > copilotPending.seq;
   // a press or answer is settled by a newer question, or by any park (the panel shows its remedy)
@@ -709,7 +713,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
       {toPanel ? (
         <Button data-slot="approve" aria-disabled="true" data-off="" aria-label={`Approve revision ${nextRevision}: ${problemWords}, open the panel`} onClick={openAtApproval}>Approve revision {nextRevision}</Button>
       ) : (
-        <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => { if (liveGaps.length > 0) setConfirming(true); else void approve(); }}>Approve revision {nextRevision}</Button>
+        <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => { if (liveGaps.length > 0 || levels) setConfirming(true); else void approve(); }}>Approve revision {nextRevision}</Button>
       )}
     </Tooltip>
   ) : null;
@@ -786,15 +790,30 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
   const panelCard = copilotCard && !cardTarget ? copilotCard
     : copilotAsk && closedSeq === copilotAsk.seq ? <Button variant="outline" size="sm" data-slot="copilot-reopen" onClick={() => setClosedSeq(null)}><Sparkles aria-hidden />Show the co-pilot's question</Button>
     : null;
-  const copilotPanel = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} copilot={copilot} card={panelCard} onRetry={() => void retryCopilot()} /> : null;
+  const copilotPanel = tab === "plan" ? <CopilotPanel gaps={liveGaps} scene={planLoad.kind === "ready" ? liveScene : null} selected={gapKind} onSelect={selectGapKind} copilot={copilot} card={panelCard} onRetry={() => void retryCopilot()} understanding={understanding} /> : null;
   const openGaps = gapCounts(liveGaps);
   const approveConfirm = (
-    <Dialog open={confirming} onClose={() => setConfirming(false)} title={`Approve revision ${nextRevision}?`} description="The picture still has gaps. They are listed for your information; you can approve anyway.">
-      <ul role="list" data-slot="approve-gaps" className="m-0 flex list-none flex-col gap-1 p-0 text-sm text-foreground">
-        {PICTURE_KINDS.filter((k) => openGaps[k.kind] > 0).map((k) => (
-          <li key={k.kind} className="flex justify-between gap-4"><span>{k.label}</span><span className="tabular-nums text-muted-foreground">{openGaps[k.kind]}</span></li>
-        ))}
-      </ul>
+    <Dialog
+      open={confirming}
+      onClose={() => setConfirming(false)}
+      title={`Approve revision ${nextRevision}?`}
+      description={liveGaps.length > 0
+        ? `The picture still has gaps.${levels ? " Your understanding is shown too." : ""} They are listed for your information; you can approve anyway.`
+        : "Your understanding of the picture so far, for your information."}
+    >
+      {liveGaps.length > 0 && (
+        <ul role="list" data-slot="approve-gaps" className="m-0 flex list-none flex-col gap-1 p-0 text-sm text-foreground">
+          {PICTURE_KINDS.filter((k) => openGaps[k.kind] > 0).map((k) => (
+            <li key={k.kind} className="flex justify-between gap-4"><span>{k.label}</span><span className="tabular-nums text-muted-foreground">{openGaps[k.kind]}</span></li>
+          ))}
+        </ul>
+      )}
+      {levels && (
+        <div data-slot="approve-levels" className="flex flex-col gap-1 text-sm">
+          <p className="m-0 text-foreground">{levels.headline}</p>
+          <p className="m-0 text-muted-foreground">Lowest: {levels.lowest.join(", ")}</p>
+        </div>
+      )}
       <div className="flex justify-end gap-2">
         <Button variant="outline" size="sm" data-autofocus onClick={() => setConfirming(false)}>Back to the drawing</Button>
         <Button size="sm" data-slot="approve-anyway" onClick={() => { setConfirming(false); void approve(); }}>Approve revision {nextRevision}</Button>

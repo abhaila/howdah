@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LoggedEvent } from "../log/events";
 import {
-  asCopilotTurn, copilotRunId, copilotTurnProblem, foldCopilotHistory, HISTORY_EXCHANGES, parseCopilotRunId, sceneText,
+  answerForTurn, asCopilotTurn, copilotRunId, copilotTurnProblem, foldCopilotHistory, HISTORY_EXCHANGES, parseCopilotRunId, sceneText,
   type CopilotGeneration,
 } from "./copilot";
 import { pictureGaps, resolvePicture, type SceneElement } from "./feature";
@@ -109,9 +109,12 @@ describe("copilotTurnProblem (CP-4)", () => {
     expect(check({ question: "Nothing more to ask", about: [], kind: "complete", levels: [], complete: true })).toBeNull();
   });
 
-  test("levels must be empty until B1c", () => {
-    expect(check({ ...good, levels: [{ box: "slack", level: 2, quote: "x" }] })).toContain("levels must be empty");
-    expect(check({ ...good, levels: undefined })).toContain("levels must be []");
+  test("HOW-130: levels must be a list, and a level fails closed without the reads that check it", () => {
+    expect(check({ ...good, levels: undefined })).toContain("levels must be a list");
+    // no copilot.answer read: there is nothing to quote, so nothing may be rated
+    expect(check({ ...good, levels: [{ slug: "slack", level: 1, quote: "x" }] })).toContain("must be [] on this turn: this turn has no answer to quote");
+    // an answer, but no bound slugs read
+    expect(copilotTurnProblem({ "copilot.turn": { ...good, levels: [{ slug: "slack", level: 1, quote: "pages" }] }, "copilot.question": good.question }, { ...reads, "copilot.answer": { kind: "answer", typed: "it pages", drawn: "" } })).toContain("did not read the feature's bound boxes");
   });
 
   test("the question the run parks on must be the turn's question", () => {
@@ -205,5 +208,41 @@ describe("HOW-130 reproduction: understanding levels are earned only from the op
     ]);
     expect(h.levels.billing).toMatchObject({ level: 2, quote: "emails the customer" });
     expect(h.levels.slack).toMatchObject({ level: 1, quote: "pages on-call" });
+  });
+});
+
+describe("HOW-130: levels in the history (D5) and the answer a turn is checked against", () => {
+  const good = { question: "Who finds out when Slack is down?", about: ["box-1"], kind: "failure-owner" };
+  const lv = (visit: number, levels: unknown[], status = "succeeded") =>
+    ev({ type: "node-finished", node: "copilot.turn", visit, status, writes: status === "succeeded" ? { "copilot.turn": { ...good, levels }, "copilot.question": good.question } : {} });
+
+  test("a refused or failed attempt's levels never reach the history; the latest accepted one per slug wins", () => {
+    const h = foldCopilotHistory([gen(1, [
+      started(),
+      lv(1, [{ slug: "billing", level: 1, quote: "retries" }]),
+      lv(2, [{ slug: "billing", level: 3, quote: "forged" }], "failed"),
+      lv(3, [{ slug: "billing", level: 2, quote: "emails" }]),
+    ])]);
+    expect(h.levels).toEqual({ billing: { level: 2, quote: "emails", generation: 1, visit: 3 } });
+  });
+
+  test("R2-5: the first-session rule reads answered exchanges, never levels", () => {
+    // explained nothing, rated nothing — yet answered, so the diagnostic is over
+    const answeredNoLevel = foldCopilotHistory([gen(1, [started(), turn(1, "Q1", "diagnostic"), answer(1, "answer", "I am not sure")])]);
+    expect(answeredNoLevel.levels).toEqual({});
+    expect(answeredNoLevel.answered).toBe(true);
+    // only skips: still the first session
+    expect(foldCopilotHistory([gen(1, [started(), turn(1, "Q1", "diagnostic"), answer(1, "skip")])]).answered).toBe(false);
+  });
+
+  test("answerForTurn is the newest exchange's answer — the resume's, or a new generation's opening answer", () => {
+    expect(answerForTurn(foldCopilotHistory([]))).toBeNull();
+    expect(answerForTurn(foldCopilotHistory([gen(1, [started(), turn(1, "Q1"), park(1, "Q1")])]))).toBeNull();
+    expect(answerForTurn(foldCopilotHistory([gen(1, [started(), turn(1, "Q1"), answer(1, "answer", "it retries", "a box")])]))).toEqual({ kind: "answer", typed: "it retries", drawn: "a box" });
+    const opened = foldCopilotHistory([
+      gen(1, [started(), turn(1, "Q1"), park(1, "Q1")]),
+      gen(2, [started({ opening_answer: JSON.stringify({ kind: "answer", typed: "on-call is paged", drawn: "" }) })]),
+    ]);
+    expect(answerForTurn(opened)).toEqual({ kind: "answer", typed: "on-call is paged", drawn: "" });
   });
 });

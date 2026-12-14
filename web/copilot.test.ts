@@ -10,8 +10,10 @@ import { dirname, join } from "node:path";
 import { Engine, type Executor } from "../engine/run";
 import { commandExecutor } from "../engine/executors/worktree";
 import { copilotGenerations } from "../engine/executors/feature-scene";
-import { questionFeature } from "../graphs/question-feature";
-import { copilotRunId, foldCopilotHistory } from "../core/copilot";
+import { questionFeature, type QuestionFeatureCtx } from "../graphs/question-feature";
+import { copilotRunId, copilotTurnProblem, foldCopilotHistory } from "../core/copilot";
+import { defineGraph } from "../core/graph";
+import { graphHash } from "../engine/graph-pin";
 import { featureInput, type SceneElement } from "../core/feature";
 import { EventLog, readLog } from "../log/write";
 import { deriveSummary } from "./derive";
@@ -148,6 +150,65 @@ describe("pressCopilot: the one way in (D3, D7)", () => {
     // the old generation is not answered (no resume, no graph-changed park) and nothing is woken
     expect(readFileSync(path, "utf8")).toBe(before);
     expect(s.answered).toEqual([]);
+  });
+
+  test("HOW-130: a generation on the REAL pre-levels graph is stale; an answer opens g2 quietly, and g2's level is earned from it (D7)", async () => {
+    const s = await setup();
+    // question-feature as HOW-126 shipped it: no copilot.answer write on feature.scene, no read on copilot.turn
+    const d = questionFeature.def;
+    const sceneNode = d.nodes["feature.scene"] as { writes: Record<string, unknown> };
+    const turnNode = d.nodes["copilot.turn"] as { reads: string[] };
+    const { "copilot.answer": _dropped, ...oldWrites } = sceneNode.writes;
+    const oldGraph = defineGraph<QuestionFeatureCtx>({
+      ...d,
+      nodes: {
+        ...d.nodes,
+        "feature.scene": { ...d.nodes["feature.scene"]!, writes: oldWrites } as never,
+        "copilot.turn": { ...d.nodes["copilot.turn"]!, reads: turnNode.reads.filter((k) => k !== "copilot.answer") } as never,
+      },
+    } as never);
+    expect(graphHash(oldGraph)).not.toBe(graphHash(questionFeature));
+
+    const q1 = "Who finds out when billing fails?";
+    const command = commandExecutor({ featureScene: { featuresDir: s.featuresDir } });
+    const g1dir = join(s.runsDir, copilotRunId(s.id, 1));
+    const old = new Engine(oldGraph, { dir: g1dir, promptsDir: PROMPTS, executors: { command, agent: async () => ({ status: "succeeded", writes: { "copilot.turn": { question: q1, about: [], kind: "failure-owner", levels: [] }, "copilot.question": q1 } }) } });
+    expect(await old.start({ feature: featureInput(s.id, []) })).toMatchObject({ state: "parked", code: "awaiting-answer" });
+    const g1path = join(g1dir, "run.jsonl");
+    const before = readFileSync(g1path, "utf8");
+    expect(copilotView(s.ctx, s.id)).toMatchObject({ generation: 1, state: "asking", stale: true });
+
+    const typed = "The finance team gets an email from Billing";
+    const r = pressCopilot(s.ctx, s.id, { answer: { kind: "answer", typed } });
+    expect(r.body).toMatchObject({ spawned: true, run_id: copilotRunId(s.id, 2) });
+    const opening = JSON.stringify({ kind: "answer", typed, drawn: "" });
+    expect(s.spawned[0]).toContain(`opening_answer=${opening}`);
+    expect(readFileSync(g1path, "utf8")).toBe(before); // g1 untouched: no reply, no resume, no graph-changed park
+    expect(s.answered).toEqual([]);
+
+    // g2 runs on the current graph with the opening answer, and earns a level from it
+    const level = { slug: "billing", level: 1, quote: "gets an email from Billing" };
+    let reads: Record<string, unknown> = {};
+    const g2dir = join(s.runsDir, copilotRunId(s.id, 2));
+    const fresh = new Engine(questionFeature, { dir: g2dir, promptsDir: PROMPTS, executors: { command, agent: async (a) => {
+      reads = a.reads;
+      return { status: "succeeded", writes: { "copilot.turn": { question: "Q2", about: [], kind: "how-we-know", levels: [level] }, "copilot.question": "Q2" } };
+    } } });
+    expect(await fresh.start({ feature: featureInput(s.id, []), opening_answer: opening })).toMatchObject({ state: "parked", code: "awaiting-answer" });
+    expect(reads["copilot.answer"]).toEqual({ kind: "answer", typed, drawn: "" });
+    expect(copilotTurnProblem({ "copilot.turn": { question: "Q2", about: [], kind: "how-we-know", levels: [level] }, "copilot.question": "Q2" }, reads)).toBeNull();
+
+    const v = copilotView(s.ctx, s.id)!;
+    expect(v).toMatchObject({ generation: 2, state: "asking", stale: false });
+    expect(v.history.exchanges.map((x) => [x.generation, x.question, x.answer?.typed ?? null])).toEqual([[1, q1, typed], [2, "Q2", null]]);
+    expect(v.history.levels).toEqual({ billing: { level: 1, quote: level.quote, generation: 2, visit: 1 } });
+    // nothing rang: every park in either generation is the quiet, page-scoped question
+    for (const dir of [g1dir, g2dir]) {
+      const raised = readLog(join(dir, "run.jsonl")).filter((e) => e.type === "attention-raised");
+      expect(raised.length).toBeGreaterThan(0);
+      for (const e of raised) expect(e).toMatchObject({ code: "awaiting-answer", page_scoped: true });
+      expect(readLog(join(dir, "run.jsonl")).some((e) => e.type === "attention-raised" && e.code === "graph-changed")).toBe(false);
+    }
   });
 
   test("while it runs a press joins it; parked on anything else it is a 409 with the park's remedy", async () => {

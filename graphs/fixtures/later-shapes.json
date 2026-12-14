@@ -21,7 +21,8 @@
         "awaitsAnswer": true,
         "reads": [
           "feature.scene",
-          "copilot.history"
+          "copilot.history",
+          "copilot.answer"
         ],
         "writes": {
           "copilot.question": {
@@ -40,6 +41,9 @@
           "feature"
         ],
         "writes": {
+          "copilot.answer": {
+            "scope": "per-visit"
+          },
           "copilot.history": {
             "scope": "per-visit"
           },

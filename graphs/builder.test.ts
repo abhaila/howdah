@@ -466,7 +466,7 @@ describe("what an executor can emit — the table checked against the executors 
   test("feature:scene publishes — and works from — exactly what the table claims, through pictureGaps", () => {
     const row = COMMAND_BUILTINS.find((b) => b.run === FEATURE_SCENE_BUILTIN)!;
     expect(row.produces).toEqual([...FEATURE_SCENE_PRODUCES]);
-    expect(row.produces).toEqual(["feature.scene", "copilot.history"]);
+    expect(row.produces).toEqual(["feature.scene", "copilot.history", "copilot.answer"]);
     expect(row.reads).toEqual([...FEATURE_SCENE_READS]);
     expect(row.reads).toEqual(["feature"]);
     const src = executor("feature-scene.ts");

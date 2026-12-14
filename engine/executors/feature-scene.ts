@@ -4,7 +4,7 @@
  * saved scene and publishes two context values, so each turn's `context_read` holds exactly what
  * it was shown and `reconstructRender` re-hashes it like any other value:
  *
- *   feature.scene    { scene_hash, text, gaps, unapproved, picture, element_ids }
+ *   feature.scene    { scene_hash, text, gaps, unapproved, picture, element_ids, slugs }
  *                      gaps       core/feature.ts pictureGaps — B1a's checks, the SAME function
  *                      unapproved core/feature.ts unapprovedChanges
  *                      text       core/copilot.ts sceneText
@@ -17,6 +17,9 @@
  *                    the runs directory, oldest first — this generation's included, so the answer
  *                    that resumed the run is already in it (D5: feature:scene runs after the
  *                    reply is logged).
+ *   copilot.answer   HOW-130: core/copilot.ts answerForTurn over that SAME fold — the answer this
+ *                    turn is rendered with, or null. A level's quote is checked against its typed
+ *                    part (core/copilot-levels.ts); `slugs` above is what a level may rate.
  *
  * A feature that cannot be read fails the step — no feature, an unreadable log or scene — so the
  * run parks and RINGS (CP-5: only `awaiting-answer` is quiet). A feature with nothing saved yet
@@ -33,7 +36,7 @@ import { readLog } from "../../log/write";
 import type { FeatureEvent } from "../../log/feature-events";
 import { FEATURE_ID, featureRunTag, foldFeature, pictureGaps, resolvePicture, unapprovedChanges, type Scene } from "../../core/feature";
 import {
-  COPILOT_HISTORY_KEY, FEATURE_SCENE_BUILTIN, FEATURE_SCENE_KEY, FEATURE_SCENE_PRODUCES, FEATURE_SCENE_READS,
+  answerForTurn, COPILOT_ANSWER_KEY, COPILOT_HISTORY_KEY, FEATURE_SCENE_BUILTIN, FEATURE_SCENE_KEY, FEATURE_SCENE_PRODUCES, FEATURE_SCENE_READS,
   foldCopilotHistory, parseCopilotRunId, sceneText, type CopilotGeneration, type FeatureScene,
 } from "../../core/copilot";
 
@@ -86,7 +89,7 @@ export function featureSceneBuiltinExecutor(opts: FeatureSceneBuiltinOpts = {}):
     if (def.kind !== "command") throw new Error(`${FEATURE_SCENE_BUILTIN} on a non-command node`);
     const producible = FEATURE_SCENE_PRODUCES as readonly string[];
     const unproducible = Object.keys(def.writes ?? {}).filter((k) => !producible.includes(k));
-    if (unproducible.length) return failed(`${FEATURE_SCENE_BUILTIN} cannot produce ${unproducible.join(", ")} — it publishes ${producible.join(" and ")}`);
+    if (unproducible.length) return failed(`${FEATURE_SCENE_BUILTIN} cannot produce ${unproducible.join(", ")} — it publishes ${producible.join(", ")}`);
     const unread = FEATURE_SCENE_READS.filter((k) => !((def.reads ?? []) as string[]).includes(k));
     if (unread.length) return failed(`${FEATURE_SCENE_BUILTIN} works from ${unread.join(", ")}, which this step does not read`);
 
@@ -126,12 +129,16 @@ export function featureSceneBuiltinExecutor(opts: FeatureSceneBuiltinOpts = {}):
       unapproved,
       picture: png,
       element_ids: (scene?.elements ?? []).filter((e) => e.isDeleted !== true).map((e) => e.id),
+      slugs: state.boxes.map((b) => b.slug),
     };
     const history = foldCopilotHistory(copilotGenerations(dirname(runDir), id));
     log.append({
       type: "chunk", node: nodeId, visit, turn: 1, index: 0, kind: "text",
       content: `read feature ${id}'s drawing${state.latestScene ? ` (scene ${state.latestScene.slice(0, 12)})` : " (nothing saved yet)"}: ${gaps.length} gap${gaps.length === 1 ? "" : "s"}, ${png ? "with its picture" : "text only (no picture of this scene)"}; ${history.exchanges.length} earlier exchange${history.exchanges.length === 1 ? "" : "s"}`,
     });
-    return { status: "succeeded", writes: { [FEATURE_SCENE_KEY]: value, [COPILOT_HISTORY_KEY]: history } };
+    const writes: Record<string, unknown> = { [FEATURE_SCENE_KEY]: value, [COPILOT_HISTORY_KEY]: history };
+    // a step declared before HOW-130 (a pinned old graph) does not take copilot.answer; publish it only where declared
+    if (COPILOT_ANSWER_KEY in (def.writes ?? {})) writes[COPILOT_ANSWER_KEY] = answerForTurn(history);
+    return { status: "succeeded", writes };
   };
 }

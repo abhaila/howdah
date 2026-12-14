@@ -942,6 +942,13 @@ Break one of these and the design stops working, so check them before changing t
   current one ended, parked `graph-changed`/`engine-error`, or runs a graph whose hash is not the
   current `question-feature`'s, and an answer sent to such a stale generation becomes the next
   one's `opening_answer` instead of a reply. `featureRuns` never lists a co-pilot run.
+  HOW-130 (B1c): a turn's `levels` (`{slug, level 1-5, quote}`) are checked by node-free
+  `core/copilot-levels.ts` `levelsProblem`, reached from `copilotTurnProblem` and so through the
+  same-session repair turn: the quote must be in the TYPED part of `copilot.answer` (feature:scene's
+  `answerForTurn`, never the drawn part), the slug bound in the feature log (`feature.scene.slugs`),
+  and a level moves one step from `copilot.history.levels`. The history keeps the latest accepted
+  level per slug across generations; the diagnostic still reads `answered`, never levels (R2-5).
+  That new read is ALSO what changed the graph hash, so pre-HOW-130 generations are stale (D7).
 
 - **The QA pair runs before every local review, and the harness owns the browser (HOW-117).**
   implement-ticket (and so implement-stacked) runs `qa.replay` → `qa.run` between evidence and

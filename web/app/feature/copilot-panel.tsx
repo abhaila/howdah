@@ -28,6 +28,12 @@
  *     (`history.asked_kinds`, the same fold the turn reads — D5).
  *   - Earlier questions: answered or skipped exchanges, newest first, each a collapsed disclosure
  *     holding the operator's answer.
+ *
+ * HOW-130 (B1c) adds Your understanding, between Questions and Earlier questions: one row per bound
+ * box in the drawing (core/copilot-levels.ts understandingRows over `history.levels`, the same fold
+ * the turn reads), its name, a 5-step bar, "n/5" and the operator's own words that earned it, in
+ * full. Neutral tokens only — a low level is not something waiting on you. The rows are one tab
+ * stop with a roving tabindex, moved with Up/Down/Home/End (J/K belong to the Plan panel here).
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, RotateCw } from "lucide-react";
@@ -37,6 +43,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { gapCounts, PICTURE_KINDS, QUESTION_KINDS, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
 import type { CopilotExchange } from "../../../core/copilot";
+import { MAX_LEVEL, type UnderstandingRow } from "../../../core/copilot-levels";
 import type { CopilotView } from "../../copilot";
 
 /** an answer as the panel says it */
@@ -56,7 +63,7 @@ export function earlierQuestions(copilot: CopilotView | null | undefined): Copil
 
 export const COPILOT_LIST = "copilot-list";
 
-export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, card = null, onRetry }: {
+export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, card = null, onRetry, understanding = [] }: {
   gaps: readonly PictureGap[];
   /** the live drawing, or null while it loads */
   scene: Scene | null;
@@ -68,6 +75,8 @@ export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, 
   card?: ReactNode;
   /** HOW-126: Retry this step on a park whose remedy it is (a resume of the co-pilot's run) */
   onRetry?: () => void;
+  /** HOW-130: one row per bound box in the drawing, with its level (core/copilot-levels.ts understandingRows) */
+  understanding?: readonly UnderstandingRow[];
 }) {
   const counts = gapCounts(gaps);
   const active = PICTURE_KINDS.filter((k) => counts[k.kind] > 0).map((k) => k.kind);
@@ -152,8 +161,71 @@ export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, 
           })}
         </ul>
       </div>
+      <YourUnderstanding rows={understanding} />
       <EarlierQuestions copilot={copilot} />
     </section>
+  );
+}
+
+export const UNDERSTANDING_LIST = "copilot-understanding-list";
+
+/** HOW-130: how well the operator has explained each bound box, and the words that earned it */
+export function YourUnderstanding({ rows }: { rows: readonly UnderstandingRow[] }) {
+  const [cursor, setCursor] = useState(0);
+  const list = useRef<HTMLUListElement | null>(null);
+  const stop = Math.min(cursor, Math.max(0, rows.length - 1));
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const last = rows.length - 1;
+    const next = e.key === "ArrowDown" ? Math.min(last, stop + 1) : e.key === "ArrowUp" ? Math.max(0, stop - 1) : e.key === "Home" ? 0 : e.key === "End" ? last : null;
+    if (next === null || last < 0) return;
+    e.preventDefault();
+    setCursor(next);
+    list.current?.querySelectorAll<HTMLElement>("[data-slot=copilot-understanding-row]")[next]?.focus();
+  };
+  return (
+    <div className="flex flex-col gap-1" data-slot="copilot-understanding">
+      <SectionLabel as="h3" className="border-b border-border pb-1.5">Your understanding</SectionLabel>
+      <p className="m-0 text-sm text-muted-foreground">Earned by explaining in your own words.</p>
+      {rows.length === 0 ? (
+        <p className="m-0 py-1 text-sm text-muted-foreground" data-slot="copilot-understanding-empty">Bind a box on the drawing and it shows here.</p>
+      ) : (
+        <ul ref={list} role="list" aria-label="Your understanding of each box" data-slot={UNDERSTANDING_LIST} className="m-0 flex list-none flex-col p-0" onKeyDown={onKeyDown}>
+          {rows.map((row, i) => (
+            <li
+              key={row.slug}
+              data-slot="copilot-understanding-row"
+              data-level={row.level}
+              tabIndex={i === stop ? 0 : -1}
+              onFocus={() => setCursor(i)}
+              aria-label={`${row.name}: ${row.level} of ${MAX_LEVEL}. ${row.quote ? `Earned by: ${row.quote}` : "Not explained yet"}`}
+              className="flex min-h-7 flex-col gap-0.5 rounded-[var(--radius-sm)] px-2.5 py-1 text-sm focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2"
+            >
+              <span className="flex items-center justify-between gap-2">
+                <span className="text-foreground">{row.name}</span>
+                <span className="inline-flex items-center gap-2">
+                  <LevelBar level={row.level} />
+                  <span className="tabular-nums text-muted-foreground">{row.level}/{MAX_LEVEL}</span>
+                </span>
+              </span>
+              <span className={cn("break-words", row.quote ? "text-foreground" : "text-muted-foreground")} data-slot="copilot-understanding-quote">
+                {row.quote ? `“${row.quote}”` : "Not explained yet"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** five segments, filled up to the level — neutral ink, never the attention colour */
+function LevelBar({ level }: { level: number }) {
+  return (
+    <span aria-hidden className="inline-flex gap-0.5" data-slot="copilot-level-bar">
+      {Array.from({ length: MAX_LEVEL }, (_, i) => (
+        <span key={i} data-on={i < level || undefined} className={cn("h-1.5 w-3 rounded-full", i < level ? "bg-foreground" : "bg-[var(--border-strong)]")} />
+      ))}
+    </span>
   );
 }
 

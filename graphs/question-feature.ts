@@ -8,10 +8,10 @@
  *        ▲                           │
  *        └──────── an answer ────────┘   (Send, Skip, or a press of Question my drawing = look again)
  *
- * | Node          | Kind                                  | Reads                          | Writes (scope)                                   |
- * |---------------|---------------------------------------|--------------------------------|--------------------------------------------------|
- * | feature.scene | command `feature:scene`               | feature                        | feature.scene, copilot.history (per-visit)       |
- * | copilot.turn  | agent, readOnly, awaitsAnswer         | feature.scene, copilot.history | copilot.turn, copilot.question (per-visit)       |
+ * | Node          | Kind                          | Reads                                          | Writes (scope)                                               |
+ * |---------------|-------------------------------|------------------------------------------------|--------------------------------------------------------------|
+ * | feature.scene | command `feature:scene`       | feature                                        | feature.scene, copilot.history, copilot.answer (per-visit)   |
+ * | copilot.turn  | agent, readOnly, awaitsAnswer | feature.scene, copilot.history, copilot.answer | copilot.turn, copilot.question (per-visit)                   |
  *
  * - THE RUN NEVER FINISHES ON ITS OWN. Each question is one bounded turn that ends; between
  *   questions the run is parked with no process alive. No `maxVisits` on either step (each
@@ -23,9 +23,17 @@
  * - TWO WRITES FOR ONE QUESTION: `copilot.question` is what the engine parks on (core/graph.ts
  *   questionKey); `copilot.turn` is CP-4's contract. The outputs check holds them equal
  *   (core/copilot.ts copilotTurnProblem).
+ * - LEVELS ARE EARNED FROM TYPED WORDS (HOW-130, B1c): `copilot.answer` is the answer the turn is
+ *   rendered with, made an explicit read so the levels check (core/copilot-levels.ts) judges a
+ *   quote against exactly what the turn read. It is also what moves an existing co-pilot to a new
+ *   generation: the graph hash covers declarations, not prompt text, so without a declared change
+ *   an old generation would keep its pinned "levels: [] always" prompt forever. With it, the pinned
+ *   hash differs, web/copilot.ts reads the old generation as stale, and the next press or answer
+ *   opens g<n+1> quietly (D7).
  */
 import { defineGraph } from "../core/graph";
 import type { CopilotHistory, CopilotTurn, FeatureScene } from "../core/copilot";
+import type { OperatorAnswer } from "../core/answer";
 
 export interface QuestionFeatureCtx {
   /** the feature, as `featureInput(id, [])` writes it — the run's feature tag (featureRunTag) */
@@ -38,6 +46,8 @@ export interface QuestionFeatureCtx {
   opening_answer: string;
   "feature.scene": FeatureScene;
   "copilot.history": CopilotHistory;
+  /** HOW-130: the answer this turn is rendered with (core/copilot.ts answerForTurn); null = none */
+  "copilot.answer": OperatorAnswer | null;
   "copilot.turn": CopilotTurn;
   "copilot.question": string;
 }
@@ -57,7 +67,7 @@ export const questionFeature = defineGraph<QuestionFeatureCtx>({
       kind: "command",
       run: "feature:scene",
       reads: ["feature"],
-      writes: { "feature.scene": perVisit, "copilot.history": perVisit },
+      writes: { "feature.scene": perVisit, "copilot.history": perVisit, "copilot.answer": perVisit },
       changesFiles: false,
       class: "copilot",
     },
@@ -66,7 +76,7 @@ export const questionFeature = defineGraph<QuestionFeatureCtx>({
       prompt: "copilot.turn",
       readOnly: true,
       awaitsAnswer: true,
-      reads: ["feature.scene", "copilot.history"],
+      reads: ["feature.scene", "copilot.history", "copilot.answer"],
       writes: { "copilot.turn": perVisit, "copilot.question": perVisit },
       class: "copilot",
     },
