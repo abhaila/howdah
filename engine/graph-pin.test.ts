@@ -303,3 +303,27 @@ describe("jump on a run whose graph changed", () => {
     expect(!r.ok && r.message).toContain('unknown node "t.nope"');
   });
 });
+
+/**
+ * HOW-139: the order a step lists its `reads` in is not behaviour — the engine keys them — so
+ * two graphs that differ only in that order are the same graph, and a run started on one must
+ * not be told its graph changed when it resumes on the other.
+ */
+describe("HOW-139: read order is not part of graph_hash", () => {
+  const withReads = (reads: string[]): GraphSpec => ({
+    ...base(),
+    nodes: base().nodes.map((n) => (n.id === "t.b" ? { ...n, reads } : n)),
+  });
+
+  test("two graphs that differ only in a step's read order hash the same", () => {
+    const declared = buildGraph(withReads(["summary", "goal"]));
+    const reordered = buildGraph(withReads(["goal", "summary"]));
+    expect(graphHash(reordered)).toBe(graphHash(declared));
+  });
+
+  test("a read added or removed still changes the hash", () => {
+    const both = buildGraph(withReads(["summary", "goal"]));
+    const one = buildGraph(withReads(["summary"]));
+    expect(graphHash(one)).not.toBe(graphHash(both));
+  });
+});
