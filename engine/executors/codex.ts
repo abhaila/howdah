@@ -68,7 +68,7 @@ import { isDenyReply } from "./reply";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
 import { RanCommands } from "./ran-commands";
 import type { MaterialiseBodies } from "../../core/graph-spec";
-import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
+import { classifyHarnessExit, compactionNote, contextExhaustedFailure, turnErrorFailure } from "./harness-failure";
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
 import { readLog } from "../../log/write";
 import { isAllowReply } from "./reply";
@@ -621,14 +621,17 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
       return { status: "failed", writes: {}, reason: failure.reason, code: failure.code };
     }
     if (turnFailed !== undefined) {
-      chunk("text", `\n[turn error: ${turnFailed}]`);
-      return { status: "failed", writes: {}, reason: `turn error: ${turnFailed}` };
+      // HOW-76: a 401 from a harness that did start is a login problem, not a failed attempt
+      const failure = turnErrorFailure("codex", turnFailed);
+      chunk("text", failure.note);
+      return { status: "failed", writes: {}, reason: failure.reason, code: failure.code };
     }
     // HOW-97: a refused request ends the attempt even if a turn/completed raced in behind it
     if (!turnCompleted || refused !== undefined) {
       const why = refused ?? rpcFault ?? notice ?? "app-server stream ended before turn/completed";
-      chunk("text", `\n[turn error: ${why}]`);
-      return { status: "failed", writes: {}, reason: `turn error: ${why}` };
+      const failure = turnErrorFailure("codex", why);
+      chunk("text", failure.note);
+      return { status: "failed", writes: {}, reason: failure.reason, code: failure.code };
     }
     const parsed = parseOutputs(finalMessage ?? accumulated, writeKeys, check);
     if (!parsed.ok) {

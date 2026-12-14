@@ -40,7 +40,7 @@ import { replayState } from "../engine/replay";
 import { Reconciler, readsForgeFacts } from "../engine/reconcile";
 import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
 import { probeAuth, readyHarnesses } from "../engine/executors/harness-failure";
-import { harnessNames, harnessSpec, isHarness } from "../core/harnesses";
+import { describeFallbackChain, harnessNames, harnessSpec, isHarness, resolveFallbackChain } from "../core/harnesses";
 import { graphCatalog } from "../graphs/index";
 import { loadRegistry, catalogOf } from "../graphs/registry";
 import { materialiseBodies } from "../graphs/builder";
@@ -126,13 +126,18 @@ function reconcilerHook(runDir: string, engineRef: () => import("../engine/run")
  * chain come from the same place whether it was launched, resumed or supervised.
  */
 /**
- * HOW-86: which harnesses are logged in, asked once per process and only when a reviewer step
- * is resolved (each probe is a local `auth status`). Under HOWDAH_STUB nothing is probed — a
- * dry run or a test never spawns a real CLI — so no second harness is known and reviewers stay
- * on the author's, exactly as before.
+ * HOW-86: which harnesses are logged in, asked only when a reviewer step is resolved or a
+ * fallback is chosen (HOW-76) — each probe is a local `auth status`. HOW-76: trusted for a
+ * minute, not for the process, because a runner lives for hours and a harness logged in
+ * meanwhile should become usable. Under HOWDAH_STUB nothing is probed — a dry run or a test
+ * never spawns a real CLI — so every harness counts as usable for a fallback and reviewers
+ * stay on the author's, exactly as before.
  */
-let readyMemo: readonly import("../core/harnesses").HarnessName[] | undefined;
-const readyOnThisMachine = () => (readyMemo ??= readyHarnesses());
+let readyMemo: { at: number; value: readonly import("../core/harnesses").HarnessName[] } | undefined;
+const readyOnThisMachine = () => {
+  if (!readyMemo || Date.now() - readyMemo.at > 60_000) readyMemo = { at: Date.now(), value: readyHarnesses() };
+  return readyMemo.value;
+};
 
 function harnessSettings(): NonNullable<import("../engine/run").EngineOpts["harnesses"]> {
   const config = loadConfig(base);
@@ -540,6 +545,8 @@ export async function doctorCommand(): Promise<boolean> {
    * `--version` still answers happily — so each installed harness is also asked its own
    * local, token-free status subcommand.
    */
+  // HOW-76: which harnesses can actually run here, for the fallback-chain row below
+  const usable = new Set<string>();
   for (const name of harnessNames()) {
     const spec = harnessSpec(name);
     if (spec.status === "internal") continue;
@@ -553,6 +560,7 @@ export async function doctorCommand(): Promise<boolean> {
     ]);
     if (version === null) continue;
     const auth = probeAuth(name);
+    if (auth === "in") usable.add(name);
     checks.push([
       `${name} logged in`,
       auth !== "out",
@@ -564,6 +572,11 @@ export async function doctorCommand(): Promise<boolean> {
       optional,
     ]);
   }
+  // HOW-76: a chain member that is not set up is skipped at hop time; say which ones up front.
+  // Optional: an unusable member is a configuration fact, not a broken install.
+  const chainConfig = loadConfig(base).fallbackChain;
+  const chainOk = resolveFallbackChain(chainConfig).every((h) => usable.has(h));
+  checks.push(["fallback chain", chainOk, describeFallbackChain(chainConfig, (h) => usable.has(h)), true]);
   const gh = probe(["gh", "--version"]);
   checks.push(["gh CLI", gh !== null, gh ?? "not on PATH — needed for PR probes (T18)"]);
   const git = probe(["git", "--version"]);

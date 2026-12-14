@@ -317,6 +317,16 @@ describe("codex executor (HOW-14, fake wire)", () => {
     expect(transcript(readLog(join(dir, "run.jsonl")))).not.toContain("output contract violation");
   }, 20000);
 
+  test("HOW-76: a codex turn that fails with a 401 is harness-unauthenticated, naming `codex login`", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ctx-codex-"));
+    const message = "401 Unauthorized: Incorrect API key provided: sk-xxxx. invalid_api_key";
+    const result: any = await withEnv({ FAKE_CODEX_FAIL: "1", FAKE_CODEX_FAIL_MESSAGE: message }, () =>
+      codexGraphEngine(dir, codex(dir)).start({ goal: "g" }));
+    expect(result).toMatchObject({ state: "parked", node: "implement", code: "harness-unauthenticated" });
+    expect(result.reason).toContain("`codex login`");
+    expect(result.reason).toContain("invalid_api_key");
+  }, 20000);
+
   test("a contextCompaction item is a transcript line; the attempt still succeeds", async () => {
     const dir = mkdtempSync(join(tmpdir(), "howdah-ctx-codex-"));
     const result = await withEnv({ FAKE_CODEX_CONTEXT: "compact", FAKE_CLAUDE_VERDICT: "pass" }, () =>

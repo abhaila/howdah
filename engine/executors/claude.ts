@@ -54,7 +54,7 @@ import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
 import { RanCommands } from "./ran-commands";
 import type { MaterialiseBodies } from "../../core/graph-spec";
 import type { AgentConfig } from "../../core/graph";
-import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
+import { classifyHarnessExit, compactionNote, contextExhaustedFailure, turnErrorFailure } from "./harness-failure";
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
 import { readLog, type RunLogEvents } from "../../log/write";
 import { effectiveCwd } from "./worktree";
@@ -659,8 +659,10 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
       return { status: "failed", writes: {}, reason: failure.reason, code: failure.code };
     }
     if (turnError) {
-      chunk("text", `\n[turn error: ${turnError}]`);
-      return { status: "failed", writes: {}, reason: `turn error: ${turnError}` };
+      // HOW-76: a 401 from a harness that did start is a login problem, not a failed attempt
+      const failure = turnErrorFailure("claude", turnError);
+      chunk("text", failure.note);
+      return { status: "failed", writes: {}, reason: failure.reason, code: failure.code };
     }
     const parsed = parseOutputs(resultText ?? accumulated, writeKeys, check);
     // a repair turn that never answered must not hide what was wrong with the first answer
