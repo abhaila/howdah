@@ -25,8 +25,9 @@ const row = (over: object = {}) => ({ id: "ac-1", text: "the login form rejects 
 const NOISE = "x".repeat(600);
 const RAN = [{ command: "bun test login", output: [{ type: "text", text: `${NOISE}\n1 pass, 0 fail\nRan 1 test` }] }];
 
-function run(reviewFlip: object, repair?: object, bash: unknown[] = RAN) {
+function run(flipOf: object | ((dir: string) => object), repair?: object, bash: unknown[] = RAN) {
   const dir = mkdtempSync(join(tmpdir(), "howdah-acc-out-"));
+  const reviewFlip = typeof flipOf === "function" ? flipOf(dir) : flipOf; // HOW-128: a flip may name the attempt's cwd
   const prompts = mkdtempSync(join(tmpdir(), "howdah-acc-out-p-"));
   for (const id of ["doc.draft", "doc.review"]) writeFileSync(join(prompts, `${id}.md`), `---\nid: ${id}\nversion: 1\n---\nDo {{ context.goal }}.\n`);
   const script = join(dir, "script.json");
@@ -71,6 +72,21 @@ describe("the outputs check on acceptance", () => {
     expect(checkWrites(writes, reads, { ranCommands: [] })).toContain("which you did not run");
     expect(checkWrites(writes, reads)).toContain("cannot be checked");
   });
+
+  test("checkWrites forwards the attempt's cwd, so a leading `cd <it> &&` is not another command (HOW-128)", () => {
+    const writes = { acceptance: [row({ passes: true, evidence: { ...COMMAND, command: "cd /wt && bun test login" } })] };
+    const reads = { acceptance: [row()] };
+    const ranCommands = [{ command: "bun test login", output: "ok\n1 pass, 0 fail" }];
+    expect(checkWrites(writes, reads, { ranCommands, cwd: "/wt" })).toBeNull();
+    expect(checkWrites(writes, reads, { ranCommands })).toContain('the closest command you ran in this step is "bun test login"');
+  });
+
+  test("HOW-128: a citation adding `cd <the attempt's cwd> &&` is accepted first time — no repair turn", async () => {
+    // no worktree here, so the harness is spawned in the run dir (effectiveCwd falls back to it)
+    const { engine, capture } = run((dir) => ({ passes: true, evidence: { ...COMMAND, command: `cd ${dir} && bun test login` } }));
+    expect(await engine.start({ goal: "fix login" })).toEqual({ state: "finished", outcome: "success" });
+    expect(readFileSync(capture, "utf8").trim().split("\n")).toHaveLength(2);
+  }, 20_000);
 
   test("a flip with evidence is accepted first time — no repair turn", async () => {
     const { engine, capture } = run({ passes: true, evidence: COMMAND });
