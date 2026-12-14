@@ -1,0 +1,1147 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index c09747c..1a757a7 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -151,7 +151,10 @@ bun cli/main.ts metrics [--json]             # implement-slice vs implement-tick
+ bun cli/main.ts report <run-id> [--out f.html]   # HOW-78: the run report, one self-contained HTML page
+ bun reviser/revise.ts <prompt-id>            # GEPA-style revision proposal → reviser/proposals/
+ bun reviser/revise.ts <_partial> --evidence-from <includer>      # partials need an includer's evidence
+-bun prompts/proposals.ts accept|reject <path> [reason]   # same guards the UI uses
++bun prompts/proposals.ts accept <path> [--override-eval "<reason>"] | reject <path> <reason>
++                                             # same guards the UI uses; HOW-99: accept is held until a REAL A/B
++                                             # (ab.ts --stamp, not HOWDAH_STUB) shows B no worse than A — the
++                                             # override is recorded on the proposal and in the prompt's provenance
+ bun reviser/eval/delivery-publish.eval.ts --score-only --stamp   # stamp an eval score onto the proposal
+ bun reviser/eval/slice-propose.eval.ts --score-only              # proposer eval (spends tokens; no baseline yet)
+ bun reviser/eval/ab.ts --cases reviser/eval/cases/implement-ticket --a <variant> --b <variant> [--stamp <proposal>]
+diff --git a/prompts/includes.test.ts b/prompts/includes.test.ts
+index 8c55419..f675523 100644
+--- a/prompts/includes.test.ts
++++ b/prompts/includes.test.ts
+@@ -116,7 +116,7 @@ describe("library: composite versions, consumers and evidence through includes",
+ describe("proposals and accept through includes", () => {
+   const proposal = (r: ReturnType<typeof repo>, id: string, fm: string, body: string) => {
+     const file = `${id}.v2.proposal.md`;
+-    writeFileSync(join(r.root, "reviser", "proposals", file), `---\nid: ${id}\nbase_version: 1\n${fm}proposed_version: 2\nstatus: pending\ncreated: 2026-09-19T00:00:00Z\n---\n${body}`);
++    writeFileSync(join(r.root, "reviser", "proposals", file), `---\nid: ${id}\nbase_version: 1\n${fm}proposed_version: 2\nstatus: pending\ncreated: 2026-09-19T00:00:00Z\neval_gate: {"dry_run":false,"a":{"pass":1,"judged":2},"b":{"pass":2,"judged":2}}\n---\n${body}`);
+     return { file, path: join(r.root, "reviser", "proposals", file) };
+   };
+   const view = (r: ReturnType<typeof repo>, file: string) => viewProposal(join(r.root, "reviser", "proposals"), file, r.store, r.root, [graph]);
+diff --git a/prompts/library.test.ts b/prompts/library.test.ts
+index 938065a..7991b92 100644
+--- a/prompts/library.test.ts
++++ b/prompts/library.test.ts
+@@ -535,7 +535,7 @@ describe("proposal review (D7 staleness, evidence, eval)", () => {
+     expect(v.diff).toContain("+new");
+     expect(v.reflection).toContain("Why section");
+     expect(v.feedback.map((f) => f.note)).toEqual(["needs a Why"]);
+-    expect(v.eval).toEqual({ case: null, score: null, verdict: null, report: null });
++    expect(v.eval).toEqual({ case: null, score: null, verdict: null, report: null, gate_problem: expect.stringMatching(/no A\/B result is stamped/), override_reason: null });
+   });
+ 
+   test("a base that no longer matches the prompt is stale (D7)", () => {
+diff --git a/prompts/proposal-eval-gate.test.ts b/prompts/proposal-eval-gate.test.ts
+new file mode 100644
+index 0000000..c11756c
+--- /dev/null
++++ b/prompts/proposal-eval-gate.test.ts
+@@ -0,0 +1,185 @@
++/**
++ * HOW-99 reproduction: accepting a prompt proposal ignores its eval, and the reviser never
++ * reads rejections.
++ *   - a proposal whose only stamped eval is a DRY RUN (HOWDAH_STUB, no agent ran) must NOT be
++ *     acceptable without an explicit override — today acceptProposal checks status only;
++ *   - the reviser's reflection prompt must carry a past REJECTED proposal for the same prompt
++ *     (its reason and diff) as a negative example — today it reads only feedback/<id>.jsonl.
++ * Everything here lives in mkdtemp dirs: no real prompts/ or reviser/proposals/ is touched, and
++ * the reviser runs under HOWDAH_STUB=1, so no tokens are spent.
++ */
++import { describe, expect, test } from "bun:test";
++import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { PromptStore } from "./store";
++import { acceptProposal, loadProposal, stampEval } from "./proposals";
++import { defineGraph } from "../core/graph";
++
++interface Ctx {
++  goal: string;
++  discovery: string;
++}
++
++const consumer = defineGraph<Ctx>({
++  name: "consumer",
++  entry: "discover",
++  inputs: ["goal"],
++  nodes: {
++    discover: { kind: "agent", prompt: "discover", reads: ["goal"], writes: { discovery: { scope: "per-visit" } } },
++    done: { kind: "terminal", outcome: "success" },
++  },
++  edges: [{ from: "discover", to: "done" }],
++});
++
++describe("HOW-99", () => {
++  test("accepting a DRY RUN-stamped proposal is refused without an override", () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-how99-"));
++    writeFileSync(join(dir, "discover.md"), `---\nid: discover\nversion: 3\n---\nOld {{ context.goal }}\n`);
++    const path = join(dir, "discover.v4.proposal.md");
++    writeFileSync(path, `---\nid: discover\nbase_version: 3\nproposed_version: 4\nstatus: pending\n---\nNew {{ context.goal }}\n`);
++    // exactly what `ab.ts --stamp` writes under HOWDAH_STUB (stampLine with dryRun)
++    stampEval(
++      path,
++      "DRY RUN (HOWDAH_STUB, no agent ran) — A 0/0 vs B 0/0 passed · cost A unknown vs B unknown",
++      "dry run only; run the real A/B before deciding — no difference",
++    );
++    const store = new PromptStore(dir);
++
++    expect(() => acceptProposal(path, [consumer], store)).toThrow(/eval|DRY RUN/i);
++    expect(store.load("discover").version).toBe(3);
++    expect(store.load("discover").body).toContain("Old");
++    expect(loadProposal(path).status).toBe("pending");
++  });
++
++  test("the reviser's reflection prompt carries a rejected proposal's reason and diff", () => {
++    const r = mkdtempSync(join(tmpdir(), "howdah-how99-rev-"));
++    mkdirSync(join(r, "prompts"));
++    mkdirSync(join(r, "feedback"));
++    writeFileSync(join(r, "prompts", "other.md"), `---\nid: other\nversion: 1\n---\nWrite for the operator.\n`);
++    writeFileSync(join(r, "feedback", "other.jsonl"), JSON.stringify({ run: "r1", node: "impl", visit: 1, verdict: "reject", note: "too slow" }) + "\n");
++    const out = join(r, "reviser", "proposals");
++    mkdirSync(out, { recursive: true });
++    writeFileSync(
++      join(out, "other.v2.proposal.md"),
++      `---\nid: other\nbase_version: 1\nproposed_version: 2\ncreated: 2026-12-01T00:00:00.000Z\nstatus: rejected\nrejected_at: 2026-12-02T00:00:00.000Z\nrejection_reason: drops the audience line\n---\nWrite tersely.\n`,
++    );
++    writeFileSync(join(out, "other.v2.diff"), `-Write for the operator.\n+Write tersely.\n`);
++    const home = mkdtempSync(join(tmpdir(), "howdah-how99-home-"));
++
++    const res = Bun.spawnSync(["bun", join(import.meta.dir, "..", "reviser", "revise.ts"), "other", "--root", r, "--out", out], {
++      env: { ...process.env, HOWDAH_STUB: "1", HOWDAH_HOME: home },
++    });
++    expect(res.exitCode).toBe(0);
++    const prompt = readFileSync(join(out, "other.v2.reflection-prompt.md"), "utf8");
++    expect(prompt).toContain("too slow");
++    expect(prompt).toContain("drops the audience line");
++    expect(prompt).toContain("+Write tersely.");
++  });
++});
++
++// ---- the gate, the override and the stamp, in detail -------------------------------------------
++
++import { EvalGateError, evalGateProblem, latestPendingProposal, viewProposal, type EvalGate } from "./proposals";
++
++function fixture(extra = "", status = "pending", base = 3) {
++  const dir = mkdtempSync(join(tmpdir(), "howdah-how99-gate-"));
++  writeFileSync(join(dir, "discover.md"), `---\nid: discover\nversion: 3\n---\nOld {{ context.goal }}\n`);
++  const path = join(dir, "discover.v4.proposal.md");
++  writeFileSync(path, `---\nid: discover\nbase_version: ${base}\nproposed_version: 4\nstatus: ${status}\n${extra}---\nNew {{ context.goal }}\n`);
++  return { dir, path, store: new PromptStore(dir) };
++}
++const gate = (g: EvalGate) => `eval_gate: ${JSON.stringify(g)}\n`;
++const real = (a: [number, number], b: [number, number]): EvalGate => ({ dry_run: false, a: { pass: a[0], judged: a[1] }, b: { pass: b[0], judged: b[1] } });
++
++describe("HOW-99 eval gate", () => {
++  test("a dry-run gate, a legacy DRY RUN score, no stamp, zero judged and B worse are all refused, leaving everything as it was", () => {
++    for (const [extra, why] of [
++      [gate({ ...real([1, 2], [2, 2]), dry_run: true }), /DRY RUN/],
++      ["eval_score: DRY RUN (HOWDAH_STUB, no agent ran) — A 0/0 vs B 0/0 passed\n", /DRY RUN/],
++      ["", /no A\/B result is stamped/],
++      ["eval_score: 9/15\neval_verdict: close\n", /no A\/B result is stamped/],
++      [gate(real([0, 0], [0, 0])), /judged no cases/],
++      [gate(real([3, 4], [2, 4])), /B passed 2\/4 against A's 3\/4/],
++      ["eval_gate: {not json\n", /cannot be read/],
++    ] as const) {
++      const { path, store } = fixture(extra);
++      const before = readFileSync(path, "utf8");
++      let err: unknown;
++      try {
++        acceptProposal(path, [consumer], store);
++      } catch (e) {
++        err = e;
++      }
++      expect(err).toBeInstanceOf(EvalGateError);
++      expect((err as Error).message).toMatch(why);
++      expect(readFileSync(path, "utf8")).toBe(before);
++      expect(store.load("discover").version).toBe(3);
++    }
++  });
++
++  test("a real A/B with B no worse than A accepts — equal rates included", () => {
++    for (const g of [real([1, 2], [2, 2]), real([2, 4], [1, 2])]) {
++      const { path, store } = fixture(gate(g));
++      expect(evalGateProblem(loadProposal(path).frontmatter)).toBeNull();
++      expect(acceptProposal(path, [consumer], store)).toBe(4);
++      expect(loadProposal(path).frontmatter).not.toContain("eval_override");
++    }
++  });
++
++  test("the override needs a reason, is recorded on the proposal and in the provenance, and waives only the eval", () => {
++    const blank = fixture();
++    expect(() => acceptProposal(blank.path, [consumer], blank.store, { overrideEval: "  \n " })).toThrow(/needs a reason/);
++    expect(loadProposal(blank.path).status).toBe("pending");
++
++    const { path, store, dir } = fixture();
++    expect(acceptProposal(path, [consumer], store, { overrideEval: "smoke-tested by hand\non three tickets" })).toBe(4);
++    const p = loadProposal(path);
++    expect(p.status).toBe("accepted");
++    expect(p.frontmatter).toContain("eval_override: smoke-tested by hand on three tickets");
++    expect(p.frontmatter).toMatch(/^eval_override_at: \S+$/m);
++    expect(readFileSync(join(dir, "discover.md"), "utf8") + JSON.stringify(store.load("discover"))).toContain("eval overridden: smoke-tested by hand on three tickets");
++    const view = viewProposal(dir, "discover.v4.proposal.md", store, dir, [consumer]);
++    expect(view.eval).toMatchObject({ gate_problem: null, override_reason: "smoke-tested by hand on three tickets" });
++
++    const stale = fixture("", "pending", 2);
++    expect(() => acceptProposal(stale.path, [consumer], stale.store, { overrideEval: "trust me" })).toThrow(/stale base/);
++    expect(loadProposal(stale.path).status).toBe("pending");
++  });
++
++  test("the review view carries the gate problem for a pending proposal only", () => {
++    const { dir, store } = fixture();
++    expect(viewProposal(dir, "discover.v4.proposal.md", store, dir, [consumer]).eval.gate_problem).toMatch(/no A\/B result/);
++    const done = fixture("", "rejected");
++    expect(viewProposal(done.dir, "discover.v4.proposal.md", done.store, done.dir, [consumer]).eval.gate_problem).toBeNull();
++  });
++
++  test("stampEval refuses a decided proposal and leaves its bytes alone; a restamp replaces the old gate", () => {
++    const { path } = fixture(gate(real([1, 2], [2, 2])), "accepted");
++    const before = readFileSync(path, "utf8");
++    expect(() => stampEval(path, "A 0/0 vs B 0/0", "x")).toThrow(/already accepted; only a pending proposal can be stamped/);
++    expect(readFileSync(path, "utf8")).toBe(before);
++
++    const pending = fixture(gate(real([1, 2], [2, 2])));
++    stampEval(pending.path, "9/15", "close");
++    const fm = loadProposal(pending.path).frontmatter;
++    expect(fm).not.toContain("eval_gate");
++    expect(evalGateProblem(fm)).toMatch(/no A\/B result/);
++    stampEval(pending.path, "A 1/2 vs B 2/2 passed", "B better", "r.json", real([1, 2], [2, 2]));
++    expect(evalGateProblem(loadProposal(pending.path).frontmatter)).toBeNull();
++  });
++
++  test("latestPendingProposal picks the newest pending proposal of the id, skipping decided, other ids and malformed files", () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-how99-latest-"));
++    expect(latestPendingProposal("delivery.publish", join(dir, "nope"))).toBeNull();
++    const put = (file: string, id: string, status: string, created: string) =>
++      writeFileSync(join(dir, file), `---\nid: ${id}\nbase_version: 1\nproposed_version: 2\nstatus: ${status}\ncreated: ${created}\n---\nx\n`);
++    put("delivery.publish.v2.proposal.md", "delivery.publish", "pending", "2026-01-01T00:00:00Z");
++    put("delivery.publish.v4.proposal.md", "delivery.publish", "pending", "2026-06-01T00:00:00Z");
++    put("delivery.publish.v5.proposal.md", "delivery.publish", "rejected", "2026-12-01T00:00:00Z");
++    put("other.v9.proposal.md", "other", "pending", "2026-12-12T00:00:00Z");
++    writeFileSync(join(dir, "broken.proposal.md"), "no front-matter");
++    expect(latestPendingProposal("delivery.publish", dir)).toBe(join(dir, "delivery.publish.v4.proposal.md"));
++    expect(latestPendingProposal("missing", dir)).toBeNull();
++  });
++});
+diff --git a/prompts/proposals.ts b/prompts/proposals.ts
+index c0d54e9..24e1da0 100644
+--- a/prompts/proposals.ts
++++ b/prompts/proposals.ts
+@@ -2,14 +2,23 @@
+ /**
+  * Proposal lifecycle over reviser output files (eng review D7 + OV-3).
+  *
+- *   bun prompts/proposals.ts accept reviser/proposals/<id>.vN.proposal.md
++ *   bun prompts/proposals.ts accept reviser/proposals/<id>.vN.proposal.md [--override-eval "reason"]
+  *   bun prompts/proposals.ts reject reviser/proposals/<id>.vN.proposal.md "reason"
+  *
+- * accept() delegates the guards to PromptStore.accept (stale base — the prompt OR anything it
++ * accept() is held by the EVAL first (HOW-99): a proposal is accepted only when a REAL A/B
++ * result is stamped on it (`eval_gate`, written by `reviser/eval/ab.ts --stamp`) and B passed
++ * at least as often as A. A dry run (HOWDAH_STUB — no agent ran), no stamp, or a revision that
++ * did worse is refused by `evalGateProblem`, the ONE verdict the CLI, the server route and the
++ * review screen all read. Accepting anyway is an explicit override that must carry a reason,
++ * and the reason is recorded on the proposal and in the prompt's provenance. The override
++ * waives only the eval: the store's guards still run.
++ *
++ * Then accept() delegates to PromptStore.accept (stale base — the prompt OR anything it
+  * includes moved —, a changed include set without `fork: true`, template reads) and, on
+  * success, stamps the proposal file `status: accepted`. reject() stamps
+- * `status: rejected` + the reason — the reviser reads rejections as feedback for the
+- * next reflection round, so the reason is part of the loop, not just bookkeeping.
++ * `status: rejected` + the reason — reviser/revise.ts reads every rejected proposal of the
++ * same prompt (its diff and this reason) into the next reflection as a negative example, so
++ * the reason is part of the loop, not just bookkeeping.
+  *
+  * Includes (system-map 1c review): a proposal records `base_includes` — the versions of the
+  * prompts its prompt `{{> id }}`-included when it was drafted (JSON in the front-matter). The
+@@ -78,14 +87,80 @@ function stamp(p: Proposal, lines: string): void {
+   writeFileSync(p.path, `---\n${fm}\n---\n${p.body}`);
+ }
+ 
+-export function acceptProposal(path: string, graphs: Graph<any>[], store = new PromptStore()): number {
++/**
++ * HOW-99: the machine-readable half of an A/B stamp. `eval_score` is prose for a person; the
++ * accept gate reads this instead, so it never parses a sentence. Written only by
++ * `ab.ts --stamp` (see `gateOf`); a checklist eval stamps no gate and cannot unlock accept.
++ */
++export interface EvalGate {
++  dry_run: boolean;
++  a: { pass: number; judged: number };
++  b: { pass: number; judged: number };
++}
++
++/** Refused by the eval gate — a distinct type so the route can say `code: "eval-gate"`. */
++export class EvalGateError extends PromptStoreError {}
++
++function parseGate(raw: string): EvalGate | null {
++  try {
++    const g = JSON.parse(raw) as Partial<EvalGate>;
++    const arm = (x: unknown): x is { pass: number; judged: number } =>
++      typeof x === "object" && x !== null && Number.isInteger((x as any).pass) && Number.isInteger((x as any).judged) && (x as any).pass >= 0 && (x as any).pass <= (x as any).judged;
++    if (typeof g.dry_run !== "boolean" || !arm(g.a) || !arm(g.b)) return null;
++    return g as EvalGate;
++  } catch {
++    return null;
++  }
++}
++
++/**
++ * The ONE eval verdict on accepting a proposal (HOW-99): null when a real A/B shows B no worse
++ * than A, else the reason in plain words. Read by `acceptProposal` (CLI and route alike) and by
++ * the review screen through `ProposalView.eval.gate_problem`, so they cannot disagree.
++ */
++export function evalGateProblem(frontmatter: string): string | null {
++  const raw = frontMatterField(frontmatter, "eval_gate");
++  if (raw === null) {
++    const score = frontMatterField(frontmatter, "eval_score");
++    if (score !== null && score.startsWith("DRY RUN")) return "the stamped eval is a DRY RUN (HOWDAH_STUB): no agent ran, so it says nothing about the revision";
++    return "no A/B result is stamped on it; run `bun reviser/eval/ab.ts --cases <dir> --a <current> --b <this proposal> --stamp <this proposal>`";
++  }
++  const g = parseGate(raw);
++  if (g === null) return "its stamped A/B result cannot be read";
++  if (g.dry_run) return "the stamped A/B is a DRY RUN (HOWDAH_STUB): no agent ran, so it says nothing about the revision";
++  if (g.a.judged === 0 || g.b.judged === 0) return `the stamped A/B judged no cases (A ${g.a.pass}/${g.a.judged}, B ${g.b.pass}/${g.b.judged})`;
++  // B no worse than A: compare pass RATES, cross-multiplied so no float rounding decides it
++  if (g.b.pass * g.a.judged < g.a.pass * g.b.judged) return `B passed ${g.b.pass}/${g.b.judged} against A's ${g.a.pass}/${g.a.judged}: the revision did worse`;
++  return null;
++}
++
++export interface AcceptOptions {
++  /** accept although the eval gate refuses — the reason is required and recorded */
++  overrideEval?: string;
++}
++
++export function acceptProposal(path: string, graphs: Graph<any>[], store = new PromptStore(), opts: AcceptOptions = {}): number {
+   const p = loadProposal(path);
+   if (p.status !== "pending") throw new PromptStoreError(`${p.id} proposal is already ${p.status}`);
++  const override = opts.overrideEval === undefined ? undefined : opts.overrideEval.replace(/\s+/g, " ").trim();
++  if (override === "") throw new PromptStoreError("an eval override needs a reason");
++  if (override === undefined) {
++    const problem = evalGateProblem(p.frontmatter);
++    if (problem !== null) throw new EvalGateError(`accept is held by the eval: ${problem}. Override it with a reason to accept anyway`);
++  }
+   const v = store.accept(
+-    { id: p.id, base_version: p.base_version, base_includes: p.base_includes, fork: p.fork, body: p.body, provenance: `proposal ${path}` },
++    {
++      id: p.id,
++      base_version: p.base_version,
++      base_includes: p.base_includes,
++      fork: p.fork,
++      body: p.body,
++      provenance: `proposal ${path}${override === undefined ? "" : ` (eval overridden: ${override})`}`,
++    },
+     graphs,
+   );
+-  stamp(p, `status: accepted\naccepted_at: ${new Date().toISOString()}`);
++  const now = new Date().toISOString();
++  stamp(p, `status: accepted\naccepted_at: ${now}${override === undefined ? "" : `\neval_override: ${override}\neval_override_at: ${now}`}`);
+   return v;
+ }
+ 
+@@ -122,8 +197,17 @@ export interface ProposalView extends Proposal {
+   stale_reason: string | null;
+   /** graph nodes that run this prompt through an include — accepting changes them too */
+   indirect_consumers: Consumer[];
+-  /** A3.3: per-prompt eval case, authored lazily; absent for most prompts */
+-  eval: { case: string | null; score: string | null; verdict: string | null; report: string | null };
++  /** A3.3: per-prompt eval case, authored lazily; absent for most prompts. HOW-99:
++   *  `gate_problem` is why accept is held by the eval (pending proposals only; null = it is
++   *  not), and `override_reason` is what an operator gave when accepting over it */
++  eval: {
++    case: string | null;
++    score: string | null;
++    verdict: string | null;
++    report: string | null;
++    gate_problem: string | null;
++    override_reason: string | null;
++  };
+   /** A2.1 evidence: the feedback this revision answers */
+   feedback: FeedbackEntry[];
+ }
+@@ -180,6 +264,8 @@ export function viewProposal(dir: string, file: string, store = new PromptStore(
+       score: frontMatterField(frontmatter, "eval_score"),
+       verdict: frontMatterField(frontmatter, "eval_verdict"),
+       report: frontMatterField(frontmatter, "eval_report"),
++      gate_problem: p.status === "pending" ? evalGateProblem(p.frontmatter) : null,
++      override_reason: frontMatterField(frontmatter, "eval_override"),
+     },
+     feedback: readFeedback(join(root, "feedback"), p.id),
+   };
+@@ -206,32 +292,68 @@ export function listProposals(dir = proposalsDir(), store = new PromptStore(), r
+ /**
+  * Stamp an eval result onto a pending proposal (A3.3's accept gate, made visible). HOW-42:
+  * `report` is the path of the full A/B report (paired table, cost, trajectory deltas), so the
+- * accept/reject screen can point at the evidence and not only the one-line score.
++ * accept/reject screen can point at the evidence and not only the one-line score. HOW-99:
++ * `gate` is the machine-readable A/B result the accept gate reads; every stamp replaces the
++ * previous one whole, so a later checklist stamp cannot leave an older A/B gate behind. Only
++ * a PENDING proposal may be stamped: a decided one's eval is part of the record of why.
+  */
+-export function stampEval(path: string, score: string, verdict: string, report?: string): void {
++export function stampEval(path: string, score: string, verdict: string, report?: string, gate?: EvalGate): void {
+   const p = loadProposal(path);
++  if (p.status !== "pending") throw new PromptStoreError(`${p.id} proposal is already ${p.status}; only a pending proposal can be stamped`);
+   const fm = p.frontmatter
+     .replace(/^eval_score:.*$\n?/m, "")
+     .replace(/^eval_verdict:.*$\n?/m, "")
+-    .replace(/^eval_report:.*$\n?/m, "");
++    .replace(/^eval_report:.*$\n?/m, "")
++    .replace(/^eval_gate:.*$\n?/m, "");
++  const flat = (s: string) => s.replace(/\n/g, " ");
+   writeFileSync(
+     path,
+-    `---\n${fm.trimEnd()}\neval_score: ${score}\neval_verdict: ${verdict.replace(/\n/g, " ")}${report ? `\neval_report: ${report}` : ""}\n---\n${p.body}`,
++    `---\n${fm.trimEnd()}\neval_score: ${flat(score)}\neval_verdict: ${flat(verdict)}${report ? `\neval_report: ${report}` : ""}${gate ? `\neval_gate: ${JSON.stringify(gate)}` : ""}\n---\n${p.body}`,
+   );
+ }
+ 
++/**
++ * HOW-99: the newest PENDING proposal for `id` in `dir`, by its `created` stamp — how an eval
++ * script finds what to score instead of hard-coding a version that goes stale with the prompt.
++ */
++export function latestPendingProposal(id: string, dir: string): string | null {
++  if (!existsSync(dir)) return null;
++  let best: { path: string; created: string } | null = null;
++  for (const file of readdirSync(dir)) {
++    if (!file.endsWith(".proposal.md")) continue;
++    const path = join(dir, file);
++    let p: Proposal;
++    try {
++      p = loadProposal(path);
++    } catch {
++      continue; // a malformed file is not a candidate
++    }
++    if (p.id !== id || p.status !== "pending") continue;
++    const created = frontMatterField(p.frontmatter, "created") ?? "";
++    if (best === null || created.localeCompare(best.created) > 0) best = { path, created };
++  }
++  return best?.path ?? null;
++}
++
+ if (import.meta.main) {
+-  const [cmd, path, reason] = process.argv.slice(2);
+-  if (cmd === "accept" && path) {
+-    // EVERY registered graph: validateTemplateReads only checks the graphs it is handed, so
+-    // a hand-maintained subset here would silently skip the OV-3 guard for the rest
+-    const v = acceptProposal(path, Object.values(GRAPHS));
+-    console.log(`accepted → v${v}`);
+-  } else if (cmd === "reject" && path && reason) {
+-    rejectProposal(path, reason);
+-    console.log("rejected");
+-  } else {
+-    console.error("usage: proposals.ts accept <path> | reject <path> <reason>");
++  const [cmd, path, ...rest] = process.argv.slice(2);
++  const usage = 'usage: proposals.ts accept <path> [--override-eval "<reason>"] | reject <path> <reason>';
++  try {
++    if (cmd === "accept" && path && (rest.length === 0 || (rest.length === 2 && rest[0] === "--override-eval"))) {
++      // EVERY registered graph: validateTemplateReads only checks the graphs it is handed, so
++      // a hand-maintained subset here would silently skip the OV-3 guard for the rest
++      const v = acceptProposal(path, Object.values(GRAPHS), undefined, rest.length ? { overrideEval: rest[1]! } : {});
++      console.log(`accepted → v${v}${rest.length ? " (over its eval)" : ""}`);
++    } else if (cmd === "reject" && path && rest.length === 1 && rest[0]) {
++      rejectProposal(path, rest[0]);
++      console.log("rejected");
++    } else {
++      console.error(usage);
++      process.exit(1);
++    }
++  } catch (err) {
++    // a refusal (eval gate, stale base, undeclared read) is an answer, not a crash
++    console.error(err instanceof Error ? err.message : String(err));
+     process.exit(1);
+   }
+ }
+diff --git a/prompts/store.test.ts b/prompts/store.test.ts
+index d390259..4e675b8 100644
+--- a/prompts/store.test.ts
++++ b/prompts/store.test.ts
+@@ -130,7 +130,7 @@ describe("proposal files", () => {
+     const promptDir = mkTmp(join(tmpdir(), "howdah-prop-"));
+     wf(join(promptDir, "discover.md"), `---\nid: discover\nversion: 3\n---\nOld {{ context.goal }}\n`);
+     const path = join(promptDir, "discover.v4.proposal.md");
+-    wf(path, `---\nid: discover\nbase_version: ${base}\nproposed_version: 4\nstatus: ${status}\n---\nNew {{ context.goal }}\n`);
++    wf(path, `---\nid: discover\nbase_version: ${base}\nproposed_version: 4\nstatus: ${status}\neval_gate: {"dry_run":false,"a":{"pass":1,"judged":2},"b":{"pass":2,"judged":2}}\n---\nNew {{ context.goal }}\n`);
+     return { store: new PromptStore(promptDir), path };
+   }
+ 
+diff --git a/reviser/eval/ab.test.ts b/reviser/eval/ab.test.ts
+index 543625c..c6bdde2 100644
+--- a/reviser/eval/ab.test.ts
++++ b/reviser/eval/ab.test.ts
+@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import {
+-  buildReport, classify, formatReport, judgeReview, loadCases, parseVariant, prepareHome, runAB, stampLine,
++  buildReport, classify, formatReport, judgeReview, loadCases, parseVariant, prepareHome, runAB, stampLine, gateOf,
+   type ArmRun, type CaseResult, type EvalCase, type ReviewOracle, type Runner, type Variant,
+ } from "./ab";
+ import type { LoggedEvent, RunEvent } from "../../log/events";
+@@ -186,6 +186,15 @@ describe("buckets and verdicts (injected runner)", () => {
+     const report = buildReport(["c"], 1, [{ arm: "A", label: "A" }, { arm: "B", label: "B" }], [res, { ...res, arm: "B", outcome: "fail" }], false);
+     expect(report.comparisons![0]!.table).toEqual({ both: 0, a_only: 1, b_only: 0, neither: 0 });
+   });
++
++  test("HOW-99: gateOf is the first B arm against A by judged cases, and says whether it was a dry run", () => {
++    const res: CaseResult = { case: "c", arm: "A", variant: "A", repeat: 1, outcome: "pass", oracle: null, fell_back: false, harnesses: ["claude"], usage: emptyRollup(), turns: 0, profiles: [], run_dir: "" };
++    const report = buildReport(["c"], 1, [{ arm: "A", label: "A" }, { arm: "B", label: "B" }], [res, { ...res, arm: "B", outcome: "fail" }], false);
++    expect(gateOf(report, { dryRun: false })).toEqual({ dry_run: false, a: { pass: 1, judged: 1 }, b: { pass: 0, judged: 1 } });
++    expect(gateOf(report, { dryRun: true })!.dry_run).toBe(true);
++    const aOnly = buildReport(["c"], 1, [{ arm: "A", label: "A" }], [res], false);
++    expect(gateOf(aOnly, { dryRun: false })).toBeUndefined();
++  });
+ });
+ 
+ test("the case set's oracle files exist and are hidden from the repo's own suite", () => {
+diff --git a/reviser/eval/ab.ts b/reviser/eval/ab.ts
+index 290adb3..3e97cc4 100644
+--- a/reviser/eval/ab.ts
++++ b/reviser/eval/ab.ts
+@@ -65,7 +65,7 @@ import { readWorktreeRecord } from "../../engine/executors/worktree-record";
+ import { runShell } from "../../engine/executors/shell";
+ import { ensureHowdahHome, saveConfig } from "../../config/config";
+ import { ensureLocalDirs, localGraphPath, localPromptsDir } from "../../graphs/local";
+-import { stampEval } from "../../prompts/proposals";
++import { stampEval, type EvalGate } from "../../prompts/proposals";
+ import { benjaminiHochberg, enoughDiscordant, mcnemarExact, median, MIN_DISCORDANT } from "./stats";
+ 
+ const ROOT = resolve(import.meta.dir, "..", "..");
+@@ -638,6 +638,18 @@ export function stampLine(r: ABReport, opts: { dryRun?: boolean } = {}): { score
+   return opts.dryRun ? { score: `DRY RUN (HOWDAH_STUB, no agent ran) — ${score}`, verdict: `dry run only; run the real A/B before deciding — ${verdict}` } : { score, verdict };
+ }
+ 
++/**
++ * HOW-99: the machine-readable result the accept gate reads (`evalGateProblem`) — the first B
++ * arm against A, by judged cases (pass + fail; unjudged, parked and errored runs prove nothing
++ * either way). Undefined with no B arm: there is nothing to compare.
++ */
++export function gateOf(r: ABReport, opts: { dryRun: boolean }): EvalGate | undefined {
++  const a = r.arms[0];
++  const b = r.arms[1];
++  if (!a || !b) return undefined;
++  return { dry_run: opts.dryRun, a: { pass: a.pass, judged: a.pass + a.fail }, b: { pass: b.pass, judged: b.pass + b.fail } };
++}
++
+ // ---- CLI ---------------------------------------------------------------------------------------
+ 
+ function parseArgs(argv: string[]) {
+@@ -685,8 +697,9 @@ if (import.meta.main) {
+   if (args.stamp) {
+     const reportPath = args.out ?? args.stamp.replace(/\.proposal\.md$/, "") + ".ab-report.json";
+     if (!args.out) writeFileSync(reportPath, json + "\n");
+-    const { score, verdict } = stampLine(report, { dryRun: !!process.env.HOWDAH_STUB });
+-    stampEval(args.stamp, score, verdict, reportPath);
++    const dryRun = !!process.env.HOWDAH_STUB;
++    const { score, verdict } = stampLine(report, { dryRun });
++    stampEval(args.stamp, score, verdict, reportPath, gateOf(report, { dryRun }));
+     console.error(`stamped ${args.stamp} (report: ${reportPath})`);
+   }
+   console.log(args.json ? json : formatReport(report));
+diff --git a/reviser/eval/delivery-publish.eval.ts b/reviser/eval/delivery-publish.eval.ts
+index 9774388..851460a 100644
+--- a/reviser/eval/delivery-publish.eval.ts
++++ b/reviser/eval/delivery-publish.eval.ts
+@@ -10,8 +10,14 @@
+  *   FEEDBACK CAPTURED — does the proposal encode each element the hand edit added?
+  *   NOTHING LOST      — does the proposal preserve the stock prompt's constraints?
+  * The human diff-read remains the final gate (shaping R2); this prints the evidence.
++ *
++ * Which proposal (HOW-99): the one the reviser just wrote (its `proposal: <path>` line) when
++ * this script ran it, else the newest PENDING delivery.publish proposal — never a hard-coded
++ * version, which went stale the moment the prompt moved past v1. A checklist stamp carries no
++ * A/B gate, so it never unlocks accept on its own (prompts/proposals.ts evalGateProblem).
+  */
+ import { readFileSync } from "node:fs";
++import { latestPendingProposal, proposalsDir } from "../../prompts/proposals";
+ import { spawnSync } from "node:child_process";
+ import { join, dirname } from "node:path";
+ 
+@@ -19,6 +25,7 @@ const HERE = dirname(new URL(import.meta.url).pathname);
+ const ROOT = join(HERE, "..", "..");
+ 
+ // 1. Run the reviser (skippable with --score-only to re-score an existing proposal).
++let proposalPath: string | null = null;
+ if (!process.argv.includes("--score-only")) {
+   const run = spawnSync("bun", [join(ROOT, "reviser", "revise.ts"), "delivery.publish"], {
+     encoding: "utf8",
+@@ -30,9 +37,16 @@ if (!process.argv.includes("--score-only")) {
+     process.exit(1);
+   }
+   console.log(run.stdout);
++  proposalPath = run.stdout.match(/^proposal: (.+)$/m)?.[1]?.trim() ?? null;
++}
++proposalPath ??= latestPendingProposal("delivery.publish", proposalsDir(ROOT));
++if (proposalPath === null) {
++  console.error("no pending delivery.publish proposal to score — run without --score-only to draft one");
++  process.exit(1);
+ }
++console.log(`scoring ${proposalPath}`);
+ 
+-const proposal = readFileSync(join(ROOT, "reviser", "proposals", "delivery.publish.v2.proposal.md"), "utf8");
++const proposal = readFileSync(proposalPath, "utf8");
+ const groundTruth = readFileSync(join(HERE, "ground-truth.md"), "utf8");
+ const stock = readFileSync(join(ROOT, "prompts", "delivery.publish.md"), "utf8");
+ 
+@@ -96,10 +110,9 @@ console.log(`VERDICT: ${verdict}`);
+ // instead of an empty field (A3.3). Only a PENDING proposal can be stamped.
+ if (process.argv.includes("--stamp")) {
+   const { stampEval } = await import("../../prompts/proposals");
+-  const path = join(ROOT, "reviser", "proposals", "delivery.publish.v2.proposal.md");
+   try {
+-    stampEval(path, `${total}/${max}`, verdict);
+-    console.log(`stamped eval result onto ${path}`);
++    stampEval(proposalPath, `${total}/${max}`, verdict);
++    console.log(`stamped eval result onto ${proposalPath}`);
+   } catch (err) {
+     console.error(`could not stamp: ${err instanceof Error ? err.message : String(err)}`);
+   }
+diff --git a/reviser/revise.test.ts b/reviser/revise.test.ts
+index ffd5f9f..f62020f 100644
+--- a/reviser/revise.test.ts
++++ b/reviser/revise.test.ts
+@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
+ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+-import { buildReflection, evidenceSource, includedPrompts, loadPrompt, proposalFile } from "./revise";
++import { buildReflection, evidenceSource, includedPrompts, loadPrompt, loadRejections, MAX_REJECTIONS, proposalFile, proposalStem } from "./revise";
+ import { loadProposal } from "../prompts/proposals";
+ 
+ function root(): string {
+@@ -132,3 +132,57 @@ describe("behavioural evidence (HOW-35)", () => {
+     expect(prompt).toContain("too slow");
+   });
+ });
++
++describe("HOW-99: rejected proposals are negative examples, and a decision is never overwritten", () => {
++  const put = (dir: string, file: string, id: string, status: string, extra = "") =>
++    writeFileSync(join(dir, file), `---\nid: ${id}\nbase_version: 1\nproposed_version: 2\nstatus: ${status}\n${extra}---\nbody\n`);
++
++  test("only this prompt's REJECTED proposals are read, newest first, with diff and reason", () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-rej-"));
++    put(dir, "work.v2.proposal.md", "work", "rejected", "rejected_at: 2026-12-01T00:00:00Z\nrejection_reason: drops the audience line\n");
++    writeFileSync(join(dir, "work.v2.diff"), "-Write for the operator.\n+Write tersely.\n");
++    put(dir, "work.v2.r2.proposal.md", "work", "rejected", "rejected_at: 2026-12-05T00:00:00Z\nrejection_reason: too long\n");
++    put(dir, "work.v3.proposal.md", "work", "pending");
++    put(dir, "work.v4.proposal.md", "work", "accepted");
++    put(dir, "other.v2.proposal.md", "other", "rejected", "rejected_at: 2026-12-09T00:00:00Z\nrejection_reason: not about work\n");
++    writeFileSync(join(dir, "junk.proposal.md"), "no front-matter at all");
++    const rej = loadRejections("work", dir);
++    expect(rej.map((r) => [r.file, r.reason])).toEqual([["work.v2.r2.proposal.md", "too long"], ["work.v2.proposal.md", "drops the audience line"]]);
++    expect(rej[0]!.diff).toBe("(no diff recorded)");
++
++    const prompt = buildReflection("work", 1, "Write for the operator.\n", [{ run: "r", node: "n", visit: 1, verdict: "reject", note: "n" }], { rejected: rej });
++    expect(prompt).toContain("PREVIOUSLY REJECTED REVISIONS");
++    expect(prompt).toContain("(reason: drops the audience line)");
++    expect(prompt).toContain("+Write tersely.");
++    expect(prompt).toContain("Do not repeat a change a human already rejected");
++    expect(prompt).not.toContain("not about work");
++  });
++
++  test("with no rejections the reflection is byte-identical to before", () => {
++    const fb = [{ run: "r", node: "n", visit: 1, verdict: "reject", note: "n" }];
++    expect(buildReflection("work", 1, "b\n", fb, { rejected: [] })).toBe(buildReflection("work", 1, "b\n", fb));
++    expect(buildReflection("work", 1, "b\n", fb)).not.toContain("REJECTED");
++  });
++
++  test("at most MAX_REJECTIONS, and a long diff is cut", () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-rej-cap-"));
++    for (let i = 0; i < MAX_REJECTIONS + 2; i++) put(dir, `work.v2.r${i + 2}.proposal.md`, "work", "rejected", `rejected_at: 2026-12-0${i + 1}T00:00:00Z\nrejection_reason: r${i}\n`);
++    writeFileSync(join(dir, "work.v2.r8.diff"), "x".repeat(10_000));
++    const rej = loadRejections("work", dir);
++    expect(rej).toHaveLength(MAX_REJECTIONS);
++    expect(rej[0]!.reason).toBe(`r${MAX_REJECTIONS + 1}`);
++    expect(rej[0]!.diff).toContain("diff cut at");
++    expect(rej[0]!.diff.length).toBeLessThan(6100);
++  });
++
++  test("proposalStem keeps a decided proposal and replaces only a pending one", () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-stem-"));
++    expect(proposalStem("work", 2, dir)).toBe("work.v2");
++    put(dir, "work.v2.proposal.md", "work", "pending");
++    expect(proposalStem("work", 2, dir)).toBe("work.v2");
++    put(dir, "work.v2.proposal.md", "work", "rejected");
++    expect(proposalStem("work", 2, dir)).toBe("work.v2.r2");
++    put(dir, "work.v2.r2.proposal.md", "work", "accepted");
++    expect(proposalStem("work", 2, dir)).toBe("work.v2.r3");
++  });
++});
+diff --git a/reviser/revise.ts b/reviser/revise.ts
+index ae5da3b..5e6d84b 100644
+--- a/reviser/revise.ts
++++ b/reviser/revise.ts
+@@ -27,6 +27,14 @@
+  *     one part. (Aggregating every includer's feedback was rejected: feedback on unrelated parts
+  *     of each includer would drown the part the partial owns.)
+  *
++ * Rejections are negative evidence (HOW-99): every proposal for the same prompt id that a human
++ * REJECTED (`status: rejected` under the output dir) goes into the reflection with its diff and
++ * the human's reason, as an example of what not to propose again — the newest few, each diff
++ * capped. A prompt with no rejections reads exactly as before. And a decided proposal is never
++ * overwritten: when `<id>.v<N>.proposal.md` is already accepted or rejected, the new draft is
++ * written as `<id>.v<N>.r<k>` (sidecars follow), because the rejection the next round must
++ * read is that very file. A PENDING draft of the same base is still replaced, as before.
++ *
+  * Behavioural evidence (HOW-35): every run under $HOWDAH_HOME/runs that rendered the evidence
+  * prompt contributes its node@visit trajectory profile (log/trajectory.ts) — derived by rule,
+  * not judged — and the reflection gets a `BEHAVIOURAL EVIDENCE` block summarising them ("in 7
+@@ -38,7 +46,7 @@
+ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+ import { spawnSync } from "node:child_process";
+ import { join, dirname } from "node:path";
+-import { expandIncludes, isPartialId, splitFrontMatter } from "../core/template";
++import { expandIncludes, frontMatterField, isPartialId, splitFrontMatter } from "../core/template";
+ import { readLog } from "../log/write";
+ import { deriveProfile, type TrajectoryProfile, type TrajectoryData } from "../log/trajectory";
+ import { howdahHome } from "../config/config";
+@@ -69,6 +77,69 @@ export function loadFeedback(id: string, root = ROOT): Array<Record<string, unkn
+     .map((l) => JSON.parse(l));
+ }
+ 
++/** A proposal a human rejected — the reviser's negative example (HOW-99). */
++export interface RejectedProposal {
++  file: string;
++  base_version: string | null;
++  proposed_version: string | null;
++  reason: string;
++  rejected_at: string;
++  diff: string;
++}
++
++/** how many past rejections a reflection carries, and how much of each diff */
++export const MAX_REJECTIONS = 5;
++export const MAX_REJECTION_DIFF = 6000;
++
++/**
++ * Every rejected proposal for `id` in `dir`, newest first (by `rejected_at`), at most
++ * MAX_REJECTIONS. Read with the template module's front-matter helpers rather than
++ * prompts/proposals.ts, which pulls in the whole graph registry. A malformed file is skipped.
++ */
++export function loadRejections(id: string, dir: string): RejectedProposal[] {
++  if (!existsSync(dir)) return [];
++  const out: RejectedProposal[] = [];
++  for (const file of readdirSync(dir)) {
++    if (!file.endsWith(".proposal.md")) continue;
++    let fm: string | null;
++    try {
++      fm = splitFrontMatter(readFileSync(join(dir, file), "utf8")).frontmatter;
++    } catch {
++      continue;
++    }
++    if (frontMatterField(fm, "id") !== id || frontMatterField(fm, "status") !== "rejected") continue;
++    const diffPath = join(dir, file.replace(/\.proposal\.md$/, ".diff"));
++    let diff = existsSync(diffPath) ? readFileSync(diffPath, "utf8").trimEnd() : "(no diff recorded)";
++    if (diff.length > MAX_REJECTION_DIFF) diff = `${diff.slice(0, MAX_REJECTION_DIFF)}\n… (diff cut at ${MAX_REJECTION_DIFF} characters)`;
++    out.push({
++      file,
++      base_version: frontMatterField(fm, "base_version"),
++      proposed_version: frontMatterField(fm, "proposed_version"),
++      reason: frontMatterField(fm, "rejection_reason") ?? "(no reason recorded)",
++      rejected_at: frontMatterField(fm, "rejected_at") ?? "",
++      diff,
++    });
++  }
++  return out.sort((a, b) => b.rejected_at.localeCompare(a.rejected_at) || a.file.localeCompare(b.file)).slice(0, MAX_REJECTIONS);
++}
++
++/**
++ * The file stem a new proposal is written under: `<id>.v<N>`, unless that proposal exists and
++ * is already decided — then `<id>.v<N>.r<k>` for the smallest free k ≥ 2, so the decision (and
++ * the rejection reason the next round reads) is never overwritten.
++ */
++export function proposalStem(id: string, proposedVersion: number, dir: string): string {
++  const base = `${id}.v${proposedVersion}`;
++  const decided = (stem: string) => {
++    const p = join(dir, `${stem}.proposal.md`);
++    if (!existsSync(p)) return false;
++    const status = frontMatterField(splitFrontMatter(readFileSync(p, "utf8")).frontmatter, "status");
++    return status !== "pending";
++  };
++  if (!decided(base)) return base;
++  for (let k = 2; ; k++) if (!decided(`${base}.r${k}`)) return `${base}.r${k}`;
++}
++
+ /** A prompt this one includes: its id, current version and (expanded) text. */
+ export interface IncludedPrompt {
+   id: string;
+@@ -163,7 +234,7 @@ export function buildReflection(
+   version: number,
+   body: string,
+   feedback: Array<Record<string, unknown>>,
+-  opts: { instances?: string; included?: IncludedPrompt[]; evidenceFrom?: string; behaviour?: string } = {},
++  opts: { instances?: string; included?: IncludedPrompt[]; evidenceFrom?: string; behaviour?: string; rejected?: RejectedProposal[] } = {},
+ ): string {
+   const fb = feedback
+     .map((f, i) => `FEEDBACK ${i + 1} (run ${f.run}, node ${f.node}@${f.visit}, verdict: ${f.verdict}):\n${f.note}`)
+@@ -181,13 +252,19 @@ ${included.map((p) => `<<<INCLUDED ${p.id} v${p.version}\n${p.text}\nINCLUDED ${
+     opts.evidenceFrom && opts.evidenceFrom !== id
+       ? `\nNOTE: ${id} is a partial — it is only ever rendered inside other prompts. The feedback below judged renders of ${opts.evidenceFrom}, which includes it: act only on the parts of that feedback that concern the text ${id} owns.\n`
+       : "";
++  const rejected = opts.rejected ?? [];
++  const rejectedSection = rejected.length
++    ? `\nPREVIOUSLY REJECTED REVISIONS of this prompt (negative examples — a human read each diff and rejected it for the reason given; do not propose these changes again, and make sure your revision does not reintroduce what each reason objects to):
++${rejected.map((r) => `<<<REJECTED v${r.base_version ?? "?"}→v${r.proposed_version ?? "?"} (reason: ${r.reason})\n${r.diff}\nREJECTED>>>`).join("\n")}
++`
++    : "";
+   return `You are a prompt engineer improving one prompt in an agent workflow, using the GEPA method: reflect on what the current prompt produced, what the human's feedback says went wrong, and propose ONE revised prompt.
+ 
+ RULES:
+ - Preserve every existing constraint and behaviour of the current prompt that the feedback does not ask to change. Do not drop instructions, do not reorder sections without cause, do not change the declared outputs.
+ - Apply the feedback precisely: encode what the human asked for as durable instructions, not as one-off patches.
+ - Keep the prompt's voice and format consistent with the original.
+-- Change as little as possible while fully satisfying the feedback.${included.length ? "\n- Keep every `{{> id }}` include line exactly (see INCLUDED PROMPTS)." : ""}
++- Change as little as possible while fully satisfying the feedback.${included.length ? "\n- Keep every `{{> id }}` include line exactly (see INCLUDED PROMPTS)." : ""}${rejected.length ? "\n- Do not repeat a change a human already rejected (see PREVIOUSLY REJECTED REVISIONS)." : ""}
+ 
+ CURRENT PROMPT (id: ${id}, version: ${version}):
+ <<<PROMPT
+@@ -196,7 +273,7 @@ PROMPT>>>
+ ${includesSection}${evidenceNote}
+ HUMAN FEEDBACK:
+ ${fb}
+-${opts.instances ? `\nRENDERED INSTANCES AND OUTCOMES (evidence):\n${opts.instances}\n` : ""}${opts.behaviour ? `\nBEHAVIOURAL EVIDENCE (derived by rule from the tool calls of past runs of this prompt — what the agent DID, not what it said; weigh it alongside the feedback, and do not invent a change it does not support):\n${opts.behaviour}\n` : ""}
++${rejectedSection}${opts.instances ? `\nRENDERED INSTANCES AND OUTCOMES (evidence):\n${opts.instances}\n` : ""}${opts.behaviour ? `\nBEHAVIOURAL EVIDENCE (derived by rule from the tool calls of past runs of this prompt — what the agent DID, not what it said; weigh it alongside the feedback, and do not invent a change it does not support):\n${opts.behaviour}\n` : ""}
+ FIRST: in 3-5 bullet lines, reflect on exactly what the feedback demands and where in the prompt it belongs (this is your reasoning, shown to the human).
+ THEN: output the complete revised prompt between the markers <<<REVISED and REVISED>>> with nothing else inside them.`;
+ }
+@@ -263,9 +340,12 @@ if (import.meta.main) {
+   }
+   const instancesText = instances ? readFileSync(instances, "utf8") : undefined;
+ 
+-  console.error(`revising ${id} v${version} from ${feedback.length} feedback entr${feedback.length === 1 ? "y" : "ies"}${source !== id ? ` on ${source}` : ""}…`);
++  const rejected = loadRejections(id, out);
++  console.error(
++    `revising ${id} v${version} from ${feedback.length} feedback entr${feedback.length === 1 ? "y" : "ies"}${source !== id ? ` on ${source}` : ""}${rejected.length ? ` and ${rejected.length} rejected proposal${rejected.length === 1 ? "" : "s"}` : ""}…`,
++  );
+   const behaviour = summariseProfiles(loadProfiles(source));
+-  const reflectionPrompt = buildReflection(id, version, body, feedback, { instances: instancesText, included, evidenceFrom: source, behaviour });
++  const reflectionPrompt = buildReflection(id, version, body, feedback, { instances: instancesText, included, evidenceFrom: source, behaviour, rejected });
+   if (process.env.HOWDAH_STUB) {
+     // no tokens: show what the model WOULD have been asked, and stop
+     mkdirSync(out, { recursive: true });
+@@ -285,13 +365,14 @@ if (import.meta.main) {
+   const reflection = answer.slice(0, answer.indexOf("<<<REVISED")).trim();
+ 
+   mkdirSync(out, { recursive: true });
+-  const proposalPath = join(out, `${id}.v${version + 1}.proposal.md`);
++  const stem = proposalStem(id, version + 1, out);
++  const proposalPath = join(out, `${stem}.proposal.md`);
+   writeFileSync(proposalPath, proposalFile(id, version, included, revised));
+   const diff = unifiedDiff(body, revised, proposalPath);
+-  writeFileSync(join(out, `${id}.v${version + 1}.diff`), diff);
++  writeFileSync(join(out, `${stem}.diff`), diff);
+   // the reflection is the model's stated reason for the change — the evidence a human judges
+   // the diff against, so it is persisted next to the proposal instead of only printed
+-  writeFileSync(join(out, `${id}.v${version + 1}.reflection.md`), reflection + "\n");
++  writeFileSync(join(out, `${stem}.reflection.md`), reflection + "\n");
+ 
+   console.log(`REFLECTION:\n${reflection}\n`);
+   console.log(`DIFF (current v${version} → proposed v${version + 1}):\n${diff}`);
+diff --git a/tools/visual/shoot.mjs b/tools/visual/shoot.mjs
+index fc2ec05..bb29797 100644
+--- a/tools/visual/shoot.mjs
++++ b/tools/visual/shoot.mjs
+@@ -672,6 +672,9 @@ async function fullPass(theme) {
+       if (!pending) { failures.push("no pending proposal in the copy — reject dialog not captured"); return; }
+       await go(`/proposals/${encodeURIComponent(pending)}`); await snap("proposals-pending-selected", { audit: true, wait: 900 });
+       await dialog("proposal-reject", async () => { await page.getByRole("button", { name: "Reject", exact: true }).click(); });
++      // HOW-99: the seeded pending proposal carries a checklist score but no A/B gate, so its
++      // accept is held by the eval and the override (with its required reason) is the way in
++      await dialog("proposal-accept-over-eval", async () => { await page.getByRole("button", { name: "Accept over the eval…", exact: true }).click(); });
+     });
+     await step("settings", async () => { await go("/settings"); await snap("settings", aud); });
+     await step("settings-bottom", async () => { await go("/settings"); await page.evaluate(() => { for (const e of document.querySelectorAll("*")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4) e.scrollTop = e.scrollHeight; window.scrollTo(0, document.body.scrollHeight); }); await snap("settings-scrolled-bottom"); });
+diff --git a/web/app/proposals.test.tsx b/web/app/proposals.test.tsx
+index 86f2142..bc505b4 100644
+--- a/web/app/proposals.test.tsx
++++ b/web/app/proposals.test.tsx
+@@ -43,22 +43,24 @@ const PROPOSAL: ProposalView = {
+   stale: false,
+   stale_reason: null,
+   indirect_consumers: [],
+-  eval: { case: null, score: null, verdict: null, report: null },
++  eval: { case: null, score: null, verdict: null, report: null, gate_problem: null, override_reason: null },
+   feedback: [],
+ };
+ 
+ /** GET answers with the one pending proposal; every write answers with `write` */
+ function serve(write: { status: number; body: unknown }, proposal: ProposalView = PROPOSAL) {
+   const posts: string[] = [];
++  const bodies: unknown[] = [];
+   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+     const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+     if ((init?.method ?? "GET") !== "GET") {
+       posts.push(url);
++      bodies.push(init?.body === undefined ? undefined : JSON.parse(String(init.body)));
+       return new Response(JSON.stringify(write.body), { status: write.status, headers: { "content-type": "application/json" } });
+     }
+     return new Response(JSON.stringify([proposal]), { status: 200, headers: { "content-type": "application/json" } });
+   }) as typeof fetch;
+-  return { posts };
++  return { posts, bodies };
+ }
+ 
+ /**
+@@ -154,3 +156,39 @@ describe("a stale proposal can still be closed", () => {
+     expect([...el.querySelectorAll("button")].some((b) => b.textContent?.includes("Re-draft"))).toBe(true);
+   });
+ });
++
++// HOW-99: accept is held by the eval — no plain Accept, and the override needs a reason
++describe("a proposal held by its eval", () => {
++  const HELD: ProposalView = { ...PROPOSAL, eval: { ...PROPOSAL.eval, score: "DRY RUN (HOWDAH_STUB, no agent ran) — A 0/0 vs B 0/0 passed", verdict: "dry run only", gate_problem: "the stamped A/B is a DRY RUN (HOWDAH_STUB): no agent ran" } };
++
++  test("offers no plain Accept; says why; the override cannot be sent without a reason", async () => {
++    serve({ status: 200, body: { ok: true, version: 3 } }, HELD);
++    const el = await render();
++    expect([...el.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Accept as"))).toBe(false);
++    expect(el.querySelector('[data-slot="proposal-eval-held"]')!.textContent).toContain("Accept is held by the eval: the stamped A/B is a DRY RUN");
++    await act(async () => button(el, "Accept over the eval…")!.click());
++    expect(el.querySelector("dialog")!.textContent).toContain("over its eval");
++    expect(button(el, "Accept over the eval")!.disabled).toBe(true);
++  });
++
++  test("confirming with a reason posts it as override_eval", async () => {
++    const { posts, bodies } = serve({ status: 200, body: { ok: true, version: 3 } }, HELD);
++    const el = await render();
++    await act(async () => button(el, "Accept over the eval…")!.click());
++    const input = reasonInput(el);
++    await act(async () => {
++      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "read the diff by hand");
++      input.dispatchEvent(new Event("input", { bubbles: true }));
++    });
++    await act(async () => button(el, "Accept over the eval")!.click());
++    expect(el.querySelectorAll("dialog").length).toBe(0);
++    expect(posts).toEqual(["/api/proposals/delivery.publish-v3.md/accept"]);
++    expect(bodies).toEqual([{ override_eval: "read the diff by hand" }]);
++  });
++
++  test("an accepted override is shown with its reason", async () => {
++    serve({ status: 200, body: {} }, { ...PROPOSAL, status: "accepted", eval: { ...PROPOSAL.eval, override_reason: "read the diff by hand" } });
++    const el = await render();
++    expect(el.textContent).toContain("Accepted over its eval: “read the diff by hand”.");
++  });
++});
+diff --git a/web/app/screens/proposals.tsx b/web/app/screens/proposals.tsx
+index bd00c8e..f13c320 100644
+--- a/web/app/screens/proposals.tsx
++++ b/web/app/screens/proposals.tsx
+@@ -22,6 +22,13 @@
+  *   The diff carries a sign as well as a colour (screens/prompts.tsx `Diff`), and neither it
+  *   nor the proposed template is a scroller inside the scroller.
+  *
++ * HOW-99: Accept is held by the EVAL. A pending proposal with no real A/B stamped on it, a dry
++ * run, or a revision that did worse than the current prompt carries `eval.gate_problem` (the
++ * server's `evalGateProblem`, the same verdict the accept route enforces), and then there is no
++ * plain Accept: a notice says why, and "Accept over the eval…" opens a dialog whose reason is
++ * required — it is recorded on the proposal and in the prompt's provenance. The dialog follows
++ * Reject's contract: it closes before the POST, and the reason survives a refusal.
++ *
+  * The audit's "unexplained 502 in the console on /proposals" was not this screen and not a
+  * proposals route: every request this screen makes was traced and answers 200. See the report
+  * of this change for what it was.
+@@ -69,6 +76,8 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
+   const [notice, setNotice] = useState<string | null>(null);
+   const [rejecting, setRejecting] = useState(false);
+   const [reason, setReason] = useState("");
++  const [overriding, setOverriding] = useState(false);
++  const [overrideReason, setOverrideReason] = useState("");
+   const { toast } = useToast();
+   const [failed, setFailed] = useState(false);
+   const load = useCallback(() => { setFailed(false); return getJSON<ProposalView[]>("/api/proposals").then(setList).catch(() => setFailed(true)); }, []);
+@@ -92,6 +101,7 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
+       return;
+     }
+     if (verb === "accept") {
++      setOverrideReason("");
+       setNotice(`accepted — the prompt is now v${payload.version}. New runs pin it; runs in flight keep what they started with.`);
+       toast(`Accepted — now v${payload.version}, for new runs only`);
+     }
+@@ -137,6 +147,9 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
+ 
+   const current = list.find((p) => p.file === selected) ?? list[0]!;
+   const reject = () => { setRejecting(false); act(current.file, "reject", { reason }); };
++  const acceptOver = () => { setOverriding(false); act(current.file, "accept", { override_eval: overrideReason }); };
++  const acceptable = !current.stale && current.current_version !== null;
++  const held = acceptable ? current.eval.gate_problem : null;
+   return (
+     <SplitScreen
+       {...frame}
+@@ -190,6 +203,9 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
+           {current.current_version === null && (
+             <Notice tone="error" slot="proposal-orphaned">Orphaned: {current.id} no longer exists in <code className={CODE}>prompts/</code>, so there is nothing to apply this to. Reject it to close it.</Notice>
+           )}
++          {current.status === "pending" && held && (
++            <Notice slot="proposal-eval-held">Accept is held by the eval: {held}.</Notice>
++          )}
+           {error && <Notice tone="error" slot="proposal-error">{error}</Notice>}
+           {notice && <Notice slot="proposal-notice">{notice}</Notice>}
+ 
+@@ -197,11 +213,16 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
+               and one with no feedback to re-draft from was a dead end nothing on screen could close */}
+           {current.status === "pending" && (
+             <div data-slot="proposal-actions" className="flex flex-wrap items-center gap-2">
+-              {!current.stale && current.current_version !== null && (
++              {acceptable && !held && (
+                 <Button disabled={busy !== null} loading={busy === "accept"} onClick={() => act(current.file, "accept")}>
+                   {busy !== "accept" && <ThumbsUp />}{busy === "accept" ? "Accepting" : `Accept as v${current.proposed_version}`}
+                 </Button>
+               )}
++              {held && (
++                <Button variant="outline" disabled={busy !== null} loading={busy === "accept"} onClick={() => setOverriding(true)}>
++                  {busy === "accept" ? "Accepting" : "Accept over the eval…"}
++                </Button>
++              )}
+               <Button variant="destructive-outline" disabled={busy !== null} loading={busy === "reject"} onClick={() => setRejecting(true)}>{busy !== "reject" && <X />}Reject</Button>
+             </div>
+           )}
+@@ -234,12 +255,39 @@ export function ProposalsScreen({ selected }: { selected: string | null }) {
+             </div>
+           </Dialog>
+ 
++          <Dialog
++            alert
++            open={overriding}
++            onClose={() => setOverriding(false)}
++            title={`Accept the ${current.id} revision over its eval?`}
++            description={`The eval does not support this revision (the note above says why), but new runs will use v${current.proposed_version} anyway. Your reason is recorded on the proposal and in the prompt's history.`}
++          >
++            <Label>
++              Why accept it anyway?
++              <Input
++                autoFocus
++                aria-label="why this revision is accepted over its eval"
++                placeholder="What makes this safe without a passing A/B"
++                value={overrideReason}
++                onChange={(e) => setOverrideReason(e.target.value)}
++                onKeyDown={(e) => { if (e.key === "Enter" && overrideReason.trim()) acceptOver(); }}
++              />
++            </Label>
++            <div className="flex justify-end gap-2">
++              <Button variant="outline" size="sm" onClick={() => setOverriding(false)}>Cancel</Button>
++              <Button size="sm" disabled={!overrideReason.trim() || busy !== null} onClick={acceptOver}>Accept over the eval</Button>
++            </div>
++          </Dialog>
++
+           {current.status === "rejected" && current.rejection_reason && (
+             <Hint>Rejected {fmtWhen(current.rejected_at)}: “{current.rejection_reason}”. The reviser reads this as feedback.</Hint>
+           )}
+           {current.status === "accepted" && (
+             <Hint>Accepted {fmtWhen(current.accepted_at)}. It applies to new runs only; a run in flight keeps the prompt it started with.</Hint>
+           )}
++          {current.status === "accepted" && current.eval.override_reason && (
++            <Hint>Accepted over its eval: “{current.eval.override_reason}”.</Hint>
++          )}
+ 
+           <Section title="Eval">
+             {current.eval.score
+diff --git a/web/server.ts b/web/server.ts
+index ae83c30..5c29c35 100644
+--- a/web/server.ts
++++ b/web/server.ts
+@@ -104,7 +104,7 @@ import {
+   appendFeedback, promptDetail, promptSummaries, reconstructRender, repoRoot,
+   type LibraryPaths,
+ } from "../prompts/library";
+-import { acceptProposal, listProposals, proposalsDir, rejectProposal, viewProposal } from "../prompts/proposals";
++import { acceptProposal, EvalGateError, listProposals, proposalsDir, rejectProposal, viewProposal } from "../prompts/proposals";
+ import { evidenceSource, loadFeedback } from "../reviser/revise";
+ import { isPartialId } from "../core/template";
+ import { normalizeRunName } from "../core/run-name";
+@@ -741,8 +741,19 @@ export function createHowdahServer(opts: ServerOpts) {
+         const path = join(dir, file);
+         try {
+           if (prm[2] === "accept") {
+-            const version = acceptProposal(path, Object.values(GRAPHS), promptStore);
+-            return json({ ok: true, version });
++            // HOW-99: accepting over the eval gate is an explicit, reasoned act — the same
++            // acceptProposal guard the CLI's --override-eval goes through
++            const body = (await req.json().catch(() => ({}))) as { override_eval?: unknown } | null;
++            const override = body?.override_eval;
++            if (override !== undefined && (typeof override !== "string" || !override.trim()))
++              return json({ error: "an eval override needs a reason" }, 400);
++            try {
++              const version = acceptProposal(path, Object.values(GRAPHS), promptStore, override === undefined ? {} : { overrideEval: override });
++              return json({ ok: true, version });
++            } catch (err) {
++              if (err instanceof EvalGateError) return json({ error: err.message, code: "eval-gate" }, 409);
++              throw err;
++            }
+           }
+           if (prm[2] === "reject") {
+             const body = (await req.json().catch(() => ({}))) as { reason?: string };
+diff --git a/web/web.test.ts b/web/web.test.ts
+index fb6bd42..6f5ec78 100644
+--- a/web/web.test.ts
++++ b/web/web.test.ts
+@@ -947,11 +947,14 @@ function fixtureRepo(): string {
+   return root;
+ }
+ 
+-function seedProposalFile(root: string, opts: { id: string; base: number; body: string; status?: string }) {
++// HOW-99: a real A/B with B no worse than A, so the accept tests below still test the store's
++// guards (stale base, OV-3) rather than the eval gate; `extra` replaces it for the gate tests
++const PASSING_GATE = `eval_gate: {"dry_run":false,"a":{"pass":1,"judged":2},"b":{"pass":2,"judged":2}}\n`;
++function seedProposalFile(root: string, opts: { id: string; base: number; body: string; status?: string; extra?: string }) {
+   const file = `${opts.id}.v${opts.base + 1}.proposal.md`;
+   writeFileSync(
+     join(root, "reviser", "proposals", file),
+-    `---\nid: ${opts.id}\nbase_version: ${opts.base}\nproposed_version: ${opts.base + 1}\nstatus: ${opts.status ?? "pending"}\ncreated: 2026-09-15T00:00:00Z\n---\n${opts.body}`,
++    `---\nid: ${opts.id}\nbase_version: ${opts.base}\nproposed_version: ${opts.base + 1}\nstatus: ${opts.status ?? "pending"}\ncreated: 2026-09-15T00:00:00Z\n${opts.extra ?? PASSING_GATE}---\n${opts.body}`,
+   );
+   return file;
+ }
+@@ -1084,6 +1087,45 @@ describe("proposal review API (T21)", () => {
+     }
+   });
+ 
++  test("HOW-99: a DRY RUN-stamped proposal is held by the eval until accepted over it with a reason", async () => {
++    const root = fixtureRepo();
++    const file = seedProposalFile(root, {
++      id: "doc.outline",
++      base: 1,
++      body: "Outline {{ context.goal }} for {{ context.work }}, tightly.\n",
++      extra: `eval_score: DRY RUN (HOWDAH_STUB, no agent ran) — A 0/0 vs B 0/0 passed\neval_gate: {"dry_run":true,"a":{"pass":0,"judged":0},"b":{"pass":0,"judged":0}}\n`,
++    });
++    const { server, url } = serve(root);
++    const accept = (body?: unknown) =>
++      fetch(url(`/api/proposals/${file}/accept`), { method: "POST", ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
++    try {
++      const listed = ((await (await fetch(url("/api/proposals"))).json()) as any[])[0];
++      expect(listed.eval).toMatchObject({ gate_problem: expect.stringMatching(/DRY RUN/), override_reason: null });
++
++      const held = await accept();
++      expect(held.status).toBe(409);
++      expect(await held.json()).toMatchObject({ code: "eval-gate", error: expect.stringMatching(/held by the eval[\s\S]*DRY RUN/) });
++      expect(readFileSync(join(root, "prompts", "doc.outline.md"), "utf8")).toContain("version: 1");
++
++      for (const bad of [{ override_eval: "" }, { override_eval: "   " }, { override_eval: 3 }]) {
++        const res = await accept(bad);
++        expect(res.status).toBe(400);
++        expect(((await res.json()) as any).error).toMatch(/needs a reason/);
++      }
++      expect(readFileSync(join(root, "prompts", "doc.outline.md"), "utf8")).toContain("version: 1");
++
++      const ok = await accept({ override_eval: "read the diff; the A/B case does not cover this prompt" });
++      expect(ok.status).toBe(200);
++      expect(await ok.json()).toEqual({ ok: true, version: 2 });
++      const after = ((await (await fetch(url("/api/proposals"))).json()) as any[])[0];
++      expect(after).toMatchObject({ status: "accepted" });
++      expect(after.eval).toMatchObject({ gate_problem: null, override_reason: "read the diff; the A/B case does not cover this prompt" });
++      expect(readFileSync(join(root, "prompts", "doc.outline.md"), "utf8")).toContain("eval overridden: read the diff");
++    } finally {
++      server.stop(true);
++    }
++  });
++
+   test("a stale base is refused with the re-draft reason (D7)", async () => {
+     const root = fixtureRepo();
+     const file = seedProposalFile(root, { id: "doc.outline", base: 0, body: "Outline {{ context.goal }}.\n" }); // prompt is v1

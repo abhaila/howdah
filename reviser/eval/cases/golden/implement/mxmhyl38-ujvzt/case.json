@@ -1,0 +1,40 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-87: the repair-scope diff includes upstream commits after a rebase",
+    "work": "Linear ticket HOW-87 (https://linear.app/<workspace>/issue/HOW-87). Read it in full with the Linear tools; its Problem/Fix/Done-when (or Acceptance) is the definition of done. Put \"HOW-87\" in the PR title.\n\nBug ticket, not yet reproduced: write the failing test first (a rebase repair, then check the briefing). The briefing wording is a versioned suffix (core/template.ts ~453, v9). Never edit a published suffix version: if the wording changes, add the next SUFFIX_VERSION (HOW-125 just added v12, so check main for the current number), and keep logged repair_scope reconstruction VERIFIED for old runs. engine/repair-scope.ts derives the start commit from the log; keep it derived, never stored.\n\nOther runs build in parallel tonight (Feature Review tab HOW-116 in web/app/feature + Where-lens fold; co-pilot engine HOW-125 in engine/run.ts, engine/replay.ts, core/template.ts, engine/attention.ts, engine/control.ts, the claude/codex ask paths). Stay out of those areas unless the ticket requires it, and keep the diff focused so merges stay clean.\n\nDo not edit anything under .github/workflows/: the gh login cannot push workflow changes (no 'workflow' scope), so such a branch cannot be published. If CI wiring is needed, put the exact snippet in the PR description under 'CI wiring left for the operator'.\n\nFollow CLAUDE.md's load-bearing invariants. If the ticket is too big for one PR, deliver the smallest complete slice that meets \"Done when\", and list what is left in the PR description under \"Not done here\"."
+  },
+  "repo": {
+    "sha": "8b3675fdf832dc33afd14057d31cb68af8fed0e7",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./core/template.test.ts ./engine/awaits-answer.test.ts ./engine/control.test.ts ./engine/engine.test.ts ./engine/executors/executors.test.ts ./engine/repair-scope-rebase.test.ts ./engine/repair-scope.test.ts ./graphs/implement-slice.test.ts ./graphs/implement-stacked.test.ts ./prompts/library.test.ts",
+    "fromCommit": {
+      "sha": "a20a7c055523864fedb28fac9c9466b833a1d46c",
+      "paths": [
+        "core/template.test.ts",
+        "engine/awaits-answer.test.ts",
+        "engine/control.test.ts",
+        "engine/engine.test.ts",
+        "engine/executors/executors.test.ts",
+        "engine/repair-scope-rebase.test.ts",
+        "engine/repair-scope.test.ts",
+        "graphs/implement-slice.test.ts",
+        "graphs/implement-stacked.test.ts",
+        "prompts/library.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxmhyl38-ujvzt",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #83, commit a20a7c055523), run against the agent's tree",
+  "split": "heldout"
+}

@@ -1,0 +1,34 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-113: Disclose verify.result in the PR description",
+    "work": "Linear ticket HOW-113: Disclose verify.result in the PR description (https://linear.app/<workspace>/issue/HOW-113). Put \"HOW-113\" in the PR title and link the ticket in the PR body.\n\nThe publish step never tells the PR reader whether the tests passed at base and HEAD. Add verify.result to delivery.publish's reads and a section to its prompt. Background: TODOS.md \"Disclose verify.result in the PR description\"; docs/designs/feature-canvas.md ledger R13.\n\n## Done when\n- The PR description states the verify result (pass / fail / not-checked, with its reason) and any test-integrity findings (HOW-83, core/test-integrity.ts).\n- The prompt version is bumped. Reconstruction stays VERIFIED for old and new runs (pinned prompts, rendered_hash).\n- Both implement-ticket's inlined delivery spec (graphs/implement-ticket.ts) and graphs/delivery.ts get the change — implement-ticket does NOT build from delivery.ts.\n- graphs/spec-equivalence.test.ts: do NOT regenerate graphs/fixtures/pre-spec-shapes.json; if the shape changes, make the change deliberate and reviewed per CLAUDE.md.\n- Remove the TODOS.md entry once done."
+  },
+  "repo": {
+    "sha": "e817aef72b922bf2180845a3c1c7df5ce3f4cfca",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./cli/main.test.ts ./graphs/implement-slice.test.ts ./graphs/implement-ticket.test.ts ./graphs/spec-equivalence.test.ts",
+    "fromCommit": {
+      "sha": "f8745726443e41dc8f5412fbdaa715f3c963cf52",
+      "paths": [
+        "cli/main.test.ts",
+        "graphs/implement-slice.test.ts",
+        "graphs/implement-ticket.test.ts",
+        "graphs/spec-equivalence.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxlqwy5a",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "CONFLICTS @1; CI_FAILED @3"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #61, commit f8745726443e), run against the agent's tree",
+  "split": "heldout"
+}

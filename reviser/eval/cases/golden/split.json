@@ -1,0 +1,22 @@
+{
+  "heldout": [
+    "implement-ticket-mxlkkwbz",
+    "implement-ticket-mxlqwy5a",
+    "implement-ticket-mxm6r9ad",
+    "implement-ticket-mxmfc0go",
+    "implement-ticket-mxmghp9v",
+    "implement-ticket-mxmhyl38-ujvzt"
+  ],
+  "train": [
+    "implement-ticket-mxl2htoa",
+    "implement-ticket-mxlooc07",
+    "implement-ticket-mxlqwy5c",
+    "implement-ticket-mxm2bceo",
+    "implement-ticket-mxm2un7d",
+    "implement-ticket-mxmb8t34",
+    "implement-ticket-mxmfc027",
+    "implement-ticket-mxmgh3yc",
+    "implement-ticket-mxmi2o8j-vkiud"
+  ],
+  "rule": "by run: sha256(run id) read as a fraction in [0, 1) below 0.6 is held out; a side that would be empty takes the run nearest the boundary. Every case from one run is on the same side."
+}

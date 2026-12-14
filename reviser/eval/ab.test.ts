@@ -160,13 +160,44 @@ describe("buckets and verdicts (injected runner)", () => {
     expect(report.comparisons!.map((c) => c.p_adjusted)).toEqual([report.comparisons![0]!.p, report.comparisons![0]!.p]);
   });
 
-  test("--repeat > 1 reports per-case pass rates and runs no paired test", async () => {
+  test("HOW-100: --repeat > 1 still compares — a paired permutation over per-case pass rates, with the difference and its 95% CI", async () => {
     let n = 0;
     const flaky: Runner = async (c, v) => run([rendered("claude"), turn(0.1), wrote(v.label === "B" && n++ % 2 ? 42 : "ok"), finished]);
     const report = await runAB({ cases: [schemaCase("c1")], a: A, b: [B], repeat: 4, runner: flaky });
-    expect(report.comparisons).toBeNull();
     expect(report.per_case_pass_rates).toEqual({ c1: { A: "4/4 passed (0 not judged)", B: "2/4 passed (0 not judged)" } });
-    expect(formatReport(report)).toContain("no paired test was run");
+    const cmp = report.comparisons![0]!;
+    expect(cmp).toMatchObject({ method: "paired-permutation", table: null, rates: { n: 1, rate_a: 1, rate_b: 0.5, diff: -0.5, nonzero: 1 } });
+    expect(cmp.rates.ci95).toEqual([-0.5, -0.5]);
+    expect(cmp.verdict).toContain("not enough cases to tell");
+    expect(formatReport(report)).toContain("paired permutation p");
+    expect(formatReport(report)).toContain("B − A: -50 points");
+  });
+
+  test("HOW-100: repeats over enough cases reach a verdict, deterministically", async () => {
+    const cases = Array.from({ length: 8 }, (_, i) => schemaCase(`c${i}`));
+    // A passes 1 of 3 repeats on every case, B passes 3 of 3
+    const runner: Runner = async (c, v, r) => run([rendered("claude"), turn(0.1), wrote(v.label === "B" || r === 1 ? "ok" : 42), finished]);
+    const one = await runAB({ cases, a: A, b: [B], repeat: 3, runner });
+    const two = await runAB({ cases, a: A, b: [B], repeat: 3, runner });
+    const cmp = one.comparisons![0]!;
+    expect(cmp.rates).toMatchObject({ n: 8, nonzero: 8 });
+    expect(cmp.rates.diff).toBeCloseTo(0.667, 3);
+    expect(cmp.p).toBeCloseTo(2 / 256, 10);
+    expect(cmp.verdict).toMatch(/^B is better/);
+    expect(cmp.verdict).toContain("95% CI");
+    expect(two.comparisons![0]!).toEqual(cmp);
+    // the stamp prints the difference with its CI
+    expect(stampLine(one).score).toContain("B − A +66.7 points (95% CI");
+  });
+
+  test("HOW-100: a case with no judged run on an arm is excluded from the repeat comparison, with the reason", async () => {
+    const runner: Runner = async (c, v) =>
+      c.name === "c0" && v.label === "B"
+        ? run([rendered("claude"), { type: "attention-raised", node: "impl", visit: 1, reason: "x", code: "executor-threw" }])
+        : run([rendered("claude"), turn(0.1), wrote("ok"), finished]);
+    const report = await runAB({ cases: [schemaCase("c0"), schemaCase("c1")], a: A, b: [B], repeat: 2, runner });
+    expect(report.comparisons![0]!.excluded).toEqual([{ case: "c0", why: "not a judged pass/fail (A pass, pass, B parked executor-threw, parked executor-threw)" }]);
+    expect(report.comparisons![0]!.rates.n).toBe(1);
   });
 
   test("a rubric the judge cannot judge is `unjudged`, not a failure", async () => {
@@ -194,6 +225,17 @@ describe("buckets and verdicts (injected runner)", () => {
     expect(gateOf(report, { dryRun: true })!.dry_run).toBe(true);
     const aOnly = buildReport(["c"], 1, [{ arm: "A", label: "A" }], [res], false);
     expect(gateOf(aOnly, { dryRun: false })).toBeUndefined();
+  });
+
+  test("HOW-100 / HOW-129: rubric results stay out of the gate until the judge is trusted, and the stamp says so", () => {
+    const res: CaseResult = { case: "c", arm: "A", variant: "A", repeat: 1, outcome: "pass", oracle: { kind: "command", passed: true, detail: "" }, fell_back: false, harnesses: ["claude"], usage: emptyRollup(), turns: 0, profiles: [], run_dir: "" };
+    const rubric = (arm: string, outcome: "pass" | "fail"): CaseResult => ({ ...res, case: "r", arm, outcome, oracle: { kind: "rubric", passed: outcome === "pass", detail: "" } });
+    const results = [res, { ...res, arm: "B" }, rubric("A", "fail"), rubric("B", "pass")];
+    const report = buildReport(["c", "r"], 1, [{ arm: "A", label: "A" }, { arm: "B", label: "B" }], results, false);
+    const gate = gateOf(report, { dryRun: false })!;
+    expect(gate).toEqual({ dry_run: false, a: { pass: 1, judged: 1 }, b: { pass: 1, judged: 1 }, rubric_excluded: 2 });
+    expect(gateOf(report, { dryRun: false, rubricTrusted: true })).toEqual({ dry_run: false, a: { pass: 1, judged: 2 }, b: { pass: 2, judged: 2 } });
+    expect(stampLine(report, { gate }).score).toContain("2 rubric results left out of the gate");
   });
 });
 
@@ -413,4 +455,86 @@ describe("the local-review case set", () => {
     expect(report.comparisons![0]!.verdict).toContain("not enough cases to tell");
     expect(stampLine(report, { dryRun: true }).score).toStartWith("DRY RUN (HOWDAH_STUB, no agent ran)");
   }, 300000);
+});
+
+
+// ---- HOW-100: golden-set case shapes ---------------------------------------------------------------
+
+describe("HOW-100 case shapes: split, repo.sha, a patch branch, fromCommit, verdict-only", () => {
+  const { materialiseRepo, judge } = require("./ab") as typeof import("./ab");
+  const sh = (cwd: string, ...args: string[]) => {
+    const r = Bun.spawnSync(args, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    if (r.exitCode !== 0) throw new Error(new TextDecoder().decode(r.stderr));
+    return new TextDecoder().decode(r.stdout).trim();
+  };
+  function sourceRepo(): { dir: string; base: string; next: string } {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ab-src-"));
+    sh(dir, "git", "init", "-q", "-b", "main");
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    sh(dir, "git", "add", "-A");
+    sh(dir, "git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base");
+    const base = sh(dir, "git", "rev-parse", "HEAD");
+    mkdirSync(join(dir, "t"));
+    writeFileSync(join(dir, "t", "a.test.ts"), "hidden oracle\n");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    sh(dir, "git", "add", "-A");
+    sh(dir, "git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "next");
+    return { dir, base, next: sh(dir, "git", "rev-parse", "HEAD") };
+  }
+
+  test("loadCases filters by split and refuses a bad split, a repo with both dir and sha, a branch with both dir and patch", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ab-split-"));
+    const put = (name: string, extra: object) => {
+      mkdirSync(join(dir, name), { recursive: true });
+      writeFileSync(join(dir, name, "case.json"), JSON.stringify({ graph: "g", oracle: { kind: "schema", key: "k" }, ...extra }));
+    };
+    put("h1", { split: "heldout" });
+    put("t1", { split: "train" });
+    put("plain", {});
+    expect(loadCases(dir).map((c) => c.name)).toEqual(["h1", "plain", "t1"]);
+    expect(loadCases(dir, { split: "heldout" }).map((c) => c.name)).toEqual(["h1"]);
+    expect(loadCases(dir, { split: "train" }).map((c) => c.name)).toEqual(["t1"]);
+    put("bad", { split: "test" });
+    expect(() => loadCases(dir)).toThrow(/"split" must be/);
+    put("bad", { repo: { dir: "x", sha: "abc" } });
+    expect(() => loadCases(dir)).toThrow(/exactly one of "dir" or "sha"/);
+    put("bad", { repo: { sha: "abc", branch: { name: "b", message: "m", dir: "x", patch: "p" } } });
+    expect(() => loadCases(dir)).toThrow(/exactly one of "dir" or "patch"/);
+  });
+
+  test("a verdict-only reject case passes on the verdict, and is refused without the flag", () => {
+    const events = stamp([{ type: "node-finished", node: "ticket.local_review", visit: 1, status: "succeeded", writes: { review_verdict: "reject", review_findings: ["anything"] } }]);
+    expect(judgeReview({ kind: "review", node: "ticket.local_review", expect: "reject", verdict_only: true }, events)).toMatchObject({ passed: true });
+    const passed = stamp([{ type: "node-finished", node: "ticket.local_review", visit: 1, status: "succeeded", writes: { review_verdict: "pass" } }]);
+    expect(judgeReview({ kind: "review", node: "ticket.local_review", expect: "reject", verdict_only: true }, passed)).toMatchObject({ passed: false });
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ab-vo-"));
+    mkdirSync(join(dir, "x"));
+    writeFileSync(join(dir, "x", "case.json"), JSON.stringify({ graph: "g", oracle: { kind: "review", expect: "reject" } }));
+    expect(() => loadCases(dir)).toThrow(/verdict_only/);
+  });
+
+  test("a repo from a sha, with a patch branch on top, and an oracle file from a commit", async () => {
+    const src = sourceRepo();
+    const patchDir = mkdtempSync(join(tmpdir(), "howdah-ab-patch-"));
+    writeFileSync(join(patchDir, "change.diff"), sh(src.dir, "git", "diff", "--binary", src.base, src.next, "--", "a.txt") + "\n");
+    const dest = join(mkdtempSync(join(tmpdir(), "howdah-ab-dest-")), "repo");
+    materialiseRepo({ sha: src.base, from: src.dir }, dest, { name: "ticket", message: "the change", patch: join(patchDir, "change.diff") });
+    expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("two\n");
+    expect(existsSync(join(dest, "t"))).toBe(false); // the test file is not part of the change
+    expect(sh(dest, "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("ticket");
+    expect(sh(dest, "git", "show", "main:a.txt")).toBe("one");
+    expect(() => materialiseRepo({ sha: "f".repeat(40), from: src.dir }, join(dest, "..", "nope"))).toThrow(/git archive/);
+  });
+
+  test("fromCommit writes the commit's files into the worktree before the oracle runs", async () => {
+    const work = mkdtempSync(join(tmpdir(), "howdah-ab-work-"));
+    // this checkout's own history: the first commit's README is the file under test
+    const first = Bun.spawnSync(["git", "rev-list", "--max-parents=0", "HEAD"], { cwd: ROOT, stdout: "pipe" });
+    const sha = new TextDecoder().decode(first.stdout).trim().split("\n")[0]!;
+    const files = new TextDecoder().decode(Bun.spawnSync(["git", "ls-tree", "--name-only", sha], { cwd: ROOT, stdout: "pipe" }).stdout).trim().split("\n");
+    const path = files.find((f) => f.endsWith(".md")) ?? files[0]!;
+    const c: EvalCase = { name: "fc", dir: work, graph: "g", inputs: {}, oracle: { kind: "command", run: `test -s ${path}`, fromCommit: { sha, paths: [path] } } };
+    const r = await judge(c, { events: [], runDir: work, workdir: work }, async () => null);
+    expect(r).toMatchObject({ kind: "command", passed: true });
+  });
 });

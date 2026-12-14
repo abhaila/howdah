@@ -32,6 +32,7 @@ import type { Graph } from "../core/graph";
 import { frontMatterField, splitFrontMatter } from "../core/template";
 import { consumersOf, readFeedback, repoRoot, type Consumer, type FeedbackEntry } from "./library";
 import { GRAPHS } from "../graphs/index";
+import { addressedFeedback, feedbackFromOf, feedbackKey, type AddressedBy } from "./feedback-addressed";
 
 export interface Proposal {
   id: string;
@@ -96,6 +97,11 @@ export interface EvalGate {
   dry_run: boolean;
   a: { pass: number; judged: number };
   b: { pass: number; judged: number };
+  /**
+   * HOW-100: judged RUBRIC results left out of a/b because the judge has not been checked
+   * against human labels (HOW-129). Informational — the gate reads only a and b.
+   */
+  rubric_excluded?: number;
 }
 
 /** Refused by the eval gate — a distinct type so the route can say `code: "eval-gate"`. */
@@ -208,8 +214,14 @@ export interface ProposalView extends Proposal {
     gate_problem: string | null;
     override_reason: string | null;
   };
-  /** A2.1 evidence: the feedback this revision answers */
-  feedback: FeedbackEntry[];
+  /**
+   * A2.1 evidence: the prompt's feedback. HOW-100: `drafted_from` marks the entries this revision
+   * was built from (its `feedback_from`; absent on a proposal drafted before HOW-100), and
+   * `addressed_by` the accepted proposal that already retired an entry.
+   */
+  feedback: Array<FeedbackEntry & { drafted_from?: true; addressed_by?: AddressedBy }>;
+  /** HOW-100: how many feedback keys this proposal lists (0 on a pre-HOW-100 proposal) */
+  feedback_from?: number;
 }
 
 export function proposalsDir(root = repoRoot()): string {
@@ -227,7 +239,14 @@ function sidecar(dir: string, file: string, ext: string): string | null {
   return existsSync(p) ? readFileSync(p, "utf8") : null;
 }
 
-export function viewProposal(dir: string, file: string, store = new PromptStore(), root = repoRoot(), graphs: Graph<any>[] = Object.values(GRAPHS)): ProposalView {
+export function viewProposal(
+  dir: string,
+  file: string,
+  store = new PromptStore(),
+  root = repoRoot(),
+  graphs: Graph<any>[] = Object.values(GRAPHS),
+  addressed: Map<string, AddressedBy> = addressedFeedback(dir),
+): ProposalView {
   const p = loadProposal(join(dir, file));
   const { frontmatter } = splitFrontMatter(readFileSync(p.path, "utf8"));
   let current: number | null = null;
@@ -246,6 +265,7 @@ export function viewProposal(dir: string, file: string, store = new PromptStore(
       staleReason = `cannot check what ${p.id} includes: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
+  const from = new Set(feedbackFromOf(frontmatter));
   return {
     ...p,
     file,
@@ -267,7 +287,12 @@ export function viewProposal(dir: string, file: string, store = new PromptStore(
       gate_problem: p.status === "pending" ? evalGateProblem(p.frontmatter) : null,
       override_reason: frontMatterField(frontmatter, "eval_override"),
     },
-    feedback: readFeedback(join(root, "feedback"), p.id),
+    feedback: readFeedback(join(root, "feedback"), p.id).map((f) => {
+      const key = feedbackKey(f);
+      const by = addressed.get(key);
+      return { ...f, ...(from.has(key) ? { drafted_from: true as const } : {}), ...(by ? { addressed_by: by } : {}) };
+    }),
+    feedback_from: from.size,
   };
 }
 
@@ -275,10 +300,11 @@ export function viewProposal(dir: string, file: string, store = new PromptStore(
 export function listProposals(dir = proposalsDir(), store = new PromptStore(), root = repoRoot(), graphs: Graph<any>[] = Object.values(GRAPHS)): ProposalView[] {
   if (!existsSync(dir)) return [];
   const views: ProposalView[] = [];
+  const addressed = addressedFeedback(dir); // read once for the whole queue
   for (const file of readdirSync(dir)) {
     if (!file.endsWith(".proposal.md")) continue;
     try {
-      views.push(viewProposal(dir, file, store, root, graphs));
+      views.push(viewProposal(dir, file, store, root, graphs, addressed));
     } catch {
       /* a malformed proposal file must not hide the rest of the queue */
     }

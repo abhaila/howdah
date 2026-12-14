@@ -161,6 +161,12 @@ bun reviser/eval/copilot.eval.ts --score-only   # HOW-126: a first co-pilot sess
 bun reviser/eval/ab.ts --cases reviser/eval/cases/implement-ticket --a <variant> --b <variant> [--stamp <proposal>]
                                              # HOW-42 paired A/B: a variant is a prompt/proposal file or a JSON
                                              # agent-config overlay; HOWDAH_STUB=1 is a token-free dry run
+                                             # HOW-100: --split heldout|train|all (a --stamp over golden cases
+                                             # defaults to heldout); --repeat k pairs per-case pass rates
+                                             # (permutation p + bootstrap CI); --rubric-labels <f> lets a
+                                             # rubric gate only once kappa.ts says the judge is trusted
+bun reviser/eval/mine.ts --workspace howdah    # HOW-100: re-mine reviser/eval/cases/golden from this repo's runs
+bun reviser/eval/kappa.ts --labels <f.jsonl>   # HOW-100/HOW-129: judge–human Cohen's kappa (--template to start a file)
 ```
 
 Env: `HOWDAH_HOME` (state root, default `~/.howdah`), `HOWDAH_STUB=1` (executors park
@@ -429,6 +435,17 @@ Break one of these and the design stops working, so check them before changing t
   OWNER, MEMBER or COLLABORATOR (or it is ours, or a listed review bot's thread); anything else,
   a missing association included, is skipped as `untrusted`, and every body reaches the agent
   wrapped by `quoteUntrusted` as delimited quoted data, never as instructions.
+- **A rescued run is never scored for the prompt (HOW-100, shaping.md:124).** A terminal
+  `prompt-outcome` carries `interventions` (log/intervention.ts `runInterventions`: steered,
+  jumped, replied, waived, infrastructure), computed from the log when the run ends. `[]` is
+  clean; ABSENT (every older log) is unknown and is never read as clean (`interventionClean`).
+  `PARK_CLASS` is an exhaustive Record over ParkCode, so a new park code does not compile until
+  it is classed infrastructure, prompt or gate. The library's clean tallies and the proposal
+  screen's "since accept" panel (`versionOutcomes`) count clean runs only, with n and intervals.
+  Feedback carries the `version_key` it judged and is ADDRESSED once an accepted proposal lists
+  it in `feedback_from` (prompts/feedback-addressed.ts) — derived, no feedback file is rewritten.
+  The golden set's held-out runs (reviser/eval/cases/golden/split.json) are never read by the
+  reviser.
 - **Nothing dead-ends silently.** A failed attempt, an exhausted condition set, `maxVisits`,
   or an ambiguous effect all *park* the run with a reason (`attention-raised`) and wait for a
   human. Parking is normal control flow, not an error path.
@@ -971,7 +988,7 @@ Break one of these and the design stops working, so check them before changing t
 | `cli/` | `main.ts` verbs, `new-graph.ts` scaffolder (writes into `$HOWDAH_HOME`) |
 | `config/` | `config.json` workspaces + settings, `tuning.json` overlay, GitHub repo registration |
 | `web/` | Bun server (read model + reply/launch/control writes, SSE), `derive.ts` read model, `draft.ts` (HOW-65: a draft-graph run's draft, its Save, and the builder's provenance rule), `copilot.ts` (HOW-126: the co-pilot's read model and `pressCopilot`), `feature.ts` (HOW-114: `$HOWDAH_HOME/features/<id>/` — the feature log, gzipped scenes and images stored once by hash, every decided write under the log lock, and `/api/features`), Features screens in `app/screens/features.tsx` + `feature.tsx` with their parts in `app/feature/` (the canvas host and its loader, autosave, the glyph overlay, the Plan and Build panels), React app in `app/`: `main.tsx` is the shell/nav/router only, screens in `app/screens/` (HOW-65 adds `draft-review.tsx`, `/runs/:id/draft`), run-detail panes in `app/run/` (`draft.tsx` is the draft card and the list the review page shares; Chat is the default: `run/chat.tsx` folds the run into one conversation and carries the standing ask inline, HOW-25; HOW-27 made it ONE scrolling transcript with the composer permanently at its foot — the Transcript/Ask tab split is gone, not moved, and the composer asks the read-only route and never replies to the agent, because one box that silently changes target on whether the run is parked is a box that sends the wrong one), builder in `app/builder/` (HOW-24: `canvas.tsx` + `node-card.tsx` + `edge.tsx` + `palette.tsx` + `properties.tsx`, with `step-form.tsx`/`branching.tsx`/`fields.tsx` as the panel bodies and `routing.ts` choosing each wire's sides, lanes and caption), the read-only graph in `app/graph-dag.tsx` (HOW-68: a React Flow viewport over cards and wires it draws itself — the run's Graph tab, the Graphs screen, the draft review) laid out by `app/lib/dag-layout.ts` (dagre, the only file that imports it), primitives in `app/components/ui/`, helpers in `app/lib/` (`layout.ts` is the builder's placement, `timeline.ts` the poll fold) |
-| `reviser/` | GEPA-method revision script, eval case, generated proposals |
+| `reviser/` | GEPA-method revision script, eval cases, generated proposals; `eval/ab.ts` the paired A/B, `eval/mine.ts` + `eval/scrub.ts` the golden set's miner and its privacy rules, `eval/split.ts` the held-out split, `eval/kappa.ts` judge–human agreement (HOW-100) |
 | `watchdog/` | out-of-process heartbeat/attention checker + launchd plist |
 | `tools/` | `tools/visual/` — the viewer's capture harness (HOW-68): `seed.ts`/`lib.ts`/`content.ts` build a demo home by driving the real engine with scripted executors, `live.ts` holds genuinely live runs, `serve.sh` serves it (and an empty home on the next port), `shoot.mjs` captures and measures every screen, `analyze.py` is the standards gate. Outside `tsconfig.json`'s `include` on purpose |
 | `research/` | Orbital spec, feedback doc, DOT exports, UI captures — the inputs this design was built from |

@@ -1,0 +1,512 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 675694e..6dcda4c 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -739,7 +739,12 @@ Break one of these and the design stops working, so check them before changing t
+   reconstruction words it the same. delivery.review_repairs declares the four code-changing
+   repairs. Before this it re-judged the whole stack against main and found a new repository
+   rule to reject on every visit, each about code an earlier repair had written, and the CI fix
+-  sat unpushed behind the loop for a day.
++  sat unpushed behind the loop for a day. HOW-87: when that commit is no longer an ancestor of HEAD (a repair
++  that rebased), suffix v13 briefs `git range-diff <old base>..<start> <new base>..HEAD` against
++  the run's target instead of `git diff <start>`, which would replay every upstream commit. The
++  ancestry and both merge-bases are observed in git at render and logged as
++  `repair_scope.rebase`, so reconstruction re-words them from the log; when git cannot say, the
++  briefing is v9's.
+ - **A loop that changes nothing parks (HOW-54).** Progress-checked steps (on a cycle, not
+   readOnly, not `changesFiles: false`) record `node-finished.tree`, the worktree's content tree
+   id; a visit whose tree equals its previous visit's parks `no-progress`. HOW-75: the three
+diff --git a/core/template.test.ts b/core/template.test.ts
+index b741316..e69b898 100644
+--- a/core/template.test.ts
++++ b/core/template.test.ts
+@@ -46,8 +46,8 @@ describe("versioned suffix builders (system-map 0.1)", () => {
+     expect(v1.outputContract([])).toBe(V1_SUMMARY_ONLY);
+   });
+ 
+-  test("the current version is 12 and buildOutputInstruction is its contract builder", () => {
+-    expect(SUFFIX_VERSION).toBe(12);
++  test("the current version is 13 and buildOutputInstruction is its contract builder", () => {
++    expect(SUFFIX_VERSION).toBe(13);
+     expect(buildOutputInstruction(["a", "b"])).toBe(V1_CONTRACT);
+   });
+ 
+@@ -380,4 +380,31 @@ describe("suffix v12 — the operator's answer (HOW-125, R6b)", () => {
+     expect(reply).toBeLessThan(answer!);
+     expect(answer).toBeLessThan(refusal!);
+   });
++
++  test("v13 (HOW-87) is v12 plus a rebase-aware repair scope: without `rebase` byte-identical to v9, with it a range-diff pinned literally", () => {
++    const v9 = suffixBuilders(9)!;
++    const v12 = suffixBuilders(12)!;
++    const v13 = suffixBuilders(13)!;
++    const sha = "0123456789abcdef0123456789abcdef01234567";
++    const plain = { node: "delivery.resolve_conflicts", visit: 2, sha, branch: "howdah/r" };
++    expect(v13.repairScopeInstruction!(plain)).toBe(v9.repairScopeInstruction!(plain));
++    expect(v13.repairScopeInstruction!(plain)).toBe(v12.repairScopeInstruction!(plain));
++    expect(v13.outputContract(["a"])).toBe(v12.outputContract(["a"]));
++    expect(v13.stackedInstruction!({ branch: "b", sha })).toBe(v12.stackedInstruction!({ branch: "b", sha }));
++    const rebase = { target: "origin/main", oldBase: "aaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbb", newBase: "ccccccccccccdddddddddddddddddddddddddddd" };
++    const text = v13.repairScopeInstruction!({ ...plain, rebase });
++    expect(text).toBe(
++      "\n\n## Repair scope\n" +
++        "This is a review of a repair, not of the whole branch. The repair began at delivery.resolve_conflicts@2 from 0123456789ab on howdah/r; " +
++        "everything on the branch up to that commit was reviewed and published already — it is context, not the subject. " +
++        "The repair rebased the branch onto origin/main, so 0123456789ab is no longer an ancestor of HEAD and `git diff` from it would show origin/main's commits as if they were the repair's. " +
++        "Judge only `git range-diff aaaaaaaaaaaa..0123456789ab cccccccccccc..HEAD` (how the branch's commits changed in the rebase, and any commit the repair added) " +
++        "and `git diff HEAD` (uncommitted work). `git log cccccccccccc..HEAD` lists the branch's commits now; " +
++        "the commits in `aaaaaaaaaaaa..cccccccccccc` are origin/main's, not the repair's work. " +
++        "A defect you notice outside this range is a note for the summary, not a blocking finding.",
++    );
++    expect(text).not.toContain("`git diff 0123456789ab`");
++    // v12 has no notion of a rebase: a v12 render of the same scope keeps the v9 words (old runs reconstruct unchanged)
++    expect(v12.repairScopeInstruction!({ ...plain, rebase })).toBe(v9.repairScopeInstruction!(plain));
++  });
+ });
+diff --git a/core/template.ts b/core/template.ts
+index 4089b9a..e357fb1 100644
+--- a/core/template.ts
++++ b/core/template.ts
+@@ -200,7 +200,7 @@ export function operatorInstructionSuffix(message: string): string {
+ // ---- suffixes (system-map 0.1) ---------------------------------------------------
+ 
+ /** The suffix wording new renders use. Bump it — and add a builder set — to reword. */
+-export const SUFFIX_VERSION = 12;
++export const SUFFIX_VERSION = 13;
+ 
+ /**
+  * HOW-36: what a context-exhausted visit had done, as data — derived by engine/handoff.ts from
+@@ -292,6 +292,11 @@ export interface RepairScope {
+   visit: number;
+   sha: string;
+   branch?: string;
++  /**
++   * HOW-87 (v13): the repair rebased — `sha` is no longer an ancestor of HEAD. `target` is the
++   * ref the branch tracks; `oldBase`/`newBase` are the merge-bases of `sha` and of HEAD with it.
++   */
++  rebase?: { target: string; oldBase: string; newBase: string };
+ }
+ 
+ /** HOW-57: the branch and commit a stacked run's work sits on (`deps.base` / `deps.base_tip`). */
+@@ -526,9 +531,38 @@ const V12: SuffixBuilders = {
+     `Drawn part (what they changed in the drawing):\n${quoteLines(a.drawn)}`,
+ };
+ 
+-const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11, 12: V12 };
++/**
++ * v13 = v12 + a REBASE-AWARE repair scope (HOW-87). After a repair that rebased, the start
++ * commit is no longer an ancestor of HEAD and `git diff <start>` replays every upstream commit
++ * the rebase pulled in, so the reviewer is briefed with a range-diff between the old and new
++ * bases instead. With no `rebase` on the scope it is v9's wording, byte for byte.
++ * NEVER edit a published version.
++ */
++const V13: SuffixBuilders = {
++  ...V12,
++  repairScopeInstruction: (scope) => {
++    if (!scope.rebase) return V9.repairScopeInstruction!(scope);
++    const { node, visit, sha, branch } = scope;
++    const { target, oldBase, newBase } = scope.rebase;
++    const short = sha.slice(0, 12);
++    const oldB = oldBase.slice(0, 12);
++    const newB = newBase.slice(0, 12);
++    return (
++      `\n\n## Repair scope\n` +
++      `This is a review of a repair, not of the whole branch. The repair began at ${node}@${visit} from ${short}${branch ? ` on ${branch}` : ""}; ` +
++      `everything on the branch up to that commit was reviewed and published already — it is context, not the subject. ` +
++      `The repair rebased the branch onto ${target}, so ${short} is no longer an ancestor of HEAD and \`git diff\` from it would show ${target}'s commits as if they were the repair's. ` +
++      `Judge only \`git range-diff ${oldB}..${short} ${newB}..HEAD\` (how the branch's commits changed in the rebase, and any commit the repair added) ` +
++      `and \`git diff HEAD\` (uncommitted work). \`git log ${newB}..HEAD\` lists the branch's commits now; ` +
++      `the commits in \`${oldB}..${newB}\` are ${target}'s, not the repair's work. ` +
++      `A defect you notice outside this range is a note for the summary, not a blocking finding.`
++    );
++  },
++};
++
++const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11, 12: V12, 13: V13 };
+ /** the builders new renders use; bump together with SUFFIX_VERSION */
+-const CURRENT: SuffixBuilders = V12;
++const CURRENT: SuffixBuilders = V13;
+ 
+ /** The builders a logged `suffix_version` pins, or undefined for a version this code never had. */
+ export function suffixBuilders(version: number): SuffixBuilders | undefined {
+diff --git a/engine/awaits-answer.test.ts b/engine/awaits-answer.test.ts
+index c7bb8a6..9414b94 100644
+--- a/engine/awaits-answer.test.ts
++++ b/engine/awaits-answer.test.ts
+@@ -205,7 +205,7 @@ describe("the answer (R6b) and its routing (R6a)", () => {
+     expect(prompt).not.toContain("The previous attempt at this step failed"); // not the v2 retry wording
+     expect(run.sent.get("turn@1")).not.toContain("operator answered");
+     const render = ev.find((e) => e.type === "prompt-rendered" && e.node === "turn" && e.visit === 2);
+-    expect(render).toMatchObject({ suffix_version: 12, answered: resolved!.seq });
++    expect(render).toMatchObject({ suffix_version: 13, answered: resolved!.seq });
+   });
+ 
+   test("Skip with blank text is a kind-only answer: accepted, and the next visit is told it was skipped", async () => {
+diff --git a/engine/control.test.ts b/engine/control.test.ts
+index 2b4246c..685e278 100644
+--- a/engine/control.test.ts
++++ b/engine/control.test.ts
+@@ -394,7 +394,7 @@ describe("reply to an agent failure reaches the retry, once (system-map 0.2)", (
+       const events = readLog(join(dir, "run.jsonl"));
+       expect(events.filter((e) => e.type === "attention-resolved").map((e: any) => e.source)).toEqual(["operator", "resume"]);
+       const render: any = events.find((e) => e.type === "prompt-rendered" && e.node === "one" && e.visit === 2);
+-      expect(render.suffix_version).toBe(12);
++      expect(render.suffix_version).toBe(13);
+     });
+   }
+ 
+diff --git a/engine/engine.test.ts b/engine/engine.test.ts
+index 33b8d5a..8ce5726 100644
+--- a/engine/engine.test.ts
++++ b/engine/engine.test.ts
+@@ -675,7 +675,7 @@ describe("render proof covers every suffix (system-map 0.1)", () => {
+       expect(handed.startsWith("Implement per g. Prior: p\n")).toBe(true);
+       expect(handed.endsWith(buildOutputInstruction(["summary"]))).toBe(true);
+       expect(handed.includes("/review")).toBe(harness !== "codex");
+-      expect(render).toMatchObject({ skills: harness === "codex" ? [] : ["review"], output_keys: ["summary"], suffix_version: 12 });
++      expect(render).toMatchObject({ skills: harness === "codex" ? [] : ["review"], output_keys: ["summary"], suffix_version: 13 });
+     });
+   }
+ });
+diff --git a/engine/executors/executors.test.ts b/engine/executors/executors.test.ts
+index f89cc68..87090b1 100644
+--- a/engine/executors/executors.test.ts
++++ b/engine/executors/executors.test.ts
+@@ -870,7 +870,7 @@ describe("the prompt proof covers what is sent (system-map 0.1)", () => {
+       sent.forEach((text, i) => expect(renderedHash(text)).toBe(renders[i]!.rendered_hash));
+       // the contract is inside the proof, not bolted on afterwards
+       expect(sent[0]).toContain(buildOutputInstruction(["doc_summary"]));
+-      expect(renders[0]).toMatchObject({ output_keys: ["doc_summary"], suffix_version: 12, harness });
++      expect(renders[0]).toMatchObject({ output_keys: ["doc_summary"], suffix_version: 13, harness });
+     }, 15000);
+   }
+ 
+diff --git a/engine/repair-scope-rebase.test.ts b/engine/repair-scope-rebase.test.ts
+new file mode 100644
+index 0000000..af194d7
+--- /dev/null
++++ b/engine/repair-scope-rebase.test.ts
+@@ -0,0 +1,67 @@
++/**
++ * HOW-87: the unit half of the rebase-aware repair scope — `rebaseOf` leaves the scope alone
++ * unless git proves the repair rebased, and never guesses a range. Kept apart from
++ * engine/repair-scope.test.ts, the reproduction, so that file imports nothing the base commit
++ * lacks and loads (and fails on the bug) there.
++ */
++import { describe, expect, test } from "bun:test";
++import { spawnSync } from "node:child_process";
++import { mkdtempSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { rebaseOf } from "./repair-scope";
++
++const git = (cwd: string, ...args: string[]) =>
++  spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).stdout.trim();
++
++describe("HOW-87: rebaseOf leaves the scope alone unless a rebase is proven", () => {
++  const scope = { node: "repair", visit: 1, sha: "0".repeat(40) };
++  const repo = (): { cwd: string; first: string } => {
++    const cwd = mkdtempSync(join(tmpdir(), "howdah-rs87u-"));
++    git(cwd, "init", "-q", "-b", "main");
++    writeFileSync(join(cwd, "a.txt"), "a\n");
++    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "init");
++    return { cwd, first: git(cwd, "rev-parse", "HEAD").trim() };
++  };
++
++  test("no cwd → unchanged", () => {
++    expect(rebaseOf(scope, { cwd: undefined })).toBe(scope);
++  });
++
++  test("a fast-forward repair (the start is an ancestor of HEAD) → unchanged", () => {
++    const { cwd, first } = repo();
++    writeFileSync(join(cwd, "b.txt"), "b\n");
++    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "fix");
++    const s = { ...scope, sha: first };
++    expect(rebaseOf(s, { cwd, target: "main" })).toBe(s);
++  });
++
++  test("not an ancestor but no target resolves (no origin, no recorded base) → unchanged", () => {
++    const { cwd, first } = repo();
++    git(cwd, "commit", "-q", "--amend", "-m", "rewritten");
++    const s = { ...scope, sha: first };
++    expect(spawnSync("git", ["merge-base", "--is-ancestor", first, "HEAD"], { cwd }).status).toBe(1);
++    expect(rebaseOf(s, { cwd })).toBe(s);
++    expect(rebaseOf(s, { cwd, target: "HEAD" })).toBe(s);
++  });
++
++  test("git cannot answer (an unknown start commit) → unchanged, never a guessed range", () => {
++    const { cwd } = repo();
++    expect(rebaseOf(scope, { cwd, target: "main" })).toBe(scope);
++  });
++
++  test("a recorded base that resolves is the target", () => {
++    const { cwd, first } = repo();
++    git(cwd, "checkout", "-q", "-b", "feat");
++    writeFileSync(join(cwd, "f.txt"), "f\n");
++    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "feat");
++    const start = git(cwd, "rev-parse", "HEAD").trim();
++    git(cwd, "checkout", "-q", "main");
++    writeFileSync(join(cwd, "up.txt"), "u\n");
++    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "up");
++    const up = git(cwd, "rev-parse", "HEAD").trim();
++    git(cwd, "checkout", "-q", "feat");
++    git(cwd, "rebase", "-q", "main");
++    expect(rebaseOf({ ...scope, sha: start }, { cwd, target: "main" }).rebase).toEqual({ target: "main", oldBase: first, newBase: up });
++  });
++});
+diff --git a/engine/repair-scope.test.ts b/engine/repair-scope.test.ts
+index 67bba61..cdefa4a 100644
+--- a/engine/repair-scope.test.ts
++++ b/engine/repair-scope.test.ts
+@@ -142,3 +142,97 @@ describe("the engine briefs a reviewsWorkOf step with the repair's real start co
+     expect(r.text).toBe(sent.get("review@2")!);
+   });
+ });
++
++describe("HOW-87: a rebase repair is briefed with only the repair's own changes", () => {
++  test("after the repair rebases onto an upstream commit, the briefing's command shows the repair and not upstream's commit; reconstruction is VERIFIED", async () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-rs87-"));
++    const prompts = mkdtempSync(join(tmpdir(), "howdah-rs87-p-"));
++    for (const id of ["doc.draft", "doc.review"]) writeFileSync(join(prompts, `${id}.md`), `---\nid: ${id}\nversion: 1\n---\nDo {{ context.goal }}.\n`);
++    // a bare origin, the run's clone (cwd), and a teammate's clone that lands a commit on main mid-repair
++    const origin = mkdtempSync(join(tmpdir(), "howdah-rs87-origin-"));
++    git(origin, "init", "-q", "--bare", "-b", "main");
++    const cwd = mkdtempSync(join(tmpdir(), "howdah-rs87-repo-"));
++    git(cwd, "init", "-q", "-b", "main");
++    writeFileSync(join(cwd, "a.txt"), "a\n");
++    git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "init");
++    git(cwd, "remote", "add", "origin", origin);
++    git(cwd, "push", "-q", "-u", "origin", "main");
++    git(cwd, "fetch", "-q", "origin");
++    const graph = defineGraph<C>({
++      name: "scoped-rebase", entry: "implement", inputs: ["goal"],
++      nodes: {
++        implement: { kind: "agent", prompt: "doc.draft", reads: ["goal"], writes: { summary: { scope: "sticky" } } },
++        review: { kind: "agent", prompt: "doc.review", reads: ["goal", "summary"], writes: { review_verdict: { scope: "cleared" }, review_findings: { scope: "cleared" } }, readOnly: true, reviewsWorkOf: ["repair"] },
++        repair: { kind: "agent", prompt: "doc.draft", reads: ["goal", "review_findings"], writes: { summary: { scope: "sticky" } }, maxVisits: 3 },
++        done: { kind: "terminal", outcome: "success" },
++      },
++      edges: [
++        { from: "implement", to: "review" },
++        { from: "review", to: "repair", condition: { reads: ["review_verdict"], test: (v) => v.review_verdict === "reject", label: "reject" }, weight: 2 },
++        { from: "review", to: "done", condition: { reads: ["review_verdict"], test: (v) => v.review_verdict === "pass", label: "pass" }, weight: 1 },
++        { from: "repair", to: "review" },
++      ],
++    });
++    let reviews = 0;
++    const sent = new Map<string, string>();
++    const engine: Engine = new Engine(graph, {
++      dir, promptsDir: prompts, cwd, folderKind: "repo",
++      beforeNode: async (nodeId, def) => {
++        const r = await new Reconciler(cwd).reconcile(def);
++        engine.log.append({ type: "reconciled", node: nodeId, git: r.git, intended: undefined, disagreements: r.disagreements });
++      },
++      executors: {
++        agent: async ({ nodeId, visit, renderedPrompt }) => {
++          sent.set(`${nodeId}@${visit}`, renderedPrompt ?? "");
++          if (nodeId === "implement") {
++            writeFileSync(join(cwd, "feature.ts"), "export const f = 1;\n");
++            git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "feature");
++            return ok({ summary: "built" });
++          }
++          if (nodeId === "review") return ok(reviews++ === 0 ? { review_verdict: "reject", review_findings: ["also g"] } : { review_verdict: "pass", review_findings: [] });
++          // the repair (resolve_conflicts' preferred shape): upstream moved, so rebase onto it, then fix
++          const mate = mkdtempSync(join(tmpdir(), "howdah-rs87-mate-"));
++          spawnSync("git", ["clone", "-q", origin, mate]);
++          writeFileSync(join(mate, "upstream.txt"), "someone else's work\n");
++          git(mate, "add", "-A"); git(mate, "commit", "-q", "-m", "upstream change");
++          git(mate, "push", "-q", "origin", "main");
++          git(cwd, "fetch", "-q", "origin");
++          git(cwd, "rebase", "-q", "origin/main");
++          writeFileSync(join(cwd, "feature.ts"), "export const f = 1, g = 2;\n");
++          git(cwd, "add", "-A"); git(cwd, "commit", "-q", "-m", "repair: add g");
++          return ok({ summary: "repaired" });
++        },
++      },
++    });
++    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
++    const renders = engine.log.read().filter((e): e is Extract<LoggedEvent, { type: "prompt-rendered" }> => e.type === "prompt-rendered" && e.node === "review");
++    expect(renders).toHaveLength(2);
++    const scope = renders[1]!.repair_scope!;
++    expect(scope).toBeDefined();
++    // the bug's premise: the start commit is no longer an ancestor, so a plain diff from it drags in upstream's commit
++    expect(spawnSync("git", ["merge-base", "--is-ancestor", scope.sha, "HEAD"], { cwd }).status).toBe(1);
++    expect(git(cwd, "diff", "--stat", scope.sha)).toContain("upstream.txt");
++    // the briefing: the command it tells the reviewer to judge must show the repair, and only the repair
++    const briefing = sent.get("review@2")!;
++    const section = briefing.slice(briefing.indexOf("## Repair scope"));
++    expect(section.startsWith("## Repair scope")).toBe(true);
++    const judge = /judge only[^`]*`(git [^`]+)`/i.exec(section);
++    expect(judge).not.toBeNull();
++    const args = judge![1]!.split(/\s+/).slice(1);
++    const shown = spawnSync("git", ["-c", "core.pager=cat", ...args], { cwd, encoding: "utf8" });
++    expect(shown.status).toBe(0);
++    // the repair is visible — as its change (a diff) or its commit (a range-diff lists a new commit by subject)
++    expect(shown.stdout.includes("g = 2") || shown.stdout.includes("repair: add g")).toBe(true);
++    expect(shown.stdout).not.toContain("upstream.txt");
++    expect(shown.stdout).not.toContain("upstream change");
++    expect(shown.stdout).not.toContain("someone else's work");
++    // the rebase is observed at render and logged: the target and both merge-bases, full shas
++    const initSha = git(cwd, "rev-list", "--max-parents=0", "HEAD").trim();
++    expect(scope.rebase).toEqual({ target: "origin/main", oldBase: initSha, newBase: git(cwd, "rev-parse", "origin/main").trim() });
++    expect(renders[1]!.suffix_version).toBe(13);
++    // reconstruction rebuilds the same briefing from the log
++    const r = reconstructRender(dir, renders[1]!.rendered_hash)!;
++    expect(r.verified).toBe(true);
++    expect(r.text).toBe(briefing);
++  });
++});
+diff --git a/engine/repair-scope.ts b/engine/repair-scope.ts
+index 7d2d430..419b489 100644
+--- a/engine/repair-scope.ts
++++ b/engine/repair-scope.ts
+@@ -8,9 +8,21 @@
+  * next continued) is one scope, and a jump straight into the review with no repair since the
+  * last verdict yields none — no briefing rather than a guessed range. Logged on the render as
+  * `repair_scope`, so prompts/library.ts rebuilds the same words.
++ *
++ * HOW-87: a repair may REBASE (delivery.resolve_conflicts prefers it), after which the start
++ * commit is no longer an ancestor of HEAD and `git diff <start>` carries every upstream commit
++ * the rebase pulled in. Whether that happened is a fact about git now, not about the log, so it
++ * is OBSERVED at render (`rebaseOf`: `merge-base --is-ancestor`, then the merge-bases of the
++ * start and of HEAD with the run's target) and logged on `repair_scope.rebase` beside the scope
++ * — reconstruction re-words it from the log and never re-asks git. The start commit itself
++ * stays derived. When git cannot answer, or no target resolves, the scope is returned
++ * unchanged: the v9 wording, never a guessed range.
+  */
++import { dirname } from "node:path";
+ import type { LoggedEvent } from "../log/events";
+ import type { RepairScope } from "../core/template";
++import { remoteDefaultBranch, revParse, sh } from "./executors/git";
++import { readWorktreeRecord } from "./executors/worktree-record";
+ 
+ /**
+  * The git the engine observed just before the `node-started` at `startIndex` — the `reconciled`
+@@ -42,3 +54,39 @@ export function repairScope(events: readonly LoggedEvent[], reviewNode: string,
+   if (typeof head !== "string" || head === "") return undefined;
+   return { node: start.node, visit: start.visit, sha: head, ...(typeof branch === "string" && branch !== "" ? { branch } : {}) };
+ }
++
++/**
++ * HOW-87: the scope with `rebase` filled in when the repair rewrote history under its start
++ * commit — `target` is the ref the branch tracks (the worktree's recorded base, else origin's
++ * default branch), `oldBase`/`newBase` the merge-bases of the start commit and of HEAD with it.
++ * Unchanged when the start is an ancestor of HEAD (an ordinary repair), or when anything cannot
++ * be decided.
++ */
++export function rebaseOf(scope: RepairScope, opts: { cwd: string | undefined; target?: string | undefined }): RepairScope {
++  const { cwd } = opts;
++  if (cwd === undefined) return scope;
++  const anc = sh(["git", "merge-base", "--is-ancestor", scope.sha, "HEAD"], cwd);
++  if (anc.code !== 1) return scope; // 0: an ancestor, nothing to explain; anything else: git could not say
++  const target = opts.target && opts.target !== "HEAD" && revParse(cwd, opts.target)
++    ? opts.target
++    : (() => { const d = remoteDefaultBranch(cwd); return d ? `origin/${d.branch}` : undefined; })();
++  if (target === undefined) return scope;
++  const mergeBase = (a: string): string | null => {
++    const r = sh(["git", "merge-base", a, target], cwd);
++    return r.code === 0 ? r.stdout.trim() || null : null;
++  };
++  const oldBase = mergeBase(scope.sha);
++  const newBase = mergeBase("HEAD");
++  if (oldBase === null || newBase === null) return scope;
++  return { ...scope, rebase: { target, oldBase, newBase } };
++}
++
++/** What the engine logs as a review's `repair_scope`: derived from the log, then the rebase observed in git. */
++export function scopeForReview(
++  events: readonly LoggedEvent[], reviewNode: string, reviewed: readonly string[],
++  opts: { cwd: string | undefined; logPath: string },
++): RepairScope | undefined {
++  const scope = repairScope(events, reviewNode, reviewed);
++  if (scope === undefined) return undefined;
++  return rebaseOf(scope, { cwd: opts.cwd, target: readWorktreeRecord(dirname(opts.logPath))?.base });
++}
+diff --git a/engine/run.ts b/engine/run.ts
+index f37185b..8b540ab 100644
+--- a/engine/run.ts
++++ b/engine/run.ts
+@@ -78,7 +78,7 @@ import { EventLog } from "../log/write";
+ import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
+ import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
+ import { waivedCriteria } from "./acceptance-decision";
+-import { repairScope } from "./repair-scope";
++import { scopeForReview } from "./repair-scope";
+ import { softStopState, stopResumeFor, undeliveredSteers } from "./steer-state";
+ import { previousTree, sameTrees } from "./no-progress";
+ import { replayState, effectKey, parallelProgress, type AnswerNote, type ReplayedState } from "./replay";
+@@ -1707,7 +1707,7 @@ export class Engine {
+     // a review of repairs judges only the repairs' range (core/graph.ts reviewsWorkOf)
+     const def = this.graph.def.nodes[nodeId];
+     const reviewed = def?.kind === "agent" ? def.reviewsWorkOf : undefined;
+-    const scope = reviewed && reviewed.length > 0 ? repairScope(logged, nodeId, reviewed) : undefined;
++    const scope = reviewed && reviewed.length > 0 ? scopeForReview(logged, nodeId, reviewed, { cwd: this.workCwd(), logPath: this.log.path }) : undefined;
+     // HOW-72: a publish step is told which criteria this run did not prove, to disclose them
+     const unproven = this.notProvenFor(nodeId, visit, logged);
+     // system-map 0.1: every suffix goes in BEFORE hashing, so the hash covers what is sent
+diff --git a/graphs/implement-slice.test.ts b/graphs/implement-slice.test.ts
+index 5374e68..603ddd4 100644
+--- a/graphs/implement-slice.test.ts
++++ b/graphs/implement-slice.test.ts
+@@ -413,7 +413,7 @@ describe("validateProposal (GhostSet against the base the proposal was drawn on)
+     expect(retry).toContain("com.example.api.<top>.nope(Request)");
+     const retryRender = run.events().filter((e) => e.type === "prompt-rendered" && e.node === "slice.propose")[1]!;
+     if (retryRender.type !== "prompt-rendered") throw new Error("no render");
+-    expect(retryRender.suffix_version).toBe(12);
++    expect(retryRender.suffix_version).toBe(13);
+     expect(reconstructRender(run.runDir, retryRender.rendered_hash)).toMatchObject({ verified: true, text: retry });
+ 
+     // ...once: the redraw after operator feedback does not repeat it
+diff --git a/graphs/implement-stacked.test.ts b/graphs/implement-stacked.test.ts
+index ce268d9..e23aad1 100644
+--- a/graphs/implement-stacked.test.ts
++++ b/graphs/implement-stacked.test.ts
+@@ -167,7 +167,7 @@ describe("G8: the STACKED briefing (suffix v8)", () => {
+     const { dir, render, sent } = await run("howdah/p--fe-1", TIP);
+     expect(sent).toContain("This change is stacked on howdah/p--fe-1@0123456789ab");
+     expect(sent).toContain("Your change is `0123456789ab..HEAD`");
+-    expect(render).toMatchObject({ suffix_version: 12, stacked_on: { branch: "howdah/p--fe-1", sha: TIP } });
++    expect(render).toMatchObject({ suffix_version: 13, stacked_on: { branch: "howdah/p--fe-1", sha: TIP } });
+     const r = reconstructRender(dir, render.rendered_hash)!;
+     expect(r.verified).toBe(true);
+     expect(r.text).toBe(sent);
+diff --git a/log/events.ts b/log/events.ts
+index 0e1388d..c8e080c 100644
+--- a/log/events.ts
++++ b/log/events.ts
+@@ -308,9 +308,11 @@ export type RunEvent =
+       /**
+        * Suffix v9: where the repairs this step reviews began (`reviewsWorkOf`) — the REPAIR
+        * SCOPE briefing's input, derived from the log (engine/repair-scope.ts) and logged so
+-       * reconstruction words the same range.
++       * reconstruction words the same range. HOW-87 (suffix v13): `rebase` when the repair
++       * rebased, so the start is no longer an ancestor of HEAD — the target and the two
++       * merge-bases, observed in git at render and logged so reconstruction never re-asks git.
+        */
+-      repair_scope?: { node: string; visit: number; sha: string; branch?: string };
++      repair_scope?: { node: string; visit: number; sha: string; branch?: string; rebase?: { target: string; oldBase: string; newBase: string } };
+       /**
+        * HOW-72 (suffix v11): the acceptance criteria this publish step was told to disclose as
+        * "Not proven by this run" — derived once by the engine (core/acceptance.ts notProven) and
+diff --git a/prompts/library.test.ts b/prompts/library.test.ts
+index 938065a..53d55ad 100644
+--- a/prompts/library.test.ts
++++ b/prompts/library.test.ts
+@@ -273,7 +273,7 @@ describe("reconstructRender — proven against what the engine actually wrote",
+     expect(r.verified).toBe(true);
+     // system-map 0.1: the outputs contract is part of what the agent read, so part of the proof
+     expect(r.text).toBe("Do ship the thing given nothing yet.\n" + buildOutputInstruction(["summary"]));
+-    expect(render).toMatchObject({ skills: [], output_keys: ["summary"], suffix_version: 12 });
++    expect(render).toMatchObject({ skills: [], output_keys: ["summary"], suffix_version: 13 });
+     expect(r).toMatchObject({ prompt: "work", prompt_version: 3, node: "work", visit: 1 });
+     expect(r.context_read).toEqual({ goal: "ship the thing", summary: "nothing yet" });
+   });
+@@ -458,7 +458,7 @@ describe("reconstructRender — proven against what the engine actually wrote",
+     await engine().resume();
+ 
+     const render: any = readLog(join(runDir, "run.jsonl")).find((e) => e.type === "prompt-rendered" && e.node === "work" && e.visit === 2);
+-    expect(render.suffix_version).toBe(12);
++    expect(render.suffix_version).toBe(13);
+     const r = reconstructRender(runDir, render.rendered_hash)!;
+     expect(r.verified).toBe(true);
+     expect(r.text).toBe("Do g given s.\n" + replyV2("mind the null case") + buildOutputInstruction(["summary"]));

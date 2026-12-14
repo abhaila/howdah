@@ -1,0 +1,1473 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 3b0c3fb..5aef4f0 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -500,6 +500,14 @@ Break one of these and the design stops working, so check them before changing t
+   declares one — Claude always runs in `auto`, Codex in a `workspace-write` sandbox (HOW-80), cursor with
+   `--force`. `readOnly: true` is applied last and beats everything, the fallback included:
+   `plan` for Claude, a read-only sandbox for Codex, no auto-approve flag for cursor.
++  HOW-86: a REVIEWER step (`isReviewerNode`: read-only, writes `review_verdict` — local_review
++  and delivery.review_repairs) is moved off the author's harness onto the first OTHER harness in
++  fallback-chain order that is logged in (`readyHarnesses`, the harnesses' own auth probes;
++  `HOWDAH_READY_HARNESSES` declares it instead, which the test preload sets to none), not spent
++  in this run, and not internal (`independentHarness`). The run override and the allowance
++  fallback count as the author's; a harness the step itself declares (graph or node tuning)
++  wins. config.json `independentReviewers: false` turns it off; with one harness set up it
++  changes nothing. The layers are re-resolved for the new harness, before the readOnly clamp.
+ - **No agent merges a pull request; the harness enables auto-merge (HOW-82).** Every claude-binary
+   agent (claude, opencode) is spawned with `core/harnesses.ts` `MERGE_DENY` in
+   `--disallowedTools` — `gh pr merge` in any form, `gh api` on the REST merge endpoint, and the
+@@ -583,7 +591,12 @@ Break one of these and the design stops working, so check them before changing t
+   violation; its last words brief the next visit (suffix v7). docs/designs/steer.md has the spike.
+ - **"Done" is a contract for the agents, disclosed to the operator — not a gate on them (HOW-51,
+   HOW-72).** `acceptance` rows start failing; only a READ-ONLY node may write them (validate), and
+-  a flip must cite evidence real in this run (outputs check, core/acceptance.ts). The pressure to
++  a flip must cite evidence real in this run (outputs check, core/acceptance.ts). HOW-86: a
++  `command` row must match a shell call the evaluator made IN THIS ATTEMPT — its command, and an
++  excerpt of what that call printed — recorded in full from the harness's events
++  (engine/executors/ran-commands.ts, never the log's 400-char clip); with no record it fails
++  closed. And implement-ticket opens the criteria from the TICKET, before the plan exists
++  (`ticket.criteria`), so the author's plan never writes its own contract. The pressure to
+   meet a row is the review → repair loop's: an unmet, provable row is a legitimate reason for the
+   reviewer to reject. HOW-59: every row also says how it is checked (`check`: tests | screenshot |
+   command | human | after-publish), chosen from what the run CAN produce (`worktree.verify_command`,
+diff --git a/adapter/tools.test.ts b/adapter/tools.test.ts
+index 8a1cca7..06a7730 100644
+--- a/adapter/tools.test.ts
++++ b/adapter/tools.test.ts
+@@ -4,7 +4,7 @@
+  * cut could overturn is `unclassified`, never a guess.
+  */
+ import { describe, expect, test } from "bun:test";
+-import { classifyCall, classifyShell, LOGGED_INPUT_CHARS } from "./tools";
++import { classifyCall, classifyShell, LOGGED_INPUT_CHARS, shellCommandOf } from "./tools";
+ 
+ const logged = (input: unknown) => JSON.stringify(input).slice(0, LOGGED_INPUT_CHARS);
+ 
+@@ -91,3 +91,18 @@ describe("the clip (400 chars) and the shell's honest limits", () => {
+     expect(classifyShell("git apply fix.patch").cls).toBe("edit");
+   });
+ });
++
++describe("HOW-86: shellCommandOf — which command a call ran, from its FULL input", () => {
++  test("claude Bash, codex commandExecution (string and argv), cursor shellToolCall", () => {
++    const long = `grep -n foo ${"a/".repeat(300)}x.ts`;
++    expect(shellCommandOf("claude", "Bash", { command: long, description: "find foo" })).toBe(long);
++    expect(shellCommandOf("opencode", "Bash", { command: "ls" })).toBe("ls");
++    expect(shellCommandOf("codex", "commandExecution", { id: "i1", status: "completed", command: "/bin/zsh -lc 'bun test'", cwd: "/w", aggregatedOutput: "x" })).toBe("/bin/zsh -lc 'bun test'");
++    expect(shellCommandOf("codex", "commandExecution", { id: "i1", command: ["bash", "-lc", "bun test"] })).toBe("bun test");
++    expect(shellCommandOf("cursor", "shellToolCall", { shellToolCall: { args: { command: "pytest -q" } } })).toBe("pytest -q");
++  });
++  test("a tool that is not a shell is not a command", () => {
++    expect(shellCommandOf("claude", "Read", { file_path: "x" })).toBeUndefined();
++    expect(shellCommandOf("codex", "fileChange", { changes: [] })).toBeUndefined();
++  });
++});
+diff --git a/adapter/tools.ts b/adapter/tools.ts
+index 116ed49..b4322f8 100644
+--- a/adapter/tools.ts
++++ b/adapter/tools.ts
+@@ -254,3 +254,18 @@ export function classifyShell(command: string, opts: { verifyCommand?: string; t
+   })) return { cls: "inspect" };
+   return { cls: "other" };
+ }
++
++// ---- HOW-86: which shell command a call ran ------------------------------------------------
++
++/**
++ * The shell command a tool call ran, from its FULL input — or undefined when the call is not a
++ * shell tool. Identification only (the same `TOOL_TABLES[h].shell` field the classifier reads);
++ * the evidence check (core/acceptance.ts) compares a cited command against it, so this must be
++ * fed the event's own input, never the log's 400-character clip.
++ */
++export function shellCommandOf(harness: string, name: string, input: unknown): string | undefined {
++  const shellField = tableFor(harness).shell[name];
++  if (shellField === undefined) return undefined;
++  const found = field(JSON.stringify(toolArguments(harness, name, input)) ?? "", shellField);
++  return found && !found.truncated ? found.value : undefined;
++}
+diff --git a/cli/main.ts b/cli/main.ts
+index b41f7ce..945432f 100644
+--- a/cli/main.ts
++++ b/cli/main.ts
+@@ -38,7 +38,7 @@ import { AttentionCenter, notifierStatus, osNotifier, writeHeartbeat, type Notif
+ import { replayState } from "../engine/replay";
+ import { Reconciler, readsForgeFacts } from "../engine/reconcile";
+ import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
+-import { probeAuth } from "../engine/executors/harness-failure";
++import { probeAuth, readyHarnesses } from "../engine/executors/harness-failure";
+ import { harnessNames, harnessSpec, isHarness } from "../core/harnesses";
+ import { graphCatalog } from "../graphs/index";
+ import { loadRegistry, catalogOf } from "../graphs/registry";
+@@ -122,9 +122,23 @@ function reconcilerHook(runDir: string, engineRef: () => import("../engine/run")
+  * engine. core/harnesses.ts stays pure (no fs), and a run's default harness and fallback
+  * chain come from the same place whether it was launched, resumed or supervised.
+  */
+-function harnessSettings(): { default?: string; fallbackChain?: string[] } {
++/**
++ * HOW-86: which harnesses are logged in, asked once per process and only when a reviewer step
++ * is resolved (each probe is a local `auth status`). Under HOWDAH_STUB nothing is probed — a
++ * dry run or a test never spawns a real CLI — so no second harness is known and reviewers stay
++ * on the author's, exactly as before.
++ */
++let readyMemo: readonly import("../core/harnesses").HarnessName[] | undefined;
++const readyOnThisMachine = () => (readyMemo ??= readyHarnesses());
++
++function harnessSettings(): NonNullable<import("../engine/run").EngineOpts["harnesses"]> {
+   const config = loadConfig(base);
+-  return { default: config.defaultHarness, fallbackChain: config.fallbackChain };
++  return {
++    default: config.defaultHarness,
++    fallbackChain: config.fallbackChain,
++    independentReviewers: config.independentReviewers !== false,
++    ...(process.env.HOWDAH_STUB === "1" ? {} : { ready: readyOnThisMachine }),
++  };
+ }
+ 
+ function spawnResume(runId: string): void {
+diff --git a/config/config.ts b/config/config.ts
+index 7b96d0a..9873a71 100644
+--- a/config/config.ts
++++ b/config/config.ts
+@@ -82,6 +82,13 @@ export interface HowdahConfig {
+    */
+   defaultHarness?: string;
+   fallbackChain?: string[];
++  /**
++   * HOW-86: a reviewer step (core/graph.ts isReviewerNode) runs on a harness from a different
++   * model family than the author's — the first other set-up harness in `fallbackChain` order.
++   * Default on (absent = true); `false` keeps reviewers on the author's harness. With only one
++   * harness logged in it changes nothing: nothing falls back to a harness that is not set up.
++   */
++  independentReviewers?: boolean;
+   slackWebhook?: string;
+   /**
+    * TypeSafe (Jev) API key for the System One decision calls — see
+diff --git a/core/acceptance.test.ts b/core/acceptance.test.ts
+index 6a33ad8..5873516 100644
+--- a/core/acceptance.test.ts
++++ b/core/acceptance.test.ts
+@@ -9,7 +9,8 @@ import { FakeLog } from "../web/slice.fixtures";
+ 
+ const row = (id: string, over: Partial<AcceptanceRow> = {}): AcceptanceRow => ({ id, text: `criterion ${id}`, source: "ticket", passes: false, evidence: null, ...over });
+ const SHOT = "evidence/implementation.evidence@1/01-index.png";
+-const ctx = { verify: { outcome: "pass" }, evidenceFiles: [SHOT] };
++const RAN = [{ command: "bun test x", output: "bun test v1\n3 pass\n0 fail" }, { command: "curl x", output: "HTTP 200" }];
++const ctx = { verify: { outcome: "pass" }, evidenceFiles: [SHOT], commands: RAN };
+ 
+ describe("the first list (the criteria step)", () => {
+   test("all failing with no evidence is accepted", () => {
+@@ -48,6 +49,31 @@ describe("a flip (the evaluator)", () => {
+     expect(flip({ kind: "command", command: "bun test x", output: "3 pass" })).toBeNull();
+     expect(flip({ kind: "command", command: "bun test x", output: " " })).toMatch(/both the command and the output/);
+   });
++  describe("HOW-86: a command row must match a tool call this attempt made", () => {
++    test("an output that is not in what the command printed is refused", () => {
++      expect(flip({ kind: "command", command: "bun test x", output: "7 pass" })).toMatch(/cites output that is not in what "bun test x" printed — quote it verbatim/);
++    });
++    test("a command that was never run is refused", () => {
++      expect(flip({ kind: "command", command: "bun test y", output: "3 pass" })).toMatch(/cites command "bun test y", which you did not run in this step/);
++    });
++    test("with no record of the step's tool calls it fails closed", () => {
++      expect(flip({ kind: "command", command: "bun test x", output: "3 pass" }, { verify: ctx.verify })).toMatch(/cannot be checked: this step's tool calls were not available/);
++    });
++    test("an exact excerpt passes; whitespace may re-flow but no word may change", () => {
++      expect(flip({ kind: "command", command: "bun test x", output: "3 pass 0 fail" })).toBeNull();
++      expect(flip({ kind: "command", command: "  bun   test x ", output: "3 pass\n  0 fail" })).toBeNull();
++      expect(flip({ kind: "command", command: "bun test x", output: "3 pass 1 fail" })).toMatch(/not in what/);
++    });
++    test("the output must come from THAT command, not another one", () => {
++      expect(flip({ kind: "command", command: "bun test x", output: "HTTP 200" })).toMatch(/not in what/);
++    });
++    test("codex's `/bin/zsh -lc '…'` wrapper matches the command it ran, both ways", () => {
++      const codex = { ...ctx, commands: [{ command: "/bin/zsh -lc 'grep -n foo x.ts'", output: "3: foo" }] };
++      expect(flip({ kind: "command", command: "grep -n foo x.ts", output: "3: foo" }, codex)).toBeNull();
++      expect(flip({ kind: "command", command: "bash -lc \"grep -n foo x.ts\"", output: "3: foo" }, codex)).toBeNull();
++      expect(flip({ kind: "command", command: "grep -n foo x.ts", output: "7: bar" }, codex)).toMatch(/not in what/);
++    });
++  });
+   test("on an unknown kind of evidence is refused", () => {
+     expect(flip({ kind: "vibes" } as never)).toMatch(/unknown kind "vibes"/);
+   });
+@@ -212,12 +238,12 @@ describe("HOW-83: a weakened suite flips no tests row", () => {
+   });
+ 
+   test("so is a tests row citing a command the evaluator ran itself", () => {
+-    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "12 pass" }), { previous, verify: weakened });
++    const p = acceptanceProblem(flip("t", "tests", { kind: "command", command: "bun test", output: "12 pass" }), { previous, verify: weakened, commands: [{ command: "bun test", output: "12 pass" }] });
+     expect(p).toContain('criterion "t" is a tests criterion, but the test-integrity check found the suite weakened');
+   });
+ 
+   test("a non-tests row may still flip on a command; a clean integrity check flips a tests row", () => {
+-    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: weakened })).toBeNull();
++    expect(acceptanceProblem(flip("c", "command", { kind: "command", command: "curl x", output: "200" }), { previous, verify: weakened, commands: [{ command: "curl x", output: "HTTP 200" }] })).toBeNull();
+     expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: clean })).toBeNull();
+     // a verify result from before HOW-83 has no integrity at all: unchanged behaviour
+     expect(acceptanceProblem(flip("t", "tests", { kind: "verify.result" }), { previous, verify: { outcome: "pass" } })).toBeNull();
+diff --git a/core/acceptance.ts b/core/acceptance.ts
+index a2253aa..c87590c 100644
+--- a/core/acceptance.ts
++++ b/core/acceptance.ts
+@@ -58,6 +58,14 @@
+  * stays failing, so it is disclosed with the findings as its reason; the operator can waive it
+  * (per row, not `--unprovable`: a weakened suite is a real problem, not a can't-prove).
+  *
++ * HOW-86: a command row is checked against what the evaluator DID, not what it says. The row's
++ * command must equal (whitespace collapsed, a `bash -lc` wrapper dropped) a shell call this
++ * attempt made, and its output must appear in what that call printed — the executor records both
++ * in full from the harness's own events (engine/executors/ran-commands.ts). An evaluator could
++ * otherwise cite a command it never ran and an output it invented; with no record the row fails
++ * closed. And the criteria are opened from the TICKET, before the author's plan exists
++ * (implement-ticket `implementation.criteria`), so the contract is not the plan grading itself.
++ *
+  * Node-free: the viewer's Acceptance card reads rows through `asAcceptance`.
+  */
+ 
+@@ -123,8 +131,48 @@ export interface AcceptanceContext {
+   verify?: unknown;
+   /** the screenshot files the evidence step published, when the node reads them */
+   evidenceFiles?: readonly string[];
++  /**
++   * HOW-86: the shell commands this attempt ran and their FULL output (engine/executors/
++   * ran-commands.ts). Absent means the executor could not say — and a command row then fails
++   * closed, because "could not check" is not "checked".
++   */
++  commands?: readonly RanCommand[];
++}
++
++/** HOW-86: one shell command an agent ran in this attempt, and everything it printed */
++export interface RanCommand {
++  command: string;
++  output: string;
+ }
+ 
++/** whitespace collapsed and trimmed — a quoted excerpt may re-flow a line, never change a word */
++const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
++
++/**
++ * A command as compared: squashed, and without the `bash -lc '…'` wrapper codex sends as one
++ * string, so the evaluator may cite what it ran rather than how its harness spawned it.
++ */
++export function normaliseCommand(command: string): string {
++  const c = command.trim();
++  const wrapped = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(c);
++  const inner = wrapped?.[2];
++  return squash(inner !== undefined ? inner : c);
++}
++
++/** HOW-86: why a cited command and output are not what this attempt actually ran, or null */
++function commandEvidenceProblem(where: string, command: string, output: string, ran: readonly RanCommand[] | undefined): string | null {
++  if (!ran) return `${where} cites a command, which cannot be checked: this step's tool calls were not available — leave it false`;
++  const cmd = normaliseCommand(command);
++  const same = ran.filter((r) => normaliseCommand(r.command) === cmd);
++  if (same.length === 0) return `${where} cites command "${clip(command)}", which you did not run in this step — run it, then cite it exactly as you ran it`;
++  const out = squash(output);
++  if (!same.some((r) => squash(r.output).includes(out)))
++    return `${where} cites output that is not in what "${clip(command)}" printed — quote it verbatim from the tool result`;
++  return null;
++}
++
++const clip = (s: string): string => (s.length > 120 ? `${s.slice(0, 117)}...` : s);
++
+ function evidenceProblem(row: AcceptanceRow, ctx: AcceptanceContext): string | null {
+   const ev = row.evidence;
+   const where = `criterion "${row.id}"`;
+@@ -147,7 +195,7 @@ function evidenceProblem(row: AcceptanceRow, ctx: AcceptanceContext): string | n
+     case "command": {
+       if (typeof ev.command !== "string" || !ev.command.trim() || typeof ev.output !== "string" || !ev.output.trim())
+         return `${where} cites a command without both the command and the output it gave`;
+-      return null;
++      return commandEvidenceProblem(where, ev.command, ev.output, ctx.commands);
+     }
+     default:
+       return `${where} cites evidence of an unknown kind "${String((ev as { kind?: unknown }).kind)}" — use verify.result, screenshot or command`;
+diff --git a/core/graph.ts b/core/graph.ts
+index 442839f..5688361 100644
+--- a/core/graph.ts
++++ b/core/graph.ts
+@@ -27,7 +27,7 @@
+ import { ACCEPTANCE_KEY } from "./acceptance";
+ import { cycleNodes } from "./validate";
+ import { validateGraph, formatViolations, type GraphShape, type HiddenScope, type Violation } from "./validate";
+-import { defaultHarness, effortFor, harnessNames, harnessSpec, isHarness, type HarnessName } from "./harnesses";
++import { defaultHarness, effortFor, harnessNames, harnessSpec, isHarness, resolveFallbackChain, type HarnessName } from "./harnesses";
+ import type { Scope } from "./context";
+ import type { GraphSpec } from "./graph-spec";
+ import type { PromptId } from "./prompt-ids";
+@@ -206,6 +206,34 @@ export function resolveAgentConfigLayers(
+   };
+ }
+ 
++/**
++ * HOW-86: is this step a REVIEWER of the author's work? A read-only agent step that writes a
++ * `review_verdict` — implementation.local_review (implement-ticket, improve-codebase,
++ * implement-slice) and delivery.review_repairs. Not the criteria step or the report (they write
++ * no verdict), and not review-teammate-pr's reviewer (its author is not ours: it writes a
++ * different key). A rule over the declaration, so a graph opts in by what it already says.
++ */
++export function isReviewerNode(def: NodeDef<any>): boolean {
++  return def.kind === "agent" && def.readOnly === true && "review_verdict" in nodeWrites(def);
++}
++
++/**
++ * HOW-86: the harness a reviewer should run on so it does not share the author's blind spots —
++ * the first harness in the fallback-chain ORDER (config.json `fallbackChain`, HOW-77) that is not
++ * the author's, is set up (`ready`: logged in), has not run out in this run (`spent`), and is not
++ * an `internal` harness (opencode runs claude, so it is the author's family again). Undefined
++ * when there is none — one harness set up keeps today's behaviour; nothing ever falls back to a
++ * harness that is not set up.
++ */
++export function independentHarness(
++  author: Harness,
++  opts: { ready: readonly HarnessName[]; spent?: ReadonlySet<HarnessName>; chain?: readonly string[] },
++): HarnessName | undefined {
++  return resolveFallbackChain(opts.chain).find(
++    (h) => h !== author && opts.ready.includes(h) && !opts.spent?.has(h) && harnessSpec(h).status !== "internal",
++  );
++}
++
+ export interface OutputSpec {
+   scope: Scope;
+   /** doc string surfaced in the UI and to the reviser */
+diff --git a/core/prompt-ids.ts b/core/prompt-ids.ts
+index 908c45a..d937ce5 100644
+--- a/core/prompt-ids.ts
++++ b/core/prompt-ids.ts
+@@ -42,6 +42,7 @@ export type PromptId =
+   | "stacked.publish"
+   | "stacked.resolve_restack"
+   | "ticket.acceptance"
++  | "ticket.criteria"
+   | "ticket.local_review";
+ 
+ export const PROMPT_IDS = [
+@@ -87,5 +88,6 @@ export const PROMPT_IDS = [
+   "stacked.publish",
+   "stacked.resolve_restack",
+   "ticket.acceptance",
++  "ticket.criteria",
+   "ticket.local_review",
+ ] as const;
+diff --git a/engine/executors/acceptance-outputs.test.ts b/engine/executors/acceptance-outputs.test.ts
+index ea6c212..bc6aead 100644
+--- a/engine/executors/acceptance-outputs.test.ts
++++ b/engine/executors/acceptance-outputs.test.ts
+@@ -20,14 +20,19 @@ afterEach(() => { for (const k of ENV) delete process.env[k]; });
+ type C = { goal: string; acceptance: unknown };
+ const row = (over: object = {}) => ({ id: "ac-1", text: "the login form rejects a blank password", source: "ticket", passes: false, evidence: null, ...over });
+ 
+-function run(reviewFlip: object, repair?: object) {
++// HOW-86: what the evaluator's turn really ran — the output is longer than the log's 400-char
++// clip and arrives as claude's array of text blocks, so a match proves the FULL output was kept
++const NOISE = "x".repeat(600);
++const RAN = [{ command: "bun test login", output: [{ type: "text", text: `${NOISE}\n1 pass, 0 fail\nRan 1 test` }] }];
++
++function run(reviewFlip: object, repair?: object, bash: unknown[] = RAN) {
+   const dir = mkdtempSync(join(tmpdir(), "howdah-acc-out-"));
+   const prompts = mkdtempSync(join(tmpdir(), "howdah-acc-out-p-"));
+   for (const id of ["doc.draft", "doc.review"]) writeFileSync(join(prompts, `${id}.md`), `---\nid: ${id}\nversion: 1\n---\nDo {{ context.goal }}.\n`);
+   const script = join(dir, "script.json");
+   writeFileSync(script, JSON.stringify({ turns: [
+     { match: "acceptance", outputs: { acceptance: [row()] } },          // the criteria step: default-FAIL
+-    { match: "acceptance", outputs: { acceptance: [row(reviewFlip)] } }, // the evaluator's first answer
++    { match: "acceptance", outputs: { acceptance: [row(reviewFlip)] }, bash }, // the evaluator's first answer
+   ] }));
+   const capture = join(dir, "capture.jsonl");
+   Object.assign(process.env, { FAKE_CLAUDE_SCRIPT: script, FAKE_CAPTURE: capture, FAKE_CLAUDE_ASK: "0", FAKE_CLAUDE_RATELIMIT: "0" });
+@@ -59,6 +64,14 @@ describe("the outputs check on acceptance", () => {
+     expect(done).toMatchObject({ status: "succeeded", writes: { acceptance: [row({ passes: true, evidence: COMMAND })] } });
+   }, 20_000);
+ 
++  test("checkWrites forwards the attempt's commands to the evidence check (HOW-86)", () => {
++    const writes = { acceptance: [row({ passes: true, evidence: COMMAND })] };
++    const reads = { acceptance: [row()] };
++    expect(checkWrites(writes, reads, { ranCommands: [{ command: "bun test login", output: "ok\n1 pass, 0 fail" }] })).toBeNull();
++    expect(checkWrites(writes, reads, { ranCommands: [] })).toContain("which you did not run");
++    expect(checkWrites(writes, reads)).toContain("cannot be checked");
++  });
++
+   test("a flip with evidence is accepted first time — no repair turn", async () => {
+     const { engine, capture } = run({ passes: true, evidence: COMMAND });
+     expect(await engine.start({ goal: "fix login" })).toEqual({ state: "finished", outcome: "success" });
+@@ -73,6 +86,23 @@ describe("the outputs check on acceptance", () => {
+     expect(readLog(path).find((e) => e.type === "node-finished" && e.node === "review")).toMatchObject({ status: "failed", writes: {} });
+   }, 20_000);
+ 
++  test("HOW-86: a command row whose output is not in the transcript is refused, and the repair turn says so", async () => {
++    const invented = { ...COMMAND, output: "3 pass, 0 fail" };
++    const { engine, capture, path } = run({ passes: true, evidence: invented }, { passes: true, evidence: invented });
++    const res = await engine.start({ goal: "fix login" });
++    expect(res).toMatchObject({ state: "parked", node: "review" });
++    const turns = readFileSync(capture, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string);
++    expect(turns.at(-1)!).toContain('criterion "ac-1" cites output that is not in what "bun test login" printed');
++    expect((res as { reason: string }).reason).toContain("not in what");
++    expect(readLog(path).find((e) => e.type === "node-finished" && e.node === "review")).toMatchObject({ status: "failed", writes: {} });
++  }, 20_000);
++
++  test("HOW-86: a command the evaluator never ran is refused, even with a plausible output", async () => {
++    const { engine } = run({ passes: true, evidence: COMMAND }, { passes: true, evidence: COMMAND }, []);
++    const res = await engine.start({ goal: "fix login" });
++    expect((res as { reason: string }).reason).toContain('cites command "bun test login", which you did not run in this step');
++  }, 20_000);
++
+   test("rewriting a criterion's text is refused like a missing flip", async () => {
+     const { engine } = run({ text: "the login form exists" });
+     const res = await engine.start({ goal: "fix login" });
+diff --git a/engine/executors/claude.ts b/engine/executors/claude.ts
+index aa8acd4..8cb4e91 100644
+--- a/engine/executors/claude.ts
++++ b/engine/executors/claude.ts
+@@ -51,6 +51,7 @@ import type { Executor } from "../run";
+ import { JsonlChunkParser } from "../../adapter/parse";
+ import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, claudeArgs } from "../../adapter/claude";
+ import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
++import { RanCommands } from "./ran-commands";
+ import type { MaterialiseBodies } from "../../core/graph-spec";
+ import type { AgentConfig } from "../../core/graph";
+ import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
+@@ -139,7 +140,9 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
+   return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
+     if (def.kind !== "agent") throw new Error("claudeExecutor on non-agent node");
+     const writeKeys = Object.keys(def.writes ?? {});
+-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
++    // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
++    const ran = new RanCommands((agentConfig?.harness ?? "claude"));
++    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list() }); // HOW-51, HOW-56 T5, HOW-86
+     // HOW-53: resolveAgentConfig makes a readOnly node "plan", whatever any override says
+     const permissionMode = agentConfig?.permissionMode ?? opts.permissionMode ?? "auto";
+     const readOnly = permissionMode === "plan";
+@@ -449,6 +452,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
+               // one (web/derive.ts derivePlan), and a plan cut mid-JSON cannot be parsed at all.
+               const summary = ev.name === "TodoWrite" ? JSON.stringify(ev.input) : JSON.stringify(ev.input).slice(0, 400);
+               chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
++              ran.call(ev.id, ev.name, ev.input);
+               toolsInFlight.add(ev.id);
+               flushSteers(); // a steer waiting for a boundary has one now
+               // HOW-48: an agent that read the stop and keeps working is stopped hard
+@@ -457,6 +461,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
+             }
+             case "tool_result": {
+               chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
++              ran.result(ev.id, ev.content);
+               toolsInFlight.delete(ev.id);
+               lastToolResultId = ev.id;
+               watch.result(ev.id, ev.is_error === true, ev.content);
+diff --git a/engine/executors/codex.ts b/engine/executors/codex.ts
+index 5bfd3e8..8eecc1c 100644
+--- a/engine/executors/codex.ts
++++ b/engine/executors/codex.ts
+@@ -55,6 +55,7 @@ import type { TurnUsage } from "../../adapter/events";
+ import { answersToReplyText, askReason, normalizeAskPayload, parseFreeTextAnswer, validateAnswers, type UserQuestion } from "../../core/ask";
+ import { isDenyReply } from "./reply";
+ import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
++import { RanCommands } from "./ran-commands";
+ import type { MaterialiseBodies } from "../../core/graph-spec";
+ import { classifyHarnessExit, compactionNote, contextExhaustedFailure } from "./harness-failure";
+ import { AttentionCenter, osNotifier, type Notifier } from "../attention";
+@@ -144,7 +145,9 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
+   return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads }) => {
+     if (def.kind !== "agent") throw new Error("codexExecutor on non-agent node");
+     const writeKeys = Object.keys(def.writes ?? {});
+-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
++    // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
++    const ran = new RanCommands("codex");
++    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list() }); // HOW-51, HOW-56 T5, HOW-86
+     // HOW-55: codex has no switch for the operator's own config, so what it reads regardless is
+     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
+     // HOW-80: an allowlist, never the runner's whole environment; the names (not values) and the
+@@ -405,10 +408,12 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
+               case "tool_call": {
+                 const summary = JSON.stringify(ev.input).slice(0, 400);
+                 chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
++                ran.call(ev.id, ev.name, ev.input);
+                 break;
+               }
+               case "tool_result":
+                 chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
++                ran.result(ev.id, ev.content);
+                 if (watch.result(ev.id, ev.is_error === true, ev.content)?.kind === "stop") killGroup(proc.pid);
+                 break;
+               case "permission_request":
+diff --git a/engine/executors/cursor.ts b/engine/executors/cursor.ts
+index 1086725..a6a359f 100644
+--- a/engine/executors/cursor.ts
++++ b/engine/executors/cursor.ts
+@@ -34,6 +34,7 @@ import type { Executor } from "../run";
+ import { JsonlChunkParser } from "../../adapter/parse";
+ import { cursorArgs, mapCursorEvent } from "../../adapter/cursor";
+ import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
++import { RanCommands } from "./ran-commands";
+ import type { MaterialiseBodies } from "../../core/graph-spec";
+ import { classifyHarnessExit } from "./harness-failure";
+ import { harnessSpec } from "../../core/harnesses";
+@@ -82,7 +83,9 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
+   return async ({ nodeId, def, visit, cwd, log, renderedPrompt, agentConfig, reads }) => {
+     if (def.kind !== "agent") throw new Error("cursorExecutor on non-agent node");
+     const writeKeys = Object.keys(def.writes ?? {});
+-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise }); // HOW-51, HOW-56 T5
++    // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
++    const ran = new RanCommands("cursor");
++    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list() }); // HOW-51, HOW-56 T5, HOW-86
+     // HOW-55: cursor has no switch for the operator's own config, so what it reads regardless is
+     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
+     // HOW-80: an allowlist, never the runner's whole environment; the names (not values) are recorded
+@@ -158,10 +161,12 @@ export function cursorExecutor(opts: CursorExecutorOpts = {}): Executor {
+               case "tool_call": {
+                 const summary = JSON.stringify(ev.input).slice(0, 400);
+                 chunk("tool_call", summary, { id: ev.id, name: ev.name, input_hash: watch.call(ev.id, ev.name, ev.input, summary) });
++                ran.call(ev.id, ev.name, ev.input);
+                 break;
+               }
+               case "tool_result":
+                 chunk("tool_result", ev.content.slice(0, 400), { id: ev.id, ...(ev.is_error !== undefined ? { is_error: ev.is_error } : {}) });
++                ran.result(ev.id, ev.content);
+                 if (watch.result(ev.id, ev.is_error === true, ev.content)?.kind === "stop") killGroup(proc.pid);
+                 break;
+               case "rate_limit":
+diff --git a/engine/executors/fake-claude.ts b/engine/executors/fake-claude.ts
+index 7ceff93..94d9b29 100755
+--- a/engine/executors/fake-claude.ts
++++ b/engine/executors/fake-claude.ts
+@@ -35,7 +35,9 @@
+  * ran, across the one-process-per-turn spawns), and the last matching turn repeats once the
+  * others are used. `edits` ({path, content} | {path, delete: true}) are applied relative to the
+  * cwd — the run's worktree — and `commit` commits everything with that message. Keys the turn
+- * does not set get the usual fake values.
++ * does not set get the usual fake values. HOW-86: `bash` ([{command, output}]) emits a Bash
++ * tool_use + tool_result pair per entry before the turn's text, so the evidence check has a
++ * real recorded command to compare a cited one against.
+  */
+ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+@@ -369,6 +371,9 @@ interface ScriptTurn {
+   outputs?: Record<string, unknown>;
+   edits?: Array<{ path: string; content?: string; delete?: boolean }>;
+   commit?: string;
++  /** HOW-86: Bash calls this turn makes — a tool_use + tool_result pair each, content as given
++   *  (a string, or claude's array of text blocks) */
++  bash?: Array<{ command: string; output: unknown }>;
+ }
+ const scriptPath = process.env.FAKE_CLAUDE_SCRIPT;
+ if (scriptPath) {
+@@ -393,6 +398,11 @@ if (scriptPath) {
+       git("add", "-A");
+       git("commit", "-q", "-m", turn.commit);
+     }
++    for (const [n, b] of (turn.bash ?? []).entries()) {
++      const id = `toolu_fake_bash_${i}_${n}`;
++      out({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: b.command } }] } });
++      out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: b.output, is_error: false }] } });
++    }
+     Object.assign(outputs, turn.outputs ?? {});
+   }
+ }
+diff --git a/engine/executors/harness-failure.ts b/engine/executors/harness-failure.ts
+index f87677d..7d78a1d 100644
+--- a/engine/executors/harness-failure.ts
++++ b/engine/executors/harness-failure.ts
+@@ -24,7 +24,7 @@
+  * fallback reads failed attempts' text with RATE_LIMIT_TEXT, so a reason that said
+  * "exhausted" or "limit" would hop harnesses — which does nothing for a full context.
+  */
+-import { harnessSpec, harnessSpecForCommand, isHarness } from "../../core/harnesses";
++import { harnessNames, harnessSpec, harnessSpecForCommand, isHarness, type HarnessName } from "../../core/harnesses";
+ import type { ParkCode } from "../../log/events";
+ 
+ /** how much of stderr is worth putting in front of a human (and into the run log) */
+@@ -177,6 +177,19 @@ export function probeAuth(harness: string, run = defaultRun): "in" | "out" | "un
+   return "out";
+ }
+ 
++/**
++ * HOW-86: the harnesses set up on this machine — every non-internal harness whose own auth
++ * probe says it is logged in. `unknown` (not installed, or wording we do not recognise) is not
++ * set up: reviewer independence must never move a step onto a harness it cannot vouch for.
++ */
++export function readyHarnesses(probe: (h: string) => "in" | "out" | "unknown" = probeAuth, env: Record<string, string | undefined> = process.env): HarnessName[] {
++  // HOWDAH_READY_HARNESSES (comma-separated, may be empty) declares the answer instead of
++  // probing — how the test suite stays off the machine's real CLIs
++  const declared = env.HOWDAH_READY_HARNESSES;
++  if (declared !== undefined) return declared.split(",").map((h) => h.trim()).filter(isHarness).filter((h) => harnessSpec(h).status !== "internal");
++  return harnessNames().filter((h) => harnessSpec(h).status !== "internal" && probe(h) === "in");
++}
++
+ export interface ProbeRun {
+   (argv: string[]): { code: number; stdout: string; stderr: string } | null;
+ }
+diff --git a/engine/executors/outputs.ts b/engine/executors/outputs.ts
+index 3ee86a0..776f914 100644
+--- a/engine/executors/outputs.ts
++++ b/engine/executors/outputs.ts
+@@ -12,7 +12,7 @@
+  */
+ export { buildOutputInstruction } from "../../core/template";
+ import { locateOutputs } from "../../core/outputs";
+-import { ACCEPTANCE_KEY, acceptanceProblem } from "../../core/acceptance";
++import { ACCEPTANCE_KEY, acceptanceProblem, type RanCommand } from "../../core/acceptance";
+ import { asEvidenceResult, EVIDENCE_KEY } from "../../core/evidence";
+ import { VERIFY_RESULT_KEY } from "../../core/verify";
+ import { asGraphsCatalog, GRAPH_DRAFT_KEY, GRAPHS_CATALOG_KEY } from "../../core/catalog";
+@@ -54,6 +54,8 @@ export interface ParsedOutputs {
+ export interface CheckDeps {
+   /** HOW-56 T5: copies → the text Save would write (graphs/builder.ts materialiseBodies) */
+   materialise?: MaterialiseBodies;
++  /** HOW-86: the shell commands this attempt ran, in full — a command row must match one */
++  ranCommands?: readonly RanCommand[];
+ }
+ 
+ /**
+@@ -73,6 +75,7 @@ export function checkWrites(writes: Record<string, unknown>, reads: Record<strin
+       ...(ACCEPTANCE_KEY in reads ? { previous: reads[ACCEPTANCE_KEY] } : {}),
+       verify: reads[VERIFY_RESULT_KEY],
+       evidenceFiles: evidence?.items.map((i) => i.file) ?? [],
++      ...(deps.ranCommands ? { commands: deps.ranCommands } : {}),
+     });
+   }
+   return null;
+diff --git a/engine/executors/ran-commands.ts b/engine/executors/ran-commands.ts
+new file mode 100644
+index 0000000..cd0c065
+--- /dev/null
++++ b/engine/executors/ran-commands.ts
+@@ -0,0 +1,56 @@
++/**
++ * HOW-86: the shell commands an agent ran in ONE attempt, with everything each one printed.
++ *
++ * A "command" acceptance row used to pass on any two non-empty strings — a command and an
++ * output — so an evaluator could cite a command it never ran and an output it made up. The
++ * outputs check (core/acceptance.ts) now accepts the row only when it matches a call recorded
++ * here, so this has to hold what the harness ACTUALLY reported, and all of it:
++ *
++ *   - it is fed from the AgentEvent stream, not the log — the log clips a call's input and its
++ *     result to 400 characters (claude.ts / codex.ts / cursor.ts `chunk`), and a cited line from
++ *     the middle of a long test run would read as invented;
++ *   - it lives for the whole executor call, so the outputs-repair turn (a refused row gets one
++ *     more turn on the same session) is judged against the commands of the whole attempt;
++ *   - it identifies a shell call through `shellCommandOf` (adapter/tools.ts), the same per-harness
++ *     table the HOW-35 classifier uses, so no harness's shape is known here.
++ *
++ * A claude tool_result whose content was an array of text blocks reaches the adapter as JSON;
++ * the blocks' text is what the tool printed, so that is what is kept.
++ */
++
++import { shellCommandOf } from "../../adapter/tools";
++import type { RanCommand } from "../../core/acceptance";
++
++export class RanCommands {
++  private readonly calls = new Map<string, { command: string; output: string }>();
++  constructor(private readonly harness: string) {}
++
++  /** a tool call started — remembered only when it is a shell command */
++  call(id: string, name: string, input: unknown): void {
++    const command = shellCommandOf(this.harness, name, input);
++    if (command !== undefined) this.calls.set(id, { command, output: "" });
++  }
++
++  /** a tool call's result — the FULL content the adapter mapped */
++  result(id: string, content: string): void {
++    const c = this.calls.get(id);
++    if (c) c.output += (c.output ? "\n" : "") + plainText(content);
++  }
++
++  list(): RanCommand[] {
++    return [...this.calls.values()].map((c) => ({ ...c }));
++  }
++}
++
++/** `[{type:"text",text:"…"}, …]` as JSON → the joined text; anything else unchanged */
++function plainText(content: string): string {
++  if (!content.startsWith("[")) return content;
++  try {
++    const blocks = JSON.parse(content) as unknown;
++    if (!Array.isArray(blocks)) return content;
++    const texts = blocks.flatMap((b) => (b && typeof b === "object" && typeof (b as { text?: unknown }).text === "string" ? [(b as { text: string }).text] : []));
++    return texts.length ? texts.join("\n") : content;
++  } catch {
++    return content;
++  }
++}
+diff --git a/engine/executors/test-agent-env-preload.ts b/engine/executors/test-agent-env-preload.ts
+index 0312683..109536d 100644
+--- a/engine/executors/test-agent-env-preload.ts
++++ b/engine/executors/test-agent-env-preload.ts
+@@ -5,3 +5,11 @@
+  * A test that sets the variable itself still wins (`??=`).
+  */
+ process.env.HOWDAH_AGENT_ENV_EXTRA ??= "FAKE_*";
++
++/**
++ * HOW-86: reviewer independence asks which harnesses are logged in (a real `claude auth status`,
++ * `codex login status`). The suite must neither spawn those nor depend on what THIS machine has
++ * set up, so it declares none — reviewers stay on the author's harness unless a test says
++ * otherwise (engine/executors/harness-failure.ts readyHarnesses reads this first).
++ */
++process.env.HOWDAH_READY_HARNESSES ??= "";
+diff --git a/engine/executors/verify.test.ts b/engine/executors/verify.test.ts
+index f6eaba7..68d1e6c 100644
+--- a/engine/executors/verify.test.ts
++++ b/engine/executors/verify.test.ts
+@@ -268,7 +268,7 @@ describe("HOW-83: verify at base and HEAD, and the integrity check", () => {
+     const { checkWrites } = await import("./outputs");
+     const prev = [{ id: "t", text: "fixed", source: "plan", passes: false, evidence: null, check: "tests" }];
+     for (const evidence of [{ kind: "verify.result" }, { kind: "command", command: "bun test", output: "0 fail" }]) {
+-      const p = checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence }] }, { acceptance: prev, "verify.result": v });
++      const p = checkWrites({ acceptance: [{ ...prev[0], passes: true, evidence }] }, { acceptance: prev, "verify.result": v }, { ranCommands: [{ command: "bun test", output: "0 fail" }] });
+       expect(p).toContain("test-integrity check found the suite weakened");
+     }
+   });
+diff --git a/engine/reviewer-harness.test.ts b/engine/reviewer-harness.test.ts
+new file mode 100644
+index 0000000..40a1d20
+--- /dev/null
++++ b/engine/reviewer-harness.test.ts
+@@ -0,0 +1,171 @@
++/**
++ * HOW-86 — a reviewer does not share the author's blind spots: by default a reviewer step
++ * (read-only, writes `review_verdict`) resolves to a harness from ANOTHER family than the
++ * author's, the first set-up one in fallback-chain order. One harness set up keeps today's
++ * behaviour, and nothing ever lands on a harness that is not set up.
++ */
++import { describe, expect, test } from "bun:test";
++import { mkdtempSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { defineGraph, independentHarness, isReviewerNode } from "../core/graph";
++import { GRAPHS } from "../graphs/index";
++import { Engine, resolveAgentConfig, type ReviewerIndependence } from "./run";
++import type { HarnessName } from "../core/harnesses";
++import { readyHarnesses } from "./executors/harness-failure";
++
++const on = (ready: HarnessName[], more: Partial<ReviewerIndependence> = {}): ReviewerIndependence => ({ enabled: true, ready: () => ready, ...more });
++const it = GRAPHS["implement-ticket"]!;
++const agent = (id: string) => {
++  const def = it.def.nodes[id];
++  if (def?.kind !== "agent") throw new Error(`${id} is not an agent step`);
++  return def;
++};
++const resolve = (id: string, layers: Parameters<typeof resolveAgentConfig>[3] = {}) => resolveAgentConfig(it, agent(id), id, layers);
++
++describe("resolveAgentConfig with reviewer independence", () => {
++  test("a reviewer resolves to codex when claude and codex are both set up — with no claude model, and still read-only", () => {
++    for (const id of ["implementation.local_review", "delivery.review_repairs"]) {
++      const cfg = resolve(id, { reviewers: on(["claude", "codex"]) });
++      expect(cfg.harness).toBe("codex");
++      expect(cfg.model ?? "").not.toMatch(/claude|opus|sonnet|haiku/);
++      expect(cfg.permissionMode).toBe("plan");
++    }
++  });
++  test("the author's steps stay on the author's harness", () => {
++    for (const id of ["implementation.implement", "implementation.criteria", "implementation.plan"])
++      expect(resolve(id, { reviewers: on(["claude", "codex"]) }).harness).toBe("claude");
++  });
++  test("one harness set up, or the setting off: today's behaviour", () => {
++    expect(resolve("implementation.local_review", { reviewers: on(["claude"]) }).harness).toBe("claude");
++    expect(resolve("implementation.local_review", { reviewers: on([]) }).harness).toBe("claude");
++    expect(resolve("implementation.local_review", { reviewers: { enabled: false, ready: () => ["claude", "codex"] } }).harness).toBe("claude");
++    expect(resolve("implementation.local_review").harness).toBe("claude");
++  });
++  test("a run override is the AUTHOR's harness, so the reviewer moves off it either way", () => {
++    expect(resolve("implementation.local_review", { overrides: { harness: "claude" }, reviewers: on(["claude", "codex"]) }).harness).toBe("codex");
++    expect(resolve("implementation.local_review", { overrides: { harness: "codex", model: "gpt-5.3-codex" }, reviewers: on(["claude", "codex"]) })).toMatchObject({ harness: "claude", permissionMode: "plan" });
++  });
++  test("a harness the STEP chose (node tuning) wins", () => {
++    const tuning = { nodes: { "implementation.local_review": { harness: "claude" as const } } };
++    expect(resolve("implementation.local_review", { tuning, reviewers: on(["claude", "codex"]) }).harness).toBe("claude");
++  });
++  test("a harness this run has spent is not an alternative", () => {
++    expect(resolve("implementation.local_review", { reviewers: on(["claude", "codex"], { spent: new Set(["codex"]) }) }).harness).toBe("claude");
++    // claude spent: everything is forced onto codex; claude is no alternative, so the reviewer stays
++    expect(resolve("implementation.local_review", { fallbackHarness: "codex", reviewers: on(["claude", "codex"], { spent: new Set(["claude"]) }) }).harness).toBe("codex");
++    // …unless a third harness is set up
++    expect(resolve("implementation.local_review", { fallbackHarness: "codex", reviewers: on(["claude", "codex", "cursor"], { spent: new Set(["claude"]) }) }).harness).toBe("cursor");
++  });
++  test("the fallback-chain order picks which other harness", () => {
++    expect(resolve("implementation.local_review", { reviewers: on(["claude", "codex", "cursor"], { chain: ["cursor", "codex", "claude"] }) }).harness).toBe("cursor");
++  });
++});
++
++describe("the helpers", () => {
++  test("isReviewerNode: read-only agent steps that write review_verdict", () => {
++    expect(isReviewerNode(agent("implementation.local_review"))).toBe(true);
++    expect(isReviewerNode(agent("delivery.review_repairs"))).toBe(true);
++    expect(isReviewerNode(agent("implementation.criteria"))).toBe(false);
++    expect(isReviewerNode(agent("implementation.implement"))).toBe(false);
++    const teammate = GRAPHS["review-teammate-pr"]!;
++    for (const [, def] of Object.entries(teammate.def.nodes)) expect(isReviewerNode(def)).toBe(false);
++  });
++  test("independentHarness never offers the author, an internal harness, or one not set up", () => {
++    expect(independentHarness("claude", { ready: ["claude", "opencode"] })).toBeUndefined();
++    expect(independentHarness("claude", { ready: ["claude", "codex"] })).toBe("codex");
++    expect(independentHarness("codex", { ready: ["claude", "codex"] })).toBe("claude");
++    expect(independentHarness("claude", { ready: ["codex"], spent: new Set(["codex"]) })).toBeUndefined();
++  });
++});
++
++describe("readyHarnesses: which harnesses are set up", () => {
++  test("logged in by its own probe, never internal, never unknown", () => {
++    const probe = (h: string) => (h === "claude" || h === "opencode" ? "in" : h === "codex" ? "in" : "unknown") as "in" | "unknown";
++    expect(readyHarnesses(probe, {})).toEqual(["claude", "codex"]);
++    expect(readyHarnesses(() => "out", {})).toEqual([]);
++  });
++  test("HOWDAH_READY_HARNESSES declares the answer instead of probing", () => {
++    const never = () => { throw new Error("probed"); };
++    expect(readyHarnesses(never, { HOWDAH_READY_HARNESSES: "" })).toEqual([]);
++    expect(readyHarnesses(never, { HOWDAH_READY_HARNESSES: "claude, codex,nope,opencode" })).toEqual(["claude", "codex"]);
++  });
++});
++
++describe("in a run", () => {
++  type C = { goal: string; work: string; review_verdict: string };
++  const graph = () =>
++    defineGraph<C>({
++      name: "rev", entry: "author", inputs: ["goal"],
++      nodes: {
++        author: { kind: "agent", prompt: "doc.draft", reads: ["goal"], writes: { work: { scope: "sticky" } } },
++        review: { kind: "agent", prompt: "doc.draft", reads: ["goal", "work"], writes: { review_verdict: { scope: "per-visit" } }, readOnly: true },
++        done: { kind: "terminal", outcome: "success" },
++      },
++      edges: [{ from: "author", to: "review" }, { from: "review", to: "done" }],
++    });
++  const prompts = () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-rev-p-"));
++    writeFileSync(join(dir, "doc.draft.md"), `---\nid: doc.draft\nversion: 1\n---\nGo {{ context.goal }}.\n`);
++    return dir;
++  };
++
++  test("the reviewer's prompt-rendered names codex; the author's names claude; ready is asked once", async () => {
++    let asked = 0;
++    const seen: Record<string, string | undefined> = {};
++    const engine = new Engine(graph(), {
++      dir: mkdtempSync(join(tmpdir(), "howdah-rev-")),
++      promptsDir: prompts(),
++      harnesses: { ready: () => (asked++, ["claude", "codex"]) },
++      executors: {
++        agent: async ({ nodeId, agentConfig }) => {
++          seen[nodeId] = agentConfig?.harness;
++          return { status: "succeeded", writes: nodeId === "author" ? { work: "w" } : { review_verdict: "PASS" } };
++        },
++      },
++    });
++    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
++    expect(seen).toEqual({ author: "claude", review: "codex" });
++    const rendered = engine.log.read().filter((e) => e.type === "prompt-rendered") as Array<{ node: string; harness?: string }>;
++    expect(rendered.map((e) => [e.node, e.harness])).toEqual([["author", "claude"], ["review", "codex"]]);
++    expect(asked).toBe(1);
++  });
++
++  test("independentReviewers: false keeps the reviewer on the author's harness", async () => {
++    const seen: Record<string, string | undefined> = {};
++    const engine = new Engine(graph(), {
++      dir: mkdtempSync(join(tmpdir(), "howdah-rev-off-")),
++      promptsDir: prompts(),
++      harnesses: { independentReviewers: false, ready: () => ["claude", "codex"] },
++      executors: {
++        agent: async ({ nodeId, agentConfig }) => {
++          seen[nodeId] = agentConfig?.harness;
++          return { status: "succeeded", writes: nodeId === "author" ? { work: "w" } : { review_verdict: "PASS" } };
++        },
++      },
++    });
++    await engine.start({ goal: "g" });
++    expect(seen.review).toBe("claude");
++  });
++
++  test("a reviewer whose codex allowance runs out hops back to claude", async () => {
++    const seen: Array<[string, number, string | undefined]> = [];
++    const engine = new Engine(graph(), {
++      dir: mkdtempSync(join(tmpdir(), "howdah-rev-hop-")),
++      promptsDir: prompts(),
++      harnesses: { ready: () => ["claude", "codex"] },
++      executors: {
++        agent: async ({ nodeId, visit, agentConfig, log }) => {
++          seen.push([nodeId, visit, agentConfig?.harness]);
++          if (nodeId === "review" && agentConfig?.harness === "codex") {
++            log.append({ type: "allowance", harness: "codex", state: "exhausted" });
++            return { status: "failed", writes: {} };
++          }
++          return { status: "succeeded", writes: nodeId === "author" ? { work: "w" } : { review_verdict: "PASS" } };
++        },
++      },
++    });
++    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
++    expect(seen).toEqual([["author", 1, "claude"], ["review", 1, "codex"], ["review", 2, "claude"]]);
++  });
++});
+diff --git a/engine/run.ts b/engine/run.ts
+index e2c3991..5f79829 100644
+--- a/engine/run.ts
++++ b/engine/run.ts
+@@ -68,12 +68,12 @@
+  */
+ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+-import { agentConfigOf, hasTools, nodeReads, resolveAgentConfigLayers, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
++import { agentConfigOf, hasTools, independentHarness, isReviewerNode, nodeReads, resolveAgentConfigLayers, type Graph, type NodeDef, type EdgeDef, type AgentConfig, type ApprovalNodeDef, type Harness, type ParallelNodeDef } from "../core/graph";
+ import { basename } from "node:path";
+ import { ContextStore } from "../core/context";
+ import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
+ import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
+-import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness } from "../core/harnesses";
++import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
+ import { EventLog } from "../log/write";
+ import type { LoggedEvent, ParkCode, RunEvent } from "../log/events";
+ import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
+@@ -188,8 +188,13 @@ export interface EngineOpts {
+    * harness a node with no declared one runs on; `fallbackChain` is the order an exhausted
+    * harness hands off along. Both are names, validated in core/harnesses.ts — a typo in
+    * config.json is ignored rather than fatal.
++   *
++   * HOW-86: `independentReviewers` (config.json, default on) moves a reviewer step onto another
++   * family's harness, and `ready` says which harnesses are set up (logged in) — asked lazily,
++   * only when a reviewer step is resolved, and at most once per Engine. No `ready` means no
++   * second harness is known to be set up, which is today's behaviour.
+    */
+-  harnesses?: { default?: string; fallbackChain?: string[] };
++  harnesses?: { default?: string; fallbackChain?: string[]; independentReviewers?: boolean; ready?: () => readonly HarnessName[] };
+   /** operator control, read at every node boundary — pause/abort land between attempts */
+   control?: () => "pause" | "abort" | null;
+   /** HOW-69: how the forge-read retry waits out its backoff — injectable so tests do not sleep */
+@@ -252,7 +257,11 @@ interface ProposalRound {
+  *     cursor drops its auto-approve flag, so a readOnly node stays read-only wherever the
+  *     chain lands it);
+  *   - `defaultHarness` is config.json's `defaultHarness`, read from disk by the caller — the
+- *     bottom of the stack, under the graph's own default.
++ *     bottom of the stack, under the graph's own default;
++ *   - `reviewers` (HOW-86) moves a REVIEWER step (core/graph.ts isReviewerNode) off the author's
++ *     harness onto the first set-up, unspent harness of another family (independentHarness),
++ *     unless the step declared a harness of its own. With one harness set up it changes nothing.
++ *     It is applied after the layers and before the readOnly clamp, so the clamp still holds.
+  */
+ /**
+  * Where an operator pin takes over. Allowance hops and exhausted-allowance events before
+@@ -275,21 +284,46 @@ export function pinnedHarness(events: readonly LoggedEvent[]): Harness | undefin
+   return undefined;
+ }
+ 
++/**
++ * HOW-86: reviewer independence as resolveAgentConfig takes it. `ready` is the harnesses set up
++ * on this machine (logged in) — a function, so the probe runs only when a reviewer is resolved;
++ * `spent` the ones this run has run out on; `chain` config.json's fallback order.
++ */
++export interface ReviewerIndependence {
++  enabled: boolean;
++  ready: () => readonly HarnessName[];
++  spent?: ReadonlySet<HarnessName>;
++  chain?: readonly string[];
++}
++
+ export function resolveAgentConfig(
+   graph: Graph<any>,
+   def: Extract<NodeDef<any>, { kind: "agent" }>,
+   nodeId: string,
+-  layers: { overrides?: AgentConfig; tuning?: EngineOpts["tuning"]; fallbackHarness?: Harness; defaultHarness?: string } = {},
++  layers: { overrides?: AgentConfig; tuning?: EngineOpts["tuning"]; fallbackHarness?: Harness; defaultHarness?: string; reviewers?: ReviewerIndependence } = {},
+ ): AgentConfig {
+   const node: AgentConfig = agentConfigOf(def);
+-  const resolved = resolveAgentConfigLayers([
++  const stack = [
+     layers.fallbackHarness ? { harness: layers.fallbackHarness } : undefined,
+     layers.overrides,
+     layers.tuning?.nodes?.[nodeId],
+     node,
+     layers.tuning?.defaults,
+     graph.def.defaults,
+-  ], { configuredDefaultHarness: layers.defaultHarness });
++  ];
++  const opts = { configuredDefaultHarness: layers.defaultHarness };
++  let resolved = resolveAgentConfigLayers(stack, opts);
++  // HOW-86: a reviewer runs on a different family from the author, unless the STEP itself chose
++  // a harness (in the graph or in node tuning — an explicit per-step choice wins). Everything
++  // else that picked `resolved.harness` — the allowance fallback, a run override, graph tuning,
++  // the graph default, config's default — is the author's harness too, so it is what the
++  // reviewer moves off. The layers are resolved again with the new harness on top, so model,
++  // effort and permission mode are re-derived for it (a claude model never leaks onto codex).
++  const reviewers = layers.reviewers;
++  if (reviewers?.enabled && isReviewerNode(def) && node.harness === undefined && layers.tuning?.nodes?.[nodeId]?.harness === undefined && resolved.harness) {
++    const to = independentHarness(resolved.harness, { ready: reviewers.ready(), ...(reviewers.spent ? { spent: reviewers.spent } : {}), ...(reviewers.chain ? { chain: reviewers.chain } : {}) });
++    if (to) resolved = resolveAgentConfigLayers([{ harness: to }, ...stack], opts);
++  }
+   // system-map 1a (D6/5A): a hard constraint — no layer above the node can raise it. HOW-41: nor
+   // can a tool ALLOWANCE (an allow list pre-approves tools, which would raise a plan-mode node);
+   // a deny list only narrows, so it stays
+@@ -1352,7 +1386,9 @@ export class Engine {
+   }
+ 
+   private resolveAgentConfig(def: Extract<NodeDef<any>, { kind: "agent" }>, nodeId: string): AgentConfig {
++    const reviewers = isReviewerNode(def) ? this.reviewerIndependence() : undefined;
+     const resolved = resolveAgentConfig(this.graph, def, nodeId, {
++      ...(reviewers ? { reviewers } : {}),
+       overrides: this.opts.overrides,
+       tuning: this.opts.tuning,
+       fallbackHarness: this.forcedFallbackHarness(),
+@@ -1366,6 +1402,21 @@ export class Engine {
+     return command ? { ...resolved, diagnosticsCommand: command } : resolved;
+   }
+ 
++  private readyHarnesses?: readonly HarnessName[];
++
++  /** HOW-86: the reviewer-independence layer, or undefined when it is off or nothing is set up */
++  private reviewerIndependence(): ReviewerIndependence | undefined {
++    const h = this.opts.harnesses;
++    if (!h?.ready || h.independentReviewers === false) return undefined;
++    const ready = h.ready;
++    return {
++      enabled: true,
++      ready: () => (this.readyHarnesses ??= ready()),
++      spent: this.spentHarnesses(this.log.read()),
++      ...(h.fallbackChain ? { chain: h.fallbackChain } : {}),
++    };
++  }
++
+   /**
+    * HOW-17: the harness EVERY subsequent node is forced onto once this run has run out of
+    * allowance somewhere (it replaces shouldForceCodexFallback, which could only answer
+diff --git a/graphs/fixtures/pre-spec-shapes.json b/graphs/fixtures/pre-spec-shapes.json
+index bef08e0..78050a4 100644
+--- a/graphs/fixtures/pre-spec-shapes.json
++++ b/graphs/fixtures/pre-spec-shapes.json
+@@ -1117,11 +1117,10 @@
+       },
+       "implementation.criteria": {
+         "kind": "agent",
+-        "prompt": "ticket.acceptance",
++        "prompt": "ticket.criteria",
+         "reads": [
+           "goal",
+           "work",
+-          "implementation_plan",
+           "worktree.verify_command",
+           "worktree.preview_paths"
+         ],
+@@ -1288,14 +1287,14 @@
+       },
+       {
+         "from": "create_worktree",
+-        "to": "implementation.plan"
+-      },
+-      {
+-        "from": "implementation.plan",
+         "to": "implementation.criteria"
+       },
+       {
+         "from": "implementation.criteria",
++        "to": "implementation.plan"
++      },
++      {
++        "from": "implementation.plan",
+         "to": "implementation.implement"
+       },
+       {
+@@ -1773,11 +1772,10 @@
+       },
+       "implementation.criteria": {
+         "kind": "agent",
+-        "prompt": "ticket.acceptance",
++        "prompt": "ticket.criteria",
+         "reads": [
+           "goal",
+           "work",
+-          "implementation_plan",
+           "worktree.verify_command",
+           "worktree.preview_paths"
+         ],
+@@ -1926,14 +1924,14 @@
+     "edges": [
+       {
+         "from": "create_worktree",
+-        "to": "implementation.plan"
+-      },
+-      {
+-        "from": "implementation.plan",
+         "to": "implementation.criteria"
+       },
+       {
+         "from": "implementation.criteria",
++        "to": "implementation.plan"
++      },
++      {
++        "from": "implementation.plan",
+         "to": "implementation.implement"
+       },
+       {
+diff --git a/graphs/implement-slice.test.ts b/graphs/implement-slice.test.ts
+index bb816ae..edef2fb 100644
+--- a/graphs/implement-slice.test.ts
++++ b/graphs/implement-slice.test.ts
+@@ -130,8 +130,10 @@ describe("deliveryGraph extraction keeps implement-ticket identical", () => {
+     //           delivery.probe_pr: the harness, not the publish agent, enables auto-merge
+     //   HOW-84  `delivery.verify` (verify:run) runs between repair_check and review_repairs, and
+     //           delivery.review_repairs reads `verify.result`
++    //   HOW-86  implementation.criteria runs before implementation.plan, on `ticket.criteria`,
++    //           and no longer reads `implementation_plan`
+     const s = JSON.stringify(sortDeep(shapeOf(implementTicket)));
+-    expect(createHash("sha256").update(s).digest("hex")).toBe("c55b2998aaf20bce40638d9b833f74b94d9f064be7eb0b67d3c76bd841541c42");
++    expect(createHash("sha256").update(s).digest("hex")).toBe("7542a7e380df932cca4930e222ce03c702a200a9e8e6c39fbd192f41dadd84f7");
+   });
+ ;
+ 
+diff --git a/graphs/implement-ticket.test.ts b/graphs/implement-ticket.test.ts
+index 52abcce..853b8ff 100644
+--- a/graphs/implement-ticket.test.ts
++++ b/graphs/implement-ticket.test.ts
+@@ -242,7 +242,7 @@ describe("implement-ticket runs verify:run before its review (HOW-40)", () => {
+       expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
+       const events = engine.log.read();
+       const order = events.flatMap((e) => (e.type === "node-started" ? [e.node] : []));
+-      expect(order.slice(0, 7)).toEqual(["create_worktree", "implementation.plan", "implementation.criteria", "implementation.implement", "verify.run", "implementation.evidence", "implementation.local_review"]);
++      expect(order.slice(0, 7)).toEqual(["create_worktree", "implementation.criteria", "implementation.plan", "implementation.implement", "verify.run", "implementation.evidence", "implementation.local_review"]);
+       const review = events.find((e) => e.type === "prompt-rendered" && e.node === "implementation.local_review");
+       expect(review?.type === "prompt-rendered" && review.context_read["verify.result"]).toEqual(verify);
+       expect(prompts.get("implementation.local_review@1")).toContain(`"outcome":"${label}"`);
+@@ -347,14 +347,18 @@ describe("implement-ticket's acceptance contract is disclosed, not a gate (HOW-7
+     expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true });
+   });
+ 
+-  test("the criteria step runs once, after the plan and before any code", async () => {
++  // HOW-86: the contract is the ticket's — written before the author's plan exists, and blind to it
++  test("the criteria step runs once, after create_worktree and BEFORE the plan, and never reads it", async () => {
+     const engine = engineFor(tmp(), { localReview: () => "pass" }, new Map());
+     await engine.start(INPUTS);
+     const order = engine.log.read().flatMap((e) => (e.type === "node-started" ? [e.node] : []));
+     expect(order.slice(0, 7)).toEqual([
+-      "create_worktree", "implementation.plan", "implementation.criteria", "implementation.implement",
++      "create_worktree", "implementation.criteria", "implementation.plan", "implementation.implement",
+       "verify.run", "implementation.evidence", "implementation.local_review",
+     ]);
+     expect(order.filter((n) => n === "implementation.criteria")).toHaveLength(1);
++    const def = implementTicket.def.nodes["implementation.criteria"];
++    expect(def?.kind === "agent" && def.prompt).toBe("ticket.criteria");
++    expect(def?.kind === "agent" && def.reads).not.toContain("implementation_plan");
+   });
+ });
+diff --git a/graphs/implement-ticket.ts b/graphs/implement-ticket.ts
+index 2443d68..abd3253 100644
+--- a/graphs/implement-ticket.ts
++++ b/graphs/implement-ticket.ts
+@@ -5,7 +5,7 @@
+  * one prompt. Here the graph references `delivery.publish` by id and gets whatever version
+  * the prompt store holds — currently v2, the first accepted reviser proposal.
+  *
+- *   create_worktree → plan → criteria → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
++ *   create_worktree → criteria → plan → implement → verify.run → evidence → local_review ─┬─reject─▶ plan_review → implement_review ─┐
+  *            ▲                                          ▲                                 └─pass───▶ report → publish → auto_merge → probe_pr ─┬─ MERGED ─▶ complete_ticket → cleanup_merged ─▶ complete
+  *            │                                          └────────────────────────────────────────────────────────────────┘(loop)                 ├─ CLOSED ─▶ cleanup_closed ─▶ closed
+  *                                                                                                   ├─ CONFLICTS/CI/CHANGES ─▶ repairs → repair_check ─┬─changed─▶ delivery.verify → review_repairs ─┬─pass─▶ publish
+@@ -58,6 +58,14 @@
+  * its prompt is shared with improve-codebase, and the list it would re-judge was already settled
+  * before the first publish, which is where it is disclosed.
+  *
++ * HOW-86: the criteria step runs FIRST, straight after create_worktree and before the plan, and
++ * no longer reads `implementation_plan` (prompt `ticket.criteria`). When the ticket has no
++ * checkboxes the criteria used to be proposed from the author's own plan, so the contract the
++ * reviewer held the work to was the plan grading itself; now they come from the ticket text.
++ * The local review on this graph is also a REVIEWER step (core/graph.ts isReviewerNode), which
++ * resolves to another family's harness when one is set up. A behaviour change, so
++ * `fixtures/pre-spec-shapes.json`'s entry moved on purpose.
++ *
+  * HOW-54: on the two cycles, a step expected to change files (implement_review and
+  * revise_repairs) that finishes with the worktree exactly as its previous visit left it parks
+  * `no-progress` instead of sending the same code back round the loop. plan_review and publish
+@@ -168,10 +176,12 @@ export const spec: GraphSpec = {
+     // HOW-44: publishes the verify command so the build prompt can say the harness verifies after it
+     { id: "create_worktree", kind: "worktree", action: "create", writes: ["worktree.verify_command", "worktree.preview_paths"] },
+ 
+-    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
+-    // HOW-51: the criteria, from the ticket's checkboxes or proposed from the plan — all failing.
++    // HOW-51: the criteria, from the ticket's checkboxes or proposed from the ticket — all failing.
+     // Read-only, because only a read-only node may write `acceptance` (core/graph.ts validate).
+-    { id: "implementation.criteria", kind: "agent", prompt: "ticket.acceptance", reads: ["goal", "work", "implementation_plan", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
++    // HOW-86: written BEFORE the plan and without reading it, so the contract is the ticket's,
++    // not the author's plan grading itself
++    { id: "implementation.criteria", kind: "agent", prompt: "ticket.criteria", reads: ["goal", "work", "worktree.verify_command", "worktree.preview_paths"], writes: ["acceptance"], readOnly: true, class: impl },
++    { id: "implementation.plan", kind: "agent", prompt: "implementation.plan", reads: ["goal", "work"], writes: ["implementation_plan"], class: impl },
+     { id: "implementation.implement", kind: "agent", prompt: "implementation.implement", reads: ["goal", "work", "implementation_plan", "worktree.verify_command"], writes: ["implementation_summary"], class: impl },
+     // HOW-40/HOW-52: the harness's own evidence, gathered before every review — the tests, run
+     // in the worktree (`not-checked` with a reason when none), then the screens, captured from
+@@ -218,9 +228,9 @@ export const spec: GraphSpec = {
+     { id: "cleanup_pending", kind: "terminal", outcome: "failed", label: "Worktree retained to preserve local work" },
+   ],
+   edges: [
+-    { from: "create_worktree", to: "implementation.plan" },
+-    { from: "implementation.plan", to: "implementation.criteria" },
+-    { from: "implementation.criteria", to: "implementation.implement" },
++    { from: "create_worktree", to: "implementation.criteria" },
++    { from: "implementation.criteria", to: "implementation.plan" },
++    { from: "implementation.plan", to: "implementation.implement" },
+     { from: "implementation.implement", to: "verify.run" },
+     { from: "verify.run", to: "implementation.evidence" },
+     { from: "implementation.evidence", to: "implementation.local_review" },
+diff --git a/graphs/improve-codebase.ts b/graphs/improve-codebase.ts
+index 67a1f0e..c01b00f 100644
+--- a/graphs/improve-codebase.ts
++++ b/graphs/improve-codebase.ts
+@@ -46,6 +46,12 @@
+  * re-verified before it is reviewed — repair_check → `delivery.verify` → review_repairs
+  * (graphs/delivery.ts explains it).
+  *
++ * HOW-86 DELIBERATELY LEAVES THE ORDER HERE: implement-ticket now opens its contract from the
++ * ticket BEFORE the plan (`ticket.criteria`), so the author's plan cannot grade itself. This graph
++ * has no ticket — its plan is what CHOOSES the work — so its criteria still come after the plan,
++ * on `ticket.acceptance`. Its local review is a reviewer step all the same, and resolves to
++ * another family's harness when one is set up (core/graph.ts isReviewerNode).
++ *
+  * NO `maxVisits`, DELIBERATELY (operator decision 2026-12-13). The engine counts a node's visits
+  * over the whole run (engine/run.ts), and only a reset_budgets jump moves that floor. This graph
+  * loops forever, so implement-ticket's caps would park a healthy run after a few cycles. Per-cycle
+diff --git a/graphs/spec-equivalence.test.ts b/graphs/spec-equivalence.test.ts
+index aec2e43..d7e158e 100644
+--- a/graphs/spec-equivalence.test.ts
++++ b/graphs/spec-equivalence.test.ts
+@@ -73,6 +73,10 @@
+  *           delivery.publish reading `acceptance`.
+  *           implement-stacked's delivery.resolve_restack also goes to delivery.verify rather
+  *           than straight to review_repairs.
++ *   HOW-86  implement-ticket and implement-stacked (through stackedFrom): implementation.criteria
++ *           runs straight after create_worktree and BEFORE implementation.plan, on the new
++ *           `ticket.criteria` prompt, and no longer reads `implementation_plan` — the contract is
++ *           written from the ticket, not from the author's plan. improve-codebase is unchanged.
+  *
+  * ONE ENTRY WAS ADDED BY HAND, 2026-10-13 (HOW-57, decision G9): `implement-stacked` is a NEW
+  * graph, not a conversion, so it has no pre-conversion shape to be faithful to. Its entry was
+diff --git a/prompts/ticket-acceptance.test.ts b/prompts/ticket-acceptance.test.ts
+index 54c7ae8..ce09b4f 100644
+--- a/prompts/ticket-acceptance.test.ts
++++ b/prompts/ticket-acceptance.test.ts
+@@ -80,3 +80,42 @@ describe("ticket.acceptance v3 (HOW-72)", () => {
+     expect(body).toContain('`"passes": false` and `"evidence": null`, always');
+   });
+ });
++
++/**
++ * HOW-86: implement-ticket opens the contract BEFORE the plan, on `ticket.criteria`, so the
++ * criteria are the ticket's and never the author's plan grading itself. It keeps every v3 rule
++ * (the same sentences), drops the plan entirely, and proposes from the ticket text instead.
++ */
++describe("ticket.criteria (HOW-86)", () => {
++  const crit = splitFrontMatter(readFileSync(join(import.meta.dir, "ticket.criteria.md"), "utf8"));
++
++  test("it never reads or mentions the implementation plan", () => {
++    expect(templateReads(crit.body)).not.toContain("implementation_plan");
++    expect(templateReads(crit.body).sort()).toEqual(["goal", "work", "worktree.preview_paths", "worktree.verify_command"]);
++    expect(crit.body).not.toContain("Implementation plan");
++    expect(crit.body).not.toContain("from the ticket and the plan");
++  });
++
++  test("with no checkboxes it proposes from the ticket's own text", () => {
++    expect(crit.body).toContain("propose up to five criteria from the ticket's own text");
++    expect(crit.body).toContain("There is no plan yet; do not invent one.");
++  });
++
++  test("it keeps every v3 rule word for word", () => {
++    for (const line of [
++      "Write at most five criteria.",
++      "Each criterion is one sentence about behaviour the ticket asks for, in the ticket's own terms",
++      "Never write a criterion that the test suite, typecheck, build or lint is green.",
++      "Never write a process step: committing, pushing, opening or updating a pull request, running a command, or updating a ticket.",
++      "combine closely related ones into one sentence; never drop one the ticket asks for",
++      '`"passes": false` and `"evidence": null`, always',
++    ]) expect(crit.body).toContain(line);
++    for (const c of ACCEPTANCE_CHECKS) expect(crit.body).toContain(`\`"${c}"\``);
++  });
++
++  test("it is version 1 with the HOW-86 provenance", () => {
++    expect(crit.frontmatter).toMatch(/^id: ticket\.criteria$/m);
++    expect(crit.frontmatter).toMatch(/^version: 1$/m);
++    expect(crit.frontmatter).toContain("HOW-86");
++  });
++});
+diff --git a/prompts/ticket.criteria.md b/prompts/ticket.criteria.md
+new file mode 100644
+index 0000000..9fb8396
+--- /dev/null
++++ b/prompts/ticket.criteria.md
+@@ -0,0 +1,58 @@
++---
++id: ticket.criteria
++version: 1
++tags: [implement-ticket]
++provenance: HOW-86 — ticket.acceptance v3, moved BEFORE the plan. The criteria are written from the ticket alone, so the contract is never the author's plan grading itself; with no checkboxes they are proposed from the ticket text. `source` stays "plan" for a proposed row so older logs and the viewer read it the same way
++---
++You are opening the acceptance contract for this ticket, before anyone has planned the work. You do not plan, build or judge anything: you write down what "done" must mean, from the ticket alone, so a later reviewer can only call it done with evidence.
++
++User supplied goal:
++
++{{ inputs.goal }}
++
++Work scope:
++
++{{ context.work }}
++
++## What this run can prove
++
++The reviewer who checks these is READ-ONLY and runs before anything is published. It can cite only three kinds of evidence:
++{{#if context.worktree.verify_command}}
++- **tests**: the harness runs `{{ context.worktree.verify_command }}` in the worktree after the build, and the reviewer sees whether it passed.
++{{/if}}
++{{#if context.worktree.preview_paths}}
++- **screenshot**: the harness starts the workspace preview and captures these paths: {{ context.worktree.preview_paths }}.
++{{/if}}
++- **command**: a read-only command it runs itself, such as `git diff`, `git log`, `grep` or reading a file. It cannot build, run tests, start servers, install anything or reach the network.
++
++If no test command is named above, nothing will run the tests in this run, so no criterion can be proved by tests. If no screenshot paths are named, no screen will be captured.
++
++## The criteria
++
++Write the criteria as a JSON array. A person reads them: any criterion this run does not prove is listed in the pull request description as "Not proven by this run". So write few, and write them plainly.
++
++- Write at most five criteria.
++- Each criterion is one sentence about behaviour the ticket asks for, in the ticket's own terms: what a user or caller of the change can now do or observe. Do not name files, functions or other code, and do not describe how the change is built.
++- Never write a criterion that the test suite, typecheck, build or lint is green. The harness runs the tests and reports that itself.
++- Never write a process step: committing, pushing, opening or updating a pull request, running a command, or updating a ticket. Those are how the work gets done, not what it must achieve.
++- If the work scope has acceptance checkboxes (`- [ ] …`), take the criteria from them, keeping the ticket's wording as close as one sentence allows, with `"source": "ticket"`. Leave out a checkbox that is only a test-suite or process step. When more than five remain, combine closely related ones into one sentence; never drop one the ticket asks for.
++- If it has none, propose up to five criteria from the ticket's own text (its problem, fix and "done when") that a reviewer could check with evidence, and give each `"source": "plan"` — it marks a proposed criterion, not a ticket checkbox — so nobody mistakes them for the ticket's. There is no plan yet; do not invent one.
++- A criterion that only a human can judge ("feels right", "reads well") stays in the list as written, with the check `"human"`. It is disclosed as not proven; never reword it into something it is not.
++
++Give every criterion a `"check"` saying how it will be checked, and choose honestly from what this run can prove:
++
++- `"tests"`: only when a test command is named above.
++- `"screenshot"`: only when screenshot paths are named above, and the criterion is about what a screen shows.
++- `"command"`: a read-only command whose output settles it (the code says so, a file exists, a pattern is gone).
++- `"human"`: only a person can judge it.
++- `"after-publish"`: it is about pull requests, CI, reviewers, merges or deploys. It cannot be true before publication, so it does not hold publication; the delivery steps check it.
++
++Prefer criteria a read-only reviewer can settle in this run. When a ticket checkbox needs evidence this run cannot produce, keep it, and give it the check it really needs; it is disclosed as not proven.
++
++Every criterion starts FAILING: `"passes": false` and `"evidence": null`, always. Only the reviewer flips one, and only on evidence. A list where anything already passes is refused.
++
++Give each a short stable id (`ac-1`, `ac-2`, …). Each row is:
++
++{"id": "ac-1", "text": "…", "source": "ticket", "check": "command", "passes": false, "evidence": null}
++
++This step is read-only. Leave files, commits, branches, pull requests and tracker records unchanged.
+diff --git a/prompts/ticket.local_review.md b/prompts/ticket.local_review.md
+index 742ecf8..7d59b59 100644
+--- a/prompts/ticket.local_review.md
++++ b/prompts/ticket.local_review.md
+@@ -1,9 +1,9 @@
+ ---
+ id: ticket.local_review
+-version: 4
++version: 5
+ tags: [implement-ticket]
+ accepted: 2026-10-13T13:04:23.415Z
+-provenance: proposal reviser/proposals/ticket.local_review.v3.proposal.md (the skeptical evaluator, HOW-53). v4 (HOW-59): a criterion this run cannot prove is left for the operator, not rejected — rejecting for it sent correct code round the repair loop
++provenance: proposal reviser/proposals/ticket.local_review.v3.proposal.md (the skeptical evaluator, HOW-53). v4 (HOW-59): a criterion this run cannot prove is left for the operator, not rejected — rejecting for it sent correct code round the repair loop. v5 (HOW-86): command evidence is checked against this step's own tool calls, so the command and output must be copied verbatim from a command run in this step
+ ---
+ You are the evaluator for this ticket. You did not write this change and you do not trust the account of the agent that did. Your job is to find out, from evidence, whether it is done — not to make it done. Do not offer to fix anything yourself, and do not edit anything: this step is read-only.
+ 
+@@ -56,7 +56,7 @@ Return the whole acceptance list as `acceptance`, with every row it already has
+ - Set `"passes": true` only with evidence that is real in this run, as one of:
+   - `{"kind": "verify.result", "note": "…which tests cover it…"}` — only when the verify outcome is `pass`;
+   - `{"kind": "screenshot", "file": "evidence/…png", "note": "…what it shows…"}` — the `file` of a screenshot above, which you opened;
+-  - `{"kind": "command", "command": "…", "output": "…"}` — a read-only command you ran and the output that convinced you.
++  - `{"kind": "command", "command": "…", "output": "…"}` — a read-only command you ran and the output that convinced you. Copy both VERBATIM from a command you ran in this step: the command exactly as you ran it, and an excerpt of what it printed. The harness compares them with your own tool calls, and a row whose command you did not run, or whose output is not in what that command printed, is refused.
+ - A criterion you could check but whose evidence is missing or contrary is NEEDS_WORK: leave it `"passes": false`, `"evidence": null`, and say in a finding what evidence would settle it.
+ - A criterion THIS RUN CANNOT PROVE is not NEEDS_WORK, and no repair can change that: its `check` is `tests` and the verify outcome is `not-checked`, its `check` is `screenshot` and no screen was captured, or its `check` is `human`. Leave it false and do not reject for it. The operator settles it at the delivery gate.
+ - A criterion whose `check` is `after-publish` (pull requests, CI, reviewers, merges) cannot be true yet. Leave it false and do not reject for it.
+diff --git a/reviser/skeptical-evaluator.test.ts b/reviser/skeptical-evaluator.test.ts
+index d9ac3bf..455ffe4 100644
+--- a/reviser/skeptical-evaluator.test.ts
++++ b/reviser/skeptical-evaluator.test.ts
+@@ -1,7 +1,9 @@
+ /**
+  * HOW-53 — the skeptical-evaluator rewrite, proposed against v2 and accepted by the operator on
+  * 2026-10-13 ahead of the HOW-42 A/B measurement, then revised to v4 by HOW-59 so a criterion the
+- * run cannot prove is left for the operator rather than rejected. The proposal says what the
++ * run cannot prove is left for the operator rather than rejected, then to v5 by HOW-86, so command
++ * evidence is copied verbatim from a command the evaluator ran, because the harness checks it
++ * against its tool calls. The proposal says what the
+  * ticket asked: ticket and criteria first, the builder's summary last and as a claim, missing
+  * evidence is NEEDS_WORK, and the evaluator never offers to fix anything.
+  */
+@@ -16,17 +18,18 @@ const PATH = join(ROOT, "reviser", "proposals", "ticket.local_review.v3.proposal
+ describe("ticket.local_review v3 (the skeptical evaluator)", () => {
+   const p = loadProposal(PATH);
+ 
+-  test("was accepted from v2; the live v4 (HOW-59) keeps its order and only stops rejecting the unprovable", () => {
++  test("was accepted from v2; the live v5 (HOW-59, HOW-86) keeps its order, stops rejecting the unprovable, and requires verbatim command evidence", () => {
+     expect(p.status).toBe("accepted");
+     expect(p.base_version).toBe(2);
+     const live = new PromptStore(join(ROOT, "prompts")).load("ticket.local_review");
+-    expect(live.version).toBe(4);
++    expect(live.version).toBe(5);
+     const at = (s: string) => live.body.indexOf(s);
+     expect(at("{{ context.acceptance }}")).toBeLessThan(at("{{> review._verify_result }}"));
+     expect(at("{{> review._verify_result }}")).toBeLessThan(at("{{ context.implementation_summary }}"));
+     expect(live.body).toContain("Do not offer to fix anything yourself");
+     expect(live.body).toContain("A criterion THIS RUN CANNOT PROVE is not NEEDS_WORK");
+     expect(live.body).not.toContain("when any live criterion lacks evidence");
++    expect(live.body).toContain("Copy both VERBATIM from a command you ran in this step");
+   });
+ 
+   test("reads in cwc's order: ticket + contract, diff, evidence, and the summary LAST as a claim", () => {
+diff --git a/tools/visual/content.ts b/tools/visual/content.ts
+index e799e9e..fa8f26c 100644
+--- a/tools/visual/content.ts
++++ b/tools/visual/content.ts
+@@ -111,8 +111,8 @@ export const ticketScripts: Record<string, (visit: number) => NodeScript> = {
+     writes: { implementation_plan: PLAN_MD },
+   }),
+   "implementation.criteria": () => ({
+-    steps: [think("Three checkboxes on the ticket; the plan adds a page and a metric, so two more rows. The metric can only be seen after release — after-publish."), text("Turning the ticket's checkboxes and the plan's additions into criteria, each with how it will be checked.")],
+-    say: "Five criteria: three from the ticket, two from the plan. Two of them cannot be proven inside this run and say so.",
++    steps: [think("Three checkboxes on the ticket; its description also asks for a failure page and a metric, so two more rows. The metric can only be seen after release — after-publish."), text("Turning the ticket's checkboxes and what its description asks for into criteria, each with how it will be checked.")],
++    say: "Five criteria, all from the ticket: three checkboxes and two proposed from its description. Two of them cannot be proven inside this run and say so.",
+     writes: { acceptance: ACCEPTANCE_OPEN },
+   }),
+   "implementation.implement": () => ({
+diff --git a/web/server.ts b/web/server.ts
+index 435894b..9420f01 100644
+--- a/web/server.ts
++++ b/web/server.ts
+@@ -92,7 +92,8 @@ import {
+   clearAsks, runnerHolder, resolveEffect, EFFECT_VERDICTS, type DecisionResult, type EffectVerdict,
+ } from "../engine/control";
+ import { resolveAgentConfig } from "../engine/run";
+-import { defaultHarness, harnessNames, harnessSpec, isHarness } from "../core/harnesses";
++import { defaultHarness, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
++import { readyHarnesses } from "../engine/executors/harness-failure";
+ import { agentConfigOf, type Graph } from "../core/graph";
+ import { EventLog as ControlLog } from "../log/write";
+ import { effectiveCwd, readWorktreeRecord } from "../engine/executors/worktree";
+@@ -158,6 +159,11 @@ export interface ServerOpts {
+   which?: (bin: string) => string | null;
+   /** HOW-49: how often a watched live step's worktree is probed; small in tests */
+   liveGitIntervalMs?: number;
++  /**
++   * HOW-86: which harnesses are logged in, so the graph API resolves a reviewer step the way a
++   * run will (default readyHarnesses(), cached for a minute; nothing under HOWDAH_STUB)
++   */
++  readyHarnesses?: () => readonly HarnessName[];
+ }
+ 
+ /** A prompt id as the library names files (`prompts/<id>.md`) — no separators, no traversal. */
+@@ -264,6 +270,14 @@ function withRunnerLiveness<T extends { status: RunSummary["status"] }>(summary:
+ 
+ export function createHowdahServer(opts: ServerOpts) {
+   const pollMs = opts.pollMs ?? 500;
++  // HOW-86: the harnesses set up here, cached a minute — each probe is a local `auth status`
++  let readyCache: { at: number; value: readonly HarnessName[] } | undefined;
++  const readyHarnessesNow = (): readonly HarnessName[] => {
++    if (opts.readyHarnesses) return opts.readyHarnesses();
++    if (process.env.HOWDAH_STUB === "1") return [];
++    if (!readyCache || Date.now() - readyCache.at > 60_000) readyCache = { at: Date.now(), value: readyHarnesses() };
++    return readyCache.value;
++  };
+   const root = opts.repoRoot ?? repoRoot();
+   const home = dirname(opts.runsDir);
+   ensureHowdahHome(home);
+@@ -549,9 +563,12 @@ export function createHowdahServer(opts: ServerOpts) {
+         // the engine's own resolution (no run override): what a run would get, readOnly included
+         // HOW-17: the configured default harness is part of the resolution, so the effective
+         // config the UI shows is still the one a run gets
+-        const configuredDefaultHarness = loadConfig().defaultHarness;
++        const config = loadConfig();
++        const configuredDefaultHarness = config.defaultHarness;
++        // HOW-86: and so is reviewer independence — no run has spent a harness here
++        const reviewers = config.independentReviewers !== false ? { enabled: true, ready: readyHarnessesNow, ...(config.fallbackChain ? { chain: config.fallbackChain } : {}) } : undefined;
+         const effectiveOf = (id: string, n: (typeof g.def.nodes)[string]) =>
+-          n.kind === "agent" ? resolveAgentConfig(g, n, id, { tuning: tuning as EngineTuning, defaultHarness: configuredDefaultHarness }) : undefined;
++          n.kind === "agent" ? resolveAgentConfig(g, n, id, { tuning: tuning as EngineTuning, defaultHarness: configuredDefaultHarness, ...(reviewers ? { reviewers } : {}) }) : undefined;
+         // HOW-22/HOW-26: read the spec ONCE — specOf() re-parses every call — and index the
+         // step TITLES out of it. A built graph carries an editable title beside its frozen id,
+         // and without this the builder's own preview read "Implement the changes required"

@@ -1,0 +1,36 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-122: Start a run from a feature, and get from a run back to its feature",
+    "work": "Linear ticket HOW-122: Start a run from a feature, and get from a run back to its feature (https://linear.app/<workspace>/issue/HOW-122). Put \"HOW-122\" in the PR title and link the ticket in the PR body. Parent: HOW-109 (Feature Canvas). Read the ticket in full with the Linear tools; its Acceptance list is the definition of done.\n\nContext:\n- docs/designs/feature-canvas.md (FC-1..FC-4, FCD-1..FCD-12, and the 2026-12-13 note \"Boxes are drawn at the operator's level\"). The Feature page is web/app/screens/feature.tsx; New run is web/app/screens/start-run.tsx; the run page header and Runs list are under web/app/run/ and web/app/screens/runs.tsx.\n- A run belongs to a feature through its `feature` input on run-started: `{\"id\": \"<feature id>\", \"boxes\": [\"<slug>\", ...]}` (or a bare id). core/feature.ts `featureRunTag` parses it; web/feature.ts `featureRuns` finds a feature's runs. Reuse featureRunTag for the run-side chip — one parser, never a second.\n- `core/launch-args.ts` is the ONE argv builder for the viewer's launch route and runs:launch; it already forwards any input. Do not add a second launch path.\n- Other runs are in flight on HOW-88 (engine/executors/worktree.ts), HOW-97 (engine/executors/codex.ts) and HOW-94 (engine/attention.ts, web settings/notifications). Stay out of those areas to avoid conflicts.\n- HOW-115 (1b) will launch plan-feature from Approve later. This ticket must not do that; it is the single-run path. Mark runs exactly the way 1b will (the same `feature` input shape).\n\n## Done when\nEverything in the ticket's Acceptance list, including the tools/visual captures with analyze.py STANDARDS: PASS, and the CSS-contract / components tests passing."
+  },
+  "repo": {
+    "sha": "ad757a3aa2d06ac07df13e65c783f42d0ccada09",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./core/feature.test.ts ./web/app/board.test.tsx ./web/app/feature/start-run.test.tsx ./web/app/runview.test.tsx ./web/feature.test.ts ./web/web.test.ts",
+    "fromCommit": {
+      "sha": "7ea76066f399ab7d67efd39c87f419035d721a76",
+      "paths": [
+        "core/feature.test.ts",
+        "web/app/board.test.tsx",
+        "web/app/feature/start-run.test.tsx",
+        "web/app/runview.test.tsx",
+        "web/feature.test.ts",
+        "web/web.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxm2un7d",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "CI_FAILED @2; CI_FAILED @4"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #69, commit 7ea76066f399), run against the agent's tree",
+  "split": "train"
+}

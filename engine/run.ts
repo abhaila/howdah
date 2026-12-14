@@ -76,6 +76,7 @@ import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, re
 import { outputTypesFor, type OutputTypes } from "../core/output-types";
 import { defaultHarness, fallbackWalk, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
 import { EventLog } from "../log/write";
+import { runInterventions } from "../log/intervention";
 import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
 import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
 import { waivedCriteria } from "./acceptance-decision";
@@ -1894,8 +1895,10 @@ export class Engine {
   }
 
   private attributeTerminal(outcome: "success" | "failed" | "aborted"): void {
+    // HOW-100: a rescued run is never scored as the prompt's — say so on the outcome itself
+    const interventions = this.lastRender.size ? runInterventions(this.log.read()) : [];
     for (const [node, hash] of this.lastRender)
-      this.log.append({ type: "prompt-outcome", rendered_hash: hash, node, visit: this.visits[node] ?? 1, terminal_outcome: outcome });
+      this.log.append({ type: "prompt-outcome", rendered_hash: hash, node, visit: this.visits[node] ?? 1, terminal_outcome: outcome, interventions });
   }
 
   // ---- plumbing ----------------------------------------------------------------

@@ -186,3 +186,51 @@ describe("HOW-99: rejected proposals are negative examples, and a decision is ne
     expect(proposalStem("work", 2, dir)).toBe("work.v2.r3");
   });
 });
+
+/** HOW-100: feedback an accepted proposal was built from is retired; held-out runs are never read. */
+describe("addressed and held-out feedback (HOW-100)", () => {
+  const { usableFeedback, loadProfiles } = require("./revise") as typeof import("./revise");
+  const { addressedFeedback, feedbackKey } = require("../prompts/feedback-addressed") as typeof import("../prompts/feedback-addressed");
+  const fb = (run: string, hash: string) => ({ run, node: "impl", visit: 1, at: "t", note: `n ${run}`, verdict: "reject", rendered_hash: hash });
+  const propose = (dir: string, name: string, status: string, keys: string[], acceptedAt = "2026-12-01T00:00:00Z") =>
+    writeFileSync(
+      join(dir, name),
+      proposalFile("work", 1, [], "x\n", "t", keys).replace("status: pending", status === "accepted" ? `status: accepted\naccepted_at: ${acceptedAt}` : `status: ${status}`),
+    );
+
+  test("the proposal lists the feedback it reflected on, and loadProposal still reads it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-fb-"));
+    propose(dir, "work.v2.proposal.md", "pending", [feedbackKey(fb("r1", "h1"))]);
+    expect(loadProposal(join(dir, "work.v2.proposal.md")).status).toBe("pending");
+    expect(proposalFile("work", 1, [], "x\n", "t")).not.toContain("feedback_from");
+  });
+
+  test("an entry listed by an ACCEPTED proposal is dropped; one listed by a rejected or pending proposal is kept", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-fb-"));
+    const [a, b, c, d] = [fb("r1", "h1"), fb("r2", "h2"), fb("r3", "h3"), fb("r4", "h4")];
+    propose(dir, "work.v2.proposal.md", "accepted", [feedbackKey(a)]);
+    propose(dir, "work.v2.r2.proposal.md", "rejected", [feedbackKey(b)]);
+    propose(dir, "work.v3.proposal.md", "pending", [feedbackKey(c)]);
+    const addressed = addressedFeedback(dir);
+    expect([...addressed.keys()]).toEqual([feedbackKey(a)]);
+    const u = usableFeedback([a, b, c, d], addressed, new Set());
+    expect(u.kept.map((f) => f.run)).toEqual(["r2", "r3", "r4"]);
+    expect(u.addressed.map((x) => [x.entry.run, x.by.proposed_version, x.by.file])).toEqual([["r1", 2, "work.v2.proposal.md"]]);
+  });
+
+  test("entries and trajectories from held-out runs are never read", () => {
+    const u = usableFeedback([fb("held", "h1"), fb("train", "h2")], new Map(), new Set(["held"]));
+    expect(u.kept.map((f) => f.run)).toEqual(["train"]);
+    expect(u.heldout).toBe(1);
+    const home = mkdtempSync(join(tmpdir(), "howdah-fb-home-"));
+    for (const id of ["held", "train"]) {
+      mkdirSync(join(home, "runs", id), { recursive: true });
+      writeFileSync(
+        join(home, "runs", id, "run.jsonl"),
+        JSON.stringify({ seq: 1, ts: "t", type: "prompt-rendered", node: "impl", visit: 1, prompt: "work", prompt_version: 1, rendered_hash: "h", context_read: {} }) + "\n",
+      );
+    }
+    expect(loadProfiles("work", home).length).toBe(2);
+    expect(loadProfiles("work", home, new Set(["held"])).length).toBe(1);
+  });
+});

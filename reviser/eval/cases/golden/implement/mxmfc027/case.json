@@ -1,0 +1,32 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-92: F_FULLFSYNC for control events on macOS; stop syncing every chunk",
+    "work": "Linear ticket HOW-92 (https://linear.app/<workspace>/issue/HOW-92). Read it in full with the Linear tools; its Problem/Fix/Done-when (or Acceptance) is the definition of done. Put \"HOW-92\" in the PR title.\n\nBug/durability ticket: reproduce or benchmark first. Every log invariant in CLAUDE.md ('The log is the only storage', torn final line tolerated, one writer at a time) must still hold; readers must still tolerate one torn final line. Include the benchmark numbers in the PR.\n\nOther runs build in parallel tonight (Feature Review tab HOW-116 in web/app/feature + Where-lens fold; co-pilot engine HOW-125 in engine/run.ts, engine/replay.ts, core/template.ts, engine/attention.ts, engine/control.ts, the claude/codex ask paths). Stay out of those areas unless the ticket requires it, and keep the diff focused so merges stay clean.\n\nFollow CLAUDE.md's load-bearing invariants. If the ticket is too big for one PR, deliver the smallest complete slice that meets \"Done when\", and list what is left in the PR description under \"Not done here\"."
+  },
+  "repo": {
+    "sha": "a707b477170318a368df8a9899c51d10eb999a08",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./log/durability-fix.test.ts ./log/durability.test.ts",
+    "fromCommit": {
+      "sha": "dc0f22bc57ba94686f600d349199aa7d473c086e",
+      "paths": [
+        "log/durability-fix.test.ts",
+        "log/durability.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxmfc027",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #78, commit dc0f22bc57ba), run against the agent's tree",
+  "split": "train"
+}

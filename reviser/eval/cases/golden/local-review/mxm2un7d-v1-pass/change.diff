@@ -1,0 +1,1185 @@
+diff --git a/core/feature.test.ts b/core/feature.test.ts
+index fbf84bb..c691bc9 100644
+--- a/core/feature.test.ts
++++ b/core/feature.test.ts
+@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import type { FeatureEvent } from "../log/feature-events";
+ import {
+-  approvalProblems, boxSlugFor, canonicalScene, featureRunTag, FEATURE_ID, foldFeature, newFeatureId, phaseOf,
++  approvalProblems, boxSlugFor, canonicalScene, featureInput, featureRunTag, FEATURE_ID, foldFeature, newFeatureId, phaseOf,
+   resolvePicture, rollupStatus, sceneHash, snapshotOf, unapprovedChanges, whereFold,
+   type FeatureRun, type Revision, type SceneElement, type WhereChild,
+ } from "./feature";
+@@ -180,6 +180,13 @@ describe("featureRunTag: which runs belong to a feature", () => {
+     }
+     expect(featureRunTag({ feature: { id: "ok-1", boxes: [null, 3, { slug: 4 }, "q"] } })).toEqual({ feature: "ok-1", boxes: ["q"] });
+   });
++
++  test("HOW-122: featureInput writes exactly what featureRunTag reads, as a CLI-safe string", () => {
++    const v = featureInput("billing-abc123", ["api", "queue"]);
++    expect(typeof v).toBe("string");
++    expect(featureRunTag({ inputs: { feature: v } })).toEqual({ feature: "billing-abc123", boxes: ["api", "queue"] });
++    expect(featureRunTag({ inputs: { feature: featureInput("billing-abc123", []) } })).toEqual({ feature: "billing-abc123", boxes: [] });
++  });
+ });
+ 
+ describe("rollupStatus (FCD-10)", () => {
+diff --git a/core/feature.ts b/core/feature.ts
+index 1613f2d..94dbd05 100644
+--- a/core/feature.ts
++++ b/core/feature.ts
+@@ -22,6 +22,8 @@
+  *                        removed after build") and R8 ("link unproven"). HOW-116 draws them.
+  *   - `featureRunTag`    THE contract for which runs belong to a feature. HOW-115's
+  *                        `runs:launch` must write exactly this shape (see the function).
++ *   - `featureInput`     its one writer (HOW-122): the `feature` input New run sends. A pair
++ *                        with `featureRunTag`, so the mark and its reader cannot drift.
+  *   - `rollupStatus`     FCD-10's "most urgent first", shared by the Build overlay and the
+  *                        Features list.
+  */
+@@ -479,6 +481,16 @@ export function featureRunTag(runStarted: { feature?: unknown; inputs?: Record<s
+   return { feature: o.id, boxes: (mine.length > 0 ? mine : listed).map((b) => b.slug) };
+ }
+ 
++/**
++ * The `feature` input that marks a run as part of a feature (HOW-122): the value New run sends
++ * through POST /api/runs → core/launch-args.ts as `-i feature=…`, and the shape HOW-115's
++ * `runs:launch` writes too. A CLI input is a string, so this is JSON text; `featureRunTag`
++ * reads it back. Plain slugs, in the order given.
++ */
++export function featureInput(id: string, boxes: readonly string[]): string {
++  return JSON.stringify({ id, boxes: [...boxes] });
++}
++
+ export interface FeatureRun {
+   id: string;
+   graph: string;
+diff --git a/tools/visual/README.md b/tools/visual/README.md
+index 8856713..c54ff4c 100644
+--- a/tools/visual/README.md
++++ b/tools/visual/README.md
+@@ -41,7 +41,7 @@ marked exempt).
+ | `serve.sh` | starts and stops the viewer, the live runs and the empty-home viewer |
+ | `shoot.mjs` | Playwright captures plus in-page audits: fonts, sizes, clipping, truncation, hit areas, contrast, focus |
+ | `shoot.mjs` `canvasStep` | HOW-110, moved onto the Feature page by HOW-114: on Plan, `c` staying with the canvas and ⌘K still opening the palette, Esc unwinding one step per press, the colour picker with no amber in it and the theme following the viewer's; on Build, the status glyph's drift through a pan and a zoom — written to `shots/canvas.json` and printed by `analyze.py` (any broken promise is a failed step) |
+-| `shoot.mjs` `featureSteps` | HOW-114: the Features list (loaded, loading, empty home, the Closed fold, New feature) and every in-scope FCD-3 state of the Feature page from seed.ts section R — first visit, bound, approve blocked, unapproved changes, unreadable scene, building (with a glyph's tooltip), closed — plus the canvas chunk loading and failing (route delay / abort), "Not saved" (a 500 on the PUT) and a stale save (another tab saves first). At 1440 in both themes, and at 1024×640 in both themes with the drawer shut and open |
++| `shoot.mjs` `featureSteps` | HOW-114: the Features list (loaded, loading, empty home, the Closed fold, New feature) and every in-scope FCD-3 state of the Feature page from seed.ts section R — first visit, bound, approve blocked, unapproved changes, unreadable scene, building (with a glyph's tooltip), closed — plus the canvas chunk loading and failing (route delay / abort), "Not saved" (a 500 on the PUT) and a stale save (another tab saves first). HOW-122 adds Start a run disabled with its tooltip, the run header's "Part of <feature>" chip (and focused), and New run with a feature attached and with the picker. At 1440 in both themes, and at 1024×640 in both themes with the drawer shut and open |
+ | `analyze.py`, `list-shots.py` | turn `audit.json` into `audit-summary.md` and the standards gate; index the shots |
+ 
+ Chords are pressed as `ControlOrMeta+…`: the viewer's `mod` is ⌘ on macOS, so a capture that
+diff --git a/tools/visual/seed.ts b/tools/visual/seed.ts
+index 5eac6c9..e472bbc 100644
+--- a/tools/visual/seed.ts
++++ b/tools/visual/seed.ts
+@@ -851,13 +851,15 @@ const bindThree = (id: string) => {
+   bindThree(FEAT.building);
+   must("approve 6", F.approve(FEATURES, FEAT.building, { scene_hash: h6 }));
+   const tag = (boxes: string[]) => ({ id: FEAT.building, boxes });
++  // HOW-122: this one carries the input exactly as New run's launch writes it (a JSON string)
++  const { featureInput } = await import("../../core/feature");
+   await run("quick-task-mhw1fc01", { graph: quickTask, cwd: API, name: "Checkout: validate the address server-side", inputs: { goal: "Validate the checkout address in the API", feature: tag(["api"]) } }, [5 * 60, 4 * 60], "feature run on a box (done)", "finished success");
+   await run("quick-task-mhw1fc02", {
+     graph: quickTask, cwd: WEB, name: "Checkout: one-page form", inputs: { goal: "Build the one-page checkout form", feature: tag(["web-app"]) },
+     script: () => ({ steps: [text("The form is in; the payment step needs a decision.")], fail: { reason: "Should a declined card keep the address and shipping fields filled, or clear the whole form? The design doc does not say." } }),
+   }, [40, 35], "feature run waiting on you", "parked");
+   await run("implement-ticket-mhw1fc03", {
+-    name: "Checkout: orders table migration", inputs: { goal: "Add the checkout columns to the orders table", work: "Add shipping_method and address_validated_at to orders.", feature: JSON.stringify(tag(["database"])) },
++    name: "Checkout: orders table migration", inputs: { goal: "Add the checkout columns to the orders table", work: "Add shipping_method and address_validated_at to orders.", feature: featureInput(FEAT.building, ["database"]) },
+     prUrl: "https://github.com/acme/acme-api/pull/4170", pr: () => "MERGED", clean: false,
+   }, [3 * 60, 2 * 60], "feature run failed", "finished failed");
+   // closed
+diff --git a/tools/visual/shoot.mjs b/tools/visual/shoot.mjs
+index f112b86..cb7fa6a 100644
+--- a/tools/visual/shoot.mjs
++++ b/tools/visual/shoot.mjs
+@@ -422,6 +422,33 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
+       }
+     });
+   }
++  // HOW-122: Start a run on the Feature page (disabled before approval, with why), the run's
++  // "Part of <feature>" chip, and New run with a feature attached (chip + box checklist) or picked
++  await step("feature-start-run-disabled", async () => {
++    await openFeature(page, go, FEAT.bound, "plan");
++    // the disabled button takes no pointer events (as Approve's); its Tooltip trigger is the span around it
++    await page.locator("[data-slot=tooltip-trigger]:has([data-slot=start-run])").hover();
++    await snap("feature-start-run-disabled-tooltip", { wait: 600 });
++  });
++  await step("run-feature-chip", async () => {
++    await go("/run/quick-task-mhw1fc01");
++    await page.waitForSelector("header [data-slot=run-feature]", { timeout: 8000 });
++    await snap("run-feature-chip", aud);
++    await page.locator("header [data-slot=run-feature]").focus();
++    await snap("run-feature-chip-focused", { wait: 500 });
++  });
++  await step("new-run-feature", async () => {
++    await go(`/new?feature=${FEAT.building}`);
++    await page.waitForSelector("[data-slot=launch-feature]", { timeout: 8000 });
++    await page.locator("main select").first().selectOption("quick-task");
++    await snap("new-run-feature-attached", aud);
++  });
++  await step("new-run-feature-picker", async () => {
++    await go("/new");
++    await page.locator("main select").first().selectOption("quick-task");
++    await page.waitForSelector("[data-slot=launch-feature-picker]", { timeout: 8000 });
++    await snap("new-run-feature-picker", aud);
++  });
+   // a glyph's tooltip lists every run on the box (FCD-10)
+   await step("feature-building-glyph-tooltip", async () => {
+     await openFeature(page, go, FEAT.building, "build");
+diff --git a/web/app/board.test.tsx b/web/app/board.test.tsx
+index 3e67fd5..ed3a88c 100644
+--- a/web/app/board.test.tsx
++++ b/web/app/board.test.tsx
+@@ -28,7 +28,7 @@ const iso = (agoMs: number) => new Date(NOW - agoMs).toISOString();
+ 
+ function row(over: Partial<RunBoardRow> & Pick<RunBoardRow, "id" | "status">): RunBoardRow {
+   return {
+-    graph: "implement-ticket", name: null, parent: null, goal: over.id, started_at: iso(3_600_000), last_event_at: iso(1000),
++    graph: "implement-ticket", name: null, parent: null, feature: null, goal: over.id, started_at: iso(3_600_000), last_event_at: iso(1000),
+     waiting_since: null, needs_input_reason: null, failure: null, paused: false, outcome: null,
+     current: null, last_activity_at: null, cost_usd: 0, cost_partial: false, commits: null, pr: null, park: null,
+     ...over,
+@@ -100,6 +100,23 @@ const text = (rowEl: Element, name: string) => {
+   return cell.textContent!.replace(/\s+/g, " ").trim();
+ };
+ 
++describe("a run that is part of a feature (HOW-122)", () => {
++  test("its row names the feature as secondary text under its own name; others have none", async () => {
++    serve([
++      row({ id: "for-feature", status: "running", name: "Fix the totals", feature: { id: "checkout-abc123", boxes: ["api"], name: "Checkout redesign" } }),
++      row({ id: "nameless", status: "running", feature: { id: "gone-feature-1", boxes: [], name: null } }),
++      row({ id: "plain", status: "running" }),
++    ]);
++    const el = await mount();
++    const rowOf = (id: string) => el.querySelector(`a[data-nav-row="${id}"]`)!;
++    const feature = rowOf("for-feature").querySelector('[data-col="feature"]')!;
++    expect(feature.textContent).toBe("Checkout redesign");
++    expect(feature.closest('[data-col="name"]')!.textContent).toContain("Fix the totals");
++    expect(rowOf("nameless").querySelector('[data-col="feature"]')!.textContent).toBe("gone-feature-1");
++    expect(rowOf("plain").querySelector('[data-col="feature"]')).toBeNull();
++  });
++});
++
+ describe("the board", () => {
+   test("needs-you is drawn above running, each row with ONE status glyph", async () => {
+     serve(RUNS);
+@@ -224,6 +241,8 @@ describe("the row's words (lib/board.ts)", () => {
+     const r = row({ id: "implement-ticket-abc", status: "needs-input", name: "Rate-limit headers", current: { node: "delivery.publish", visit: 1, since: iso(0) } });
+     for (const q of ["", "rate", "RATE headers", "implement-ticket", "needs input", "needs-input", "publish", "abc rate"]) expect(matchesFilter(r, q), q).toBe(true);
+     for (const q of ["webhook", "rate webhook", "done"]) expect(matchesFilter(r, q), q).toBe(false);
++    // HOW-122: a feature run is found by its feature's name
++    expect(matchesFilter({ ...r, feature: { id: "checkout-abc123", boxes: [], name: "Checkout redesign" } }, "checkout")).toBe(true);
+   });
+ 
+   test("a notification's words: the run's name and the question, for waiting runs only", () => {
+diff --git a/web/app/feature/start-run.test.tsx b/web/app/feature/start-run.test.tsx
+new file mode 100644
+index 0000000..358e6aa
+--- /dev/null
++++ b/web/app/feature/start-run.test.tsx
+@@ -0,0 +1,233 @@
++/**
++ * HOW-122: start a run from a feature, and the feature rides the launch.
++ *
++ * The browser talks to the REAL feature routes (`handleFeatureRoute` over a temp features dir
++ * built with web/feature.ts's own writes), so the chip, the box checklist and the picker show
++ * what the server derived from a real feature log. POST /api/runs is captured: its body is what
++ * the launch route hands core/launch-args.ts, and `launchCommand` proves the argv carries it.
++ */
++import { afterEach, beforeEach, describe, expect, test } from "bun:test";
++import { mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { act } from "react";
++import { createRoot, type Root } from "react-dom/client";
++import { allShortcuts, resetShortcutsForTest } from "@/lib/shortcuts";
++import { approve, bindBox, createFeature, handleFeatureRoute, saveScene, type FeatureCtx } from "../../feature";
++import { featureRunTag } from "../../../core/feature";
++import { launchArgs } from "../../../core/launch-args";
++import { ToastProvider } from "../components/ui/toast";
++import { FeaturePage, openingTab } from "../screens/feature";
++import { attachable, launchCommand, StartRun } from "../screens/start-run";
++import type { FeatureCanvasProps } from "./excalidraw-host";
++
++let dir = "";
++let ctx: FeatureCtx;
++let root: Root | null = null;
++let host: HTMLElement | null = null;
++const realFetch = globalThis.fetch;
++const realAssign = window.location.assign;
++const realWidth = window.innerWidth;
++let posts: unknown[] = [];
++
++const GRAPHS = {
++  graphs: [
++    { name: "quick-task", description: "One small task", inputs: ["goal"], kind: "folder", source: "builtin", builder: true },
++    { name: "draft-graph", description: "Draft a graph", inputs: ["intent"], kind: "folder", source: "builtin", builder: false },
++  ],
++  problems: [],
++};
++
++beforeEach(() => {
++  dir = mkdtempSync(join(tmpdir(), "howdah-start-run-feature-"));
++  ctx = { featuresDir: join(dir, "features"), runsDir: join(dir, "runs"), workspaceNames: () => ["app"], runInfo: () => null };
++  posts = [];
++  resetShortcutsForTest();
++  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
++  try { sessionStorage.clear(); } catch { /* none */ }
++  window.location.assign = (() => {}) as typeof window.location.assign;
++  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
++    const req = input instanceof Request ? input : new Request(new URL(String(input), "http://127.0.0.1:4711"), init);
++    const url = new URL(req.url);
++    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
++    if (url.pathname === "/api/graphs") return json(GRAPHS);
++    if (url.pathname === "/api/workspaces") return json({ repos: [], folders: [{ name: "app", path: "/code/app" }] });
++    if (url.pathname === "/api/runs" && req.method === "POST") { posts.push(await req.json()); return json({ id: "quick-task-new" }, 202); }
++    return (await handleFeatureRoute(req, url, ctx)) ?? json([]);
++  }) as unknown as typeof fetch;
++});
++afterEach(() => {
++  if (root) act(() => root!.unmount());
++  host?.remove();
++  root = host = null;
++  globalThis.fetch = realFetch;
++  window.location.assign = realAssign;
++  Object.defineProperty(window, "innerWidth", { configurable: true, value: realWidth });
++  history.replaceState(null, "", "/");
++  rmSync(dir, { recursive: true, force: true });
++});
++
++async function mount(node: React.ReactNode, path = "/"): Promise<HTMLElement> {
++  history.replaceState(null, "", path);
++  host = document.createElement("div");
++  document.body.appendChild(host);
++  root = createRoot(host);
++  await act(async () => { root!.render(<ToastProvider>{node}</ToastProvider>); });
++  for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
++  return host;
++}
++const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); }); };
++
++const rect = (id: string, x = 0) => ({ id, type: "rectangle", x, y: 0, width: 100, height: 60, version: 1, versionNonce: 1 });
++
++function feature(name: string, goal = `Build ${name}`): string {
++  const r = createFeature(ctx.featuresDir, { name, goal, workspaces: ["app"] }, ctx.workspaceNames());
++  if (!r.ok) throw new Error(r.error);
++  return r.id;
++}
++/** a feature approved at revision 1 with boxes API and DB */
++async function approvedFeature(name: string, goal?: string): Promise<string> {
++  const id = feature(name, goal);
++  const r = await saveScene(ctx.featuresDir, id, { base_hash: null, elements: [rect("e-api"), rect("e-db", 300)], files: {} });
++  const hash = (r.body as { scene_hash: string }).scene_hash;
++  bindBox(ctx.featuresDir, id, { element_id: "e-api", name: "API" });
++  bindBox(ctx.featuresDir, id, { element_id: "e-db", name: "DB" });
++  const a = approve(ctx.featuresDir, id, { scene_hash: hash });
++  if (a.status !== 200) throw new Error(JSON.stringify(a.body));
++  return id;
++}
++
++const Canvas = (_: Omit<FeatureCanvasProps, "host">) => <div data-slot="fake-canvas" />;
++const setValue = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) => act(() => {
++  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
++  Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
++  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
++});
++const field = (el: HTMLElement, label: string) => [...el.querySelectorAll("label")].find((l) => l.textContent!.startsWith(label))!.querySelector("input, select, textarea") as HTMLInputElement | HTMLSelectElement;
++const launchButton = (el: HTMLElement) => [...el.querySelectorAll("button")].find((b) => b.textContent!.startsWith("Launch run"))!;
++const boxChecks = (el: HTMLElement) => [...el.querySelectorAll<HTMLInputElement>('[data-slot="launch-feature-boxes"] input[type="checkbox"]')];
++
++describe("the Feature page's Start a run (HOW-122)", () => {
++  test("before approval it is disabled, and its tooltip says why", async () => {
++    const id = feature("Unapproved");
++    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
++    const start = el.querySelector<HTMLButtonElement>('[data-slot="start-run"]')!;
++    expect(start.tagName).toBe("BUTTON");
++    expect(start.disabled || start.getAttribute("aria-disabled") === "true").toBe(true);
++    const row = allShortcuts().find((s) => s.id === "feature.start-run")!;
++    expect(row.disabled).toBe(true);
++    expect(row.label).toBe("Start a run for this feature");
++  });
++
++  test("once approved it is a link to New run with the feature attached, and it is listed", async () => {
++    const id = await approvedFeature("Approved");
++    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
++    const start = el.querySelector<HTMLAnchorElement>('[data-slot="start-run"]')!;
++    expect(start.tagName).toBe("A");
++    expect(start.getAttribute("href")).toBe(`/new?feature=${id}`);
++    expect(start.textContent).toBe("Start a run");
++    expect(allShortcuts().find((s) => s.id === "feature.start-run")!.disabled).toBeFalsy();
++  });
++
++  test("the disabled button carries the 'Approve the drawing first' tooltip", async () => {
++    const id = feature("Tooltip");
++    const el = await mount(<FeaturePage id={id} Canvas={Canvas} />);
++    const start = el.querySelector<HTMLElement>('[data-slot="start-run"]')!;
++    // the Tooltip primitive ties its text to the trigger; read it from wherever it rendered
++    await act(async () => { start.focus(); start.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); await Bun.sleep(700); });
++    const described = start.getAttribute("aria-describedby");
++    const text = described ? document.getElementById(described)?.textContent : document.querySelector('[role="tooltip"]')?.textContent;
++    expect(text ?? "").toContain("Approve the drawing first");
++  });
++
++  test("?tab=build opens Build, beating the session and the phase (the run chip's link)", () => {
++    const kept = { getItem: () => "plan" };
++    expect(openingTab("f", "drawing", kept, "build")).toBe("build");
++    expect(openingTab("f", "building", kept, "plan")).toBe("plan");
++    expect(openingTab("f", "building", kept, "nonsense")).toBe("plan");
++  });
++});
++
++describe("New run with a feature attached (HOW-122)", () => {
++  test("the chip, every approved box ticked, the goal prefilled — and the launch carries {id, boxes}", async () => {
++    const id = await approvedFeature("Checkout redesign", "One-page checkout");
++    const el = await mount(<StartRun />, `/new?feature=${id}`);
++    expect(el.querySelector('[data-slot="launch-feature"]')!.textContent).toContain("For feature: Checkout redesign");
++    expect(boxChecks(el).map((c) => [c.labels?.[0]?.textContent ?? c.parentElement!.textContent, c.checked])).toEqual([["API", true], ["DB", true]]);
++
++    setValue(field(el, "Graph"), "quick-task");
++    await settle();
++    const goal = field(el, "goal") as HTMLInputElement;
++    expect(goal.value).toBe("One-page checkout");
++    setValue(goal, "One-page checkout, mobile first"); // stays editable
++    await settle();
++    expect((field(el, "goal") as HTMLInputElement).value).toBe("One-page checkout, mobile first");
++
++    await act(async () => { boxChecks(el)[1]!.click(); });
++    expect(el.querySelector('[data-slot="launch-command"]')!.textContent).toContain(`'feature={"id":"${id}","boxes":["api"]}'`);
++    await act(async () => { launchButton(el).click(); await Bun.sleep(20); });
++    expect(posts).toHaveLength(1);
++    const body = posts[0] as { graph: string; inputs: Record<string, string> };
++    expect(body.graph).toBe("quick-task");
++    expect(body.inputs.goal).toBe("One-page checkout, mobile first");
++    // the mark featureRunTag reads on run-started, through the ONE argv builder
++    expect(featureRunTag({ inputs: body.inputs })).toEqual({ feature: id, boxes: ["api"] });
++    expect(launchArgs(body, "x")).toContain(`feature=${body.inputs.feature}`);
++  });
++
++  test("it works for any graph — draft-graph's request carries it too", async () => {
++    const id = await approvedFeature("Drafty");
++    const el = await mount(<StartRun />, `/new?feature=${id}`);
++    setValue(field(el, "Graph"), "draft-graph");
++    await settle();
++    setValue(field(el, "What should the graph do?"), "like quick-task with a review");
++    await settle();
++    await act(async () => { launchButton(el).click(); await Bun.sleep(20); });
++    const body = posts[0] as { graph: string; inputs: Record<string, string> };
++    expect(body.graph).toBe("draft-graph");
++    expect(featureRunTag({ inputs: body.inputs })).toEqual({ feature: id, boxes: ["api", "db"] });
++  });
++
++  test("Remove takes the feature off, and the launch carries none", async () => {
++    const id = await approvedFeature("Removable");
++    const el = await mount(<StartRun />, `/new?feature=${id}`);
++    const remove = el.querySelector<HTMLButtonElement>('[aria-label="Remove the feature"]')!;
++    await act(async () => { remove.click(); });
++    expect(el.querySelector('[data-slot="launch-feature"]')).toBeNull();
++    setValue(field(el, "Graph"), "quick-task");
++    await settle();
++    setValue(field(el, "goal"), "g");
++    await act(async () => { launchButton(el).click(); await Bun.sleep(20); });
++    expect((posts[0] as { inputs: Record<string, string> }).inputs).toEqual({ goal: "g" });
++  });
++
++  test("the picker offers only open features with an approved drawing, and attaches one", async () => {
++    const ready = await approvedFeature("Ready one");
++    feature("Still drawing");
++    const el = await mount(<StartRun />, "/new");
++    expect(el.querySelector('[data-slot="launch-feature"]')).toBeNull();
++    const picker = el.querySelector<HTMLSelectElement>('[data-slot="launch-feature-picker"]')!;
++    expect([...picker.options].map((o) => o.textContent)).toEqual(["No feature", "Ready one"]);
++    setValue(picker, ready);
++    await settle();
++    expect(el.querySelector('[data-slot="launch-feature"]')!.textContent).toContain("For feature: Ready one");
++    expect(boxChecks(el).every((c) => c.checked)).toBe(true);
++    expect(attachable({ closed: true, phase: { kind: "approved", word: "", status: "queued" } })).toBe(false);
++  });
++
++  test("a ?feature= that cannot be attached says why and blocks the launch rather than dropping it", async () => {
++    const id = feature("Not approved");
++    const el = await mount(<StartRun />, `/new?feature=${id}`);
++    expect(el.querySelector('[data-slot="field-error"]')!.textContent).toContain("has no approved drawing yet");
++    setValue(field(el, "Graph"), "quick-task");
++    await settle();
++    setValue(field(el, "goal"), "g");
++    expect(el.querySelector('[data-slot="launch-missing"]')!.textContent).toContain("a feature that can be attached, or remove it");
++    expect(launchButton(el).disabled).toBe(true);
++  });
++
++  test("launchCommand previews the feature input as the server will spawn it", () => {
++    expect(launchCommand({ graph: "quick-task", inputs: { goal: "g", feature: '{"id":"x-1","boxes":["api"]}' } }))
++      .toBe(`bun cli/main.ts run quick-task -i goal=g -i 'feature={"id":"x-1","boxes":["api"]}'`);
++  });
++});
+diff --git a/web/app/lib/board.ts b/web/app/lib/board.ts
+index c22b794..bb4fe22 100644
+--- a/web/app/lib/board.ts
++++ b/web/app/lib/board.ts
+@@ -115,10 +115,10 @@ export function runAge(r: Pick<RunBoardRow, "status" | "waiting_since" | "starte
+   return { text: ms === null ? "—" : `${fmtAgo(ms)} ago`, what: r.status === "harness-dead" || r.status === "failed-recoverable" ? "Last event" : "Finished", at: r.last_event_at };
+ }
+ 
+-/** does a row match the list's filter box: every word, in its name, goal, id, graph, status or step */
+-export function matchesFilter(r: Pick<RunBoardRow, "id" | "name" | "goal" | "graph" | "status" | "current">, query: string): boolean {
++/** does a row match the list's filter box: every word, in its name, goal, id, graph, status, step or feature (HOW-122) */
++export function matchesFilter(r: Pick<RunBoardRow, "id" | "name" | "goal" | "graph" | "status" | "current"> & Partial<Pick<RunBoardRow, "feature">>, query: string): boolean {
+   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+   if (words.length === 0) return true;
+-  const hay = [r.name ?? "", r.goal ?? "", r.id, r.graph, r.status.replace("-", " "), r.status, r.current?.node ?? ""].join(" ").toLowerCase();
++  const hay = [r.name ?? "", r.goal ?? "", r.id, r.graph, r.status.replace("-", " "), r.status, r.current?.node ?? "", r.feature?.name ?? r.feature?.id ?? ""].join(" ").toLowerCase();
+   return words.every((w) => hay.includes(w));
+ }
+diff --git a/web/app/run/view.tsx b/web/app/run/view.tsx
+index 89db2b6..a3a6be1 100644
+--- a/web/app/run/view.tsx
++++ b/web/app/run/view.tsx
+@@ -35,8 +35,9 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import {
+   Play, Pause, OctagonX, RotateCcw, ExternalLink, CornerDownRight, X, FolderOpen, Copy, Hand,
+   ArrowLeft, Ellipsis, PanelRight,
+-  RotateCw, ChevronRight, GitPullRequest, Maximize2, Minimize2,
++  RotateCw, ChevronRight, GitPullRequest, Maximize2, Minimize2, Shapes,
+ } from "lucide-react";
++import { navigate } from "@/lib/nav";
+ import type { RunDetail } from "../../derive";
+ import { applyLiveEvent, type CoalescedTurn } from "../../../log/coalesce";
+ import type { LoggedEvent } from "../../../log/events";
+@@ -97,6 +98,10 @@ const TABS: ReadonlyArray<{ value: RunTab; label: string }> = [
+ /** a PR opens in the operator's browser, in a new tab — never inside the viewer */
+ const EXTERNAL = { target: "_blank", rel: "noopener noreferrer" } as const;
+ const PR_LINK = `${buttonVariants({ variant: "ghost", size: "sm" })} shrink-0 font-normal text-foreground`;
++/** HOW-122: the "Part of <feature>" chip — quiet, and it gives way before the run's name does */
++const FEATURE_LINK = `${buttonVariants({ variant: "ghost", size: "sm" })} min-w-0 max-w-[28ch] font-normal text-muted-foreground`;
++/** HOW-122: a feature's Build tab, where its runs are drawn (screens/feature.tsx `openingTab` reads `?tab=`) */
++export const featureHref = (id: string) => `/features/${encodeURIComponent(id)}?tab=build`;
+ /** links that read as buttons: going back to Runs is navigation, so each is an `<a>` */
+ const BACK_LINK = `${buttonVariants({ variant: "ghost", size: "icon-sm" })} shrink-0`;
+ const PRIMARY_LINK = buttonVariants({ variant: "default" });
+@@ -936,6 +941,8 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
+     { id: "run.ask", scope: "A run", label: "Go to what the run is asking", keys: "a", run: jumpToAsk, disabled: !ask },
+     { id: "run.open-ide", scope: "A run", label: "Open in IDE", keys: "o", run: () => void openIde(), disabled: ide !== "ready" },
+     { id: "run.more", scope: "A run", label: "More run actions", keys: ".", run: () => moreButton.current?.click(), palette: false },
++    // HOW-122: no single key; listed in the ? sheet and the palette like Open run folder
++    { id: "run.feature", scope: "A run", label: summary.feature ? `Open the feature this run is part of (${summary.feature.name ?? summary.feature.id})` : "Open the feature this run is part of", keywords: "feature canvas build", disabled: !summary.feature, run: () => { if (summary.feature) navigate(featureHref(summary.feature.id)); } },
+     { id: "run.open-folder", scope: "A run", label: "Open run folder", run: () => void openFolder() },
+     ...(resumeCommand ? [{ id: "run.copy-resume", scope: "A run", label: "Copy resume command", run: () => void copyResume() }] : []),
+   ]);
+@@ -1021,6 +1028,18 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
+     </Tooltip>
+   );
+ 
++  // HOW-122: the feature this run is part of, from run-started only (derive.ts `featureRunTag`);
++  // it opens that feature's Build tab, where the run is drawn on its boxes. Lineage, so it is
++  // quiet: no amber, no status. Like the PR chip it lives in the header, which Focus hides.
++  const featureLink = summary.feature && (
++    <Tooltip side="bottom" className="min-w-0 shrink" content="Open this feature's Build tab">
++      <a className={FEATURE_LINK} href={featureHref(summary.feature.id)} data-slot="run-feature">
++        <Shapes aria-hidden />
++        <Truncate>{`Part of ${summary.feature.name ?? summary.feature.id}`}</Truncate>
++      </a>
++    </Tooltip>
++  );
++
+   return (
+     <div className="runview">
+       <div className="thread-col @container">
+@@ -1032,6 +1051,7 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
+           <h1><Truncate>{runLabel({ ...summary, id })}</Truncate></h1>
+           {statusLine}
+           {prLink}
++          {featureLink}
+           <Toolbar label="Run actions" className="ml-auto">
+             <RunControls
+               runId={id} summary={summary} onAction={reload} now={now}
+@@ -1172,6 +1192,8 @@ function RunDetails({ id, detail, liveGit, now, tab, reload, resumeCommand, onCo
+     // HOW-23: a child of a fan-out says which run planned it. A link, not a status — the
+     // parent's own log is the only thing that knows how the parent is doing.
+     ...(summary.parent ? [{ label: "Planned by", value: <a href={`/run/${summary.parent}`} className="run-link m">{summary.parent}</a> }] : []),
++    // HOW-122: and a run started for a feature says which, from run-started
++    ...(summary.feature ? [{ label: "Feature", value: <a href={featureHref(summary.feature.id)} className="run-link">{summary.feature.name ?? summary.feature.id}</a> }] : []),
+   ];
+   const folded = useMemo(() => foldTimeline(detail.timeline), [detail.timeline]);
+   const askKey = askRowKey(detail.timeline, detail.ask);
+diff --git a/web/app/runview.test.tsx b/web/app/runview.test.tsx
+index 3423040..4531325 100644
+--- a/web/app/runview.test.tsx
++++ b/web/app/runview.test.tsx
+@@ -227,6 +227,52 @@ describe("the fan-out is visible from both ends (HOW-23)", () => {
+   });
+ });
+ 
++/**
++ * HOW-122: a run started for a feature says so in its header — "Part of <feature>", linking to
++ * that feature's Build tab — read from run-started through `featureRunTag`, never stored. The
++ * server fills the name in from the feature's own log; the id stands in while it has none.
++ */
++describe("a run that is part of a feature (HOW-122)", () => {
++  function featureRun(feature: unknown) {
++    const log = new FakeLog();
++    log.add({ type: "run-started", graph: "quick-task", inputs: { goal: "g", feature }, pinned_prompts: {} });
++    return deriveDetail("r1", log.events);
++  }
++
++  test("the header chip renders from run-started and opens the feature's Build tab", async () => {
++    const detail = featureRun(JSON.stringify({ id: "checkout-abc123", boxes: ["api"] }));
++    expect(detail.summary.feature).toEqual({ id: "checkout-abc123", boxes: ["api"], name: null });
++    detail.summary.feature!.name = "Checkout redesign"; // what web/server.ts withFeatureName adds
++    serve([{ status: 200, body: detail }]);
++    const el = render(OPEN_GRACE_MS);
++    await settle(50);
++    const chip = el.querySelector<HTMLAnchorElement>('[data-slot="run-feature"]')!;
++    expect(chip.textContent).toBe("Part of Checkout redesign");
++    expect(chip.getAttribute("href")).toBe("/features/checkout-abc123?tab=build");
++    expect(chip.closest("header")).not.toBeNull(); // a Tab stop in the run's header
++    const { allShortcuts } = await import("@/lib/shortcuts");
++    const row = allShortcuts().find((s) => s.id === "run.feature")!;
++    expect(row.disabled).toBeFalsy();
++    expect(row.label).toContain("Checkout redesign");
++  });
++
++  test("a bare feature id works too, and the id stands in for a feature with no name", async () => {
++    serve([{ status: 200, body: featureRun("checkout-abc123") }]);
++    const el = render(OPEN_GRACE_MS);
++    await settle(50);
++    expect(el.querySelector('[data-slot="run-feature"]')!.textContent).toBe("Part of checkout-abc123");
++  });
++
++  test("an ordinary run has no chip, and its shortcut is off", async () => {
++    serve([{ status: 200, body: runDetail() }]);
++    const el = render(OPEN_GRACE_MS);
++    await settle(50);
++    expect(el.querySelector('[data-slot="run-feature"]')).toBeNull();
++    const { allShortcuts } = await import("@/lib/shortcuts");
++    expect(allShortcuts().find((s) => s.id === "run.feature")?.disabled).toBe(true);
++  });
++});
++
+ describe("aborting a run", () => {
+   // HOW-68: Abort is a secondary action, so it is an item in the header's one More menu
+   // (DESIGN.md: "secondary actions go behind one More menu") rather than a button in the row.
+diff --git a/web/app/screens/feature.tsx b/web/app/screens/feature.tsx
+index 232eeda..527b582 100644
+--- a/web/app/screens/feature.tsx
++++ b/web/app/screens/feature.tsx
+@@ -13,7 +13,13 @@
+  * drawer never hides an ask (FCD-11). Focus (F) gives the pane the window, as on a run.
+  *
+  * The opening tab follows the phase — Drawing or Approved opens Plan, anything later opens
+- * Build — and within a session the last tab visited wins (sessionStorage).
++ * Build — and within a session the last tab visited wins (sessionStorage). A `?tab=plan|build`
++ * in the URL beats both: a run's "Part of <feature>" chip opens Build that way (HOW-122).
++ *
++ * START A RUN (HOW-122) is the single-run path: a link to New run with the feature attached
++ * (`/new?feature=<id>`), enabled once the feature has an approved revision. New run sends the
++ * feature as the run's `feature` input (core/feature.ts `featureInput`), which is how the run
++ * shows up on Build. Launching plan-feature from Approve is HOW-115's, not this button's.
+  *
+  * PLAN draws on the latest saved scene and saves it as FCD-3 and R5 say: after 2 s idle when
+  * its hash changed, on leaving, and right before Approve (feature/autosave.ts). A save refused
+@@ -27,8 +33,9 @@
+  * No amber anywhere except a run that is waiting on you; red only for a run that failed.
+  */
+ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+-import { ArrowLeft, Check, Download, Maximize2, Minimize2, MoreHorizontal, PanelRight, RotateCw } from "lucide-react";
++import { ArrowLeft, Check, Download, Maximize2, Minimize2, MoreHorizontal, PanelRight, Play, RotateCw } from "lucide-react";
+ import { useDocumentTitle } from "@/lib/page";
++import { navigate } from "@/lib/nav";
+ import { useEscapeLayer, useShortcuts } from "@/lib/shortcuts";
+ import { Button, buttonVariants } from "@/components/ui/button";
+ import { Drawer, useDrawer } from "@/components/ui/drawer";
+@@ -58,6 +65,14 @@ const OUTLINE = buttonVariants({ variant: "outline" });
+ const OUTLINE_SM = buttonVariants({ variant: "outline", size: "sm" });
+ const GHOST_SM = buttonVariants({ variant: "ghost", size: "sm" });
+ const GHOST_ICON = buttonVariants({ variant: "ghost", size: "icon" });
++/** HOW-122: Start a run is primary on Build and outline beside Approve on Plan */
++const START_PRIMARY = buttonVariants({ size: "sm" });
++/**
++ * HOW-122: with Start a run beside Approve, the header no longer fits a 1024px window (the pane is
++ * ~975px), so under 1100px of pane Start a run and Focus keep their glyph, name and tooltip but drop
++ * the visible word. `run-wide` waits until 860px, which is too late for this header.
++ */
++const START_LABEL = "@max-[1100px]:hidden";
+ 
+ export type FeatureTab = "plan" | "build";
+ const TABS: Array<{ value: FeatureTab; label: string; hint: string }> = [
+@@ -70,8 +85,12 @@ export const PANEL_SIDE_FROM = 1100;
+ const FOCUS_KEY = "howdah.feature.focus";
+ export const tabKey = (id: string) => `howdah.feature.${id}.tab`;
+ 
+-/** FCD-1: the opening tab follows the phase; the last tab visited in this session wins */
+-export function openingTab(id: string, phase: PhaseKind, store: Pick<Storage, "getItem"> | null = typeof sessionStorage === "undefined" ? null : sessionStorage): FeatureTab {
++/**
++ * FCD-1: the opening tab follows the phase; the last tab visited in this session wins; and a
++ * tab the URL asks for (`?tab=`, HOW-122's run chip) beats both
++ */
++export function openingTab(id: string, phase: PhaseKind, store: Pick<Storage, "getItem"> | null = typeof sessionStorage === "undefined" ? null : sessionStorage, asked: string | null = null): FeatureTab {
++  if (asked === "plan" || asked === "build") return asked;
+   let kept: string | null = null;
+   try { kept = store?.getItem(tabKey(id)) ?? null; } catch { kept = null; }
+   if (kept === "plan" || kept === "build") return kept;
+@@ -174,7 +193,7 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
+   useDocumentTitle(view?.state.name ? `${view.state.name} · Feature` : "Feature");
+ 
+   // the opening tab, once the phase is known
+-  useEffect(() => { if (view && tab === null) setTabState(openingTab(id, view.phase.kind)); }, [view, tab, id]);
++  useEffect(() => { if (view && tab === null) setTabState(openingTab(id, view.phase.kind, undefined, new URLSearchParams(location.search).get("tab"))); }, [view, tab, id]);
+ 
+   // ---- layout: the panel beside the canvas, or a drawer (FCD-11)
+   const page = useRef<HTMLDivElement | null>(null);
+@@ -311,12 +330,17 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
+   const openDrawer = drawer.setOpen;
+   useEffect(() => { if (conflict && narrow) openDrawer(true); }, [conflict, narrow, openDrawer]);
+   const canApprove = !!view && !closed && !conflict && liveProblems.length === 0 && planLoad.kind === "ready";
++  // HOW-122: a run can start once there is an approved picture for it to cover
++  const startHref = `/new?feature=${encodeURIComponent(id)}`;
++  const canStart = !!view && !closed && view.state.revisions.length > 0;
+ 
+   useShortcuts([
+     { id: "feature.plan", scope: "A feature", label: "Plan: draw, bind and approve", keys: "1", run: () => setTab("plan") },
+     { id: "feature.build", scope: "A feature", label: "Build: the approved picture and its runs", keys: "2", run: () => setTab("build") },
+     { id: "feature.focus", scope: "A feature", label: focus ? "Leave focus" : "Focus the pane (hide the sidebar and the panel)", keys: "f", run: () => setFocus(!focus) },
+     { id: "feature.panel", scope: "A feature", label: drawer.open ? "Hide the panel" : "Show the panel", keys: "mod+i", disabled: !narrow, run: drawer.toggle },
++    // HOW-122: no single key — the drawing owns single keys while it has focus (FCD-12)
++    { id: "feature.start-run", scope: "A feature", label: "Start a run for this feature", keywords: "new launch", disabled: !canStart, run: () => navigate(startHref) },
+     { id: "feature.bind", scope: "A feature", label: "Bind the selection as a box or link", keys: "b", disabled: tab !== "plan" || closed, run: requestBind },
+     // FC-2 / FCD-12: listed, handled by the canvas — the ? sheet has to say what Esc and single keys do there
+     { id: "canvas.keys", scope: "Feature drawing", label: "Commands, even while the drawing has focus (its single keys are its own)", keys: "mod+k", passive: true },
+@@ -363,6 +387,16 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
+       <Button data-slot="approve" disabled={!canApprove} loading={approving} onClick={() => void approve()}>Approve revision {nextRevision}</Button>
+     </Tooltip>
+   ) : null;
++  // HOW-122: Approve keeps the one primary on Plan, so Start a run is outline there and primary on Build
++  const startRun = closed ? null : canStart ? (
++    <Tooltip content="Start one run for this feature">
++      <a className={primary ? OUTLINE_SM : START_PRIMARY} href={startHref} data-slot="start-run" aria-label="Start a run"><Play aria-hidden /><span className={START_LABEL}>Start a run</span></a>
++    </Tooltip>
++  ) : (
++    <Tooltip content="Approve the drawing first">
++      <Button data-slot="start-run" variant={primary ? "outline" : undefined} size="sm" disabled aria-label="Start a run"><Play aria-hidden /><span className={START_LABEL}>Start a run</span></Button>
++    </Tooltip>
++  );
+   const more = (
+     <Menu
+       label="More feature actions"
+@@ -433,10 +467,11 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
+             {tab === "plan" && !closed && <SaveStatus state={save} onRetry={() => void autosave.current?.retry()} />}
+             {waitingLink}
+             <Toolbar label="Feature actions" className="ml-auto">
++              {startRun}
+               {primary}
+               {panelToggle}
+               <Tooltip content={<span className="inline-flex items-center gap-2">Focus the pane <Kbd keys="f" /></span>} side="bottom" align="end">
+-                <Button variant="ghost" size="sm" aria-pressed={false} aria-label="Focus the pane" onClick={() => setFocus(true)}><Maximize2 /><span className="run-wide">Focus</span></Button>
++                <Button variant="ghost" size="sm" aria-pressed={false} aria-label="Focus the pane" onClick={() => setFocus(true)}><Maximize2 /><span className={START_LABEL}>Focus</span></Button>
+               </Tooltip>
+               {more}
+             </Toolbar>
+diff --git a/web/app/screens/runs.tsx b/web/app/screens/runs.tsx
+index f2dc147..73ced08 100644
+--- a/web/app/screens/runs.tsx
++++ b/web/app/screens/runs.tsx
+@@ -27,7 +27,8 @@
+  * row stays one 36px line down to 1024px wide.
+  *
+  * KEYBOARD (lib/list-nav.ts): J/K or the arrows move a visible selection, Enter opens it, `/`
+- * focuses the filter. The filter is client-side over name, goal, id, graph, status and step.
++ * focuses the filter. The filter is client-side over name, goal, id, graph, status, step and
++ * feature (HOW-122, whose name a feature run's row shows as secondary text).
+  *
+  * The home / source / supervisor strip that sat above the list is one quiet line now, and
+  * only when it has something to say: a supervisor that is not running. Where the home and the
+@@ -131,7 +132,11 @@ function RunRow({ r, now, selected }: { r: RunBoardRow; now: number; selected: b
+   return (
+     <Row className={RUN_ROW} href={`/run/${r.id}`} needsInput={r.status === "needs-input"} selected={selected} data-nav-row={r.id}>
+       <StatusGlyph status={r.status} label={STATUS_LABEL[r.status]} />
+-      <span data-col="name" className="flex min-w-0"><Truncate className="text-body font-medium text-foreground">{runLabel(r)}</Truncate></span>
++      {/* HOW-122: a run for a feature names it as secondary text under its own name (run-started only) */}
++      <span data-col="name" className="flex min-w-0 flex-col">
++        <Truncate className="text-body font-medium text-foreground">{runLabel(r)}</Truncate>
++        {r.feature && <span data-col="feature" className="flex min-w-0"><Truncate className="text-sm text-muted-foreground">{r.feature.name ?? r.feature.id}</Truncate></span>}
++      </span>
+       {/* the PR chip rides at the end of the line's cell: a column of its own would be `auto`, and
+           every row is its own grid, so an auto column would knock the rows out of alignment */}
+       <span data-col="line" data-quiet={line.quiet ? "true" : "false"} className="flex min-w-0 items-center gap-2">
+diff --git a/web/app/screens/start-run.tsx b/web/app/screens/start-run.tsx
+index dbd30ee..0501f85 100644
+--- a/web/app/screens/start-run.tsx
++++ b/web/app/screens/start-run.tsx
+@@ -31,9 +31,19 @@
+  *   Run overrides behind an "Advanced options" disclosure — six fields most runs never touch.
+  *   ⌘↵ / Ctrl ↵ launches from anywhere on the form, text fields included. The launch bar is the
+  *   frame's foot, so it is on screen at 1024×640 however long the graph's inputs are.
++ *
++ * HOW-122: a run can be FOR A FEATURE. The Feature page's Start a run lands here as
++ * `?feature=<id>`, or the operator picks one from the Feature list (only open features with an
++ * approved revision). The attached feature is a removable chip ("For feature: <name>") over a
++ * checklist of its approved boxes, all ticked, and the feature's goal prefills an empty `goal`
++ * input (still editable). On launch the feature rides the request as one more input —
++ * `inputs.feature = featureInput(id, boxes)`, the shape core/feature.ts `featureRunTag` reads
++ * and HOW-115's runs:launch writes — through the same POST /api/runs → core/launch-args.ts
++ * path, for any graph. No second launch path, and nothing stored beyond run-started. A
++ * `?feature=` that cannot be attached says why and is never sent.
+  */
+ import { useEffect, useState } from "react";
+-import { Check, ChevronDown, ChevronRight, Copy, Play } from "lucide-react";
++import { Check, ChevronDown, ChevronRight, Copy, Play, X } from "lucide-react";
+ import type { GraphCatalog, GraphInfo, Workspaces } from "@/lib/types";
+ import { getJSON } from "@/lib/net";
+ import { graphDescription } from "@/lib/format";
+@@ -41,6 +51,9 @@ import { useShortcuts } from "@/lib/shortcuts";
+ import { DRAFT_GRAPH } from "../../../core/catalog";
+ import { draftLaunchRequest } from "../../../core/draft-launch";
+ import { launchArgs, type LaunchRequest } from "../../../core/launch-args";
++import { featureInput, latestRevision, type BoxRef } from "../../../core/feature";
++import type { FeatureSummary, FeatureView } from "../../feature";
++import { Checkbox } from "@/components/ui/checkbox";
+ import type { AgentConfigDto } from "../graph-dag";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
+@@ -70,6 +83,36 @@ export function launchCommand(request: LaunchRequest): string {
+   return ["bun", "cli/main.ts", ...args].map(shellWord).join(" ");
+ }
+ 
++/** HOW-122: the graph input the feature rides on — `featureRunTag` reads exactly this name */
++export const FEATURE_INPUT = "feature";
++
++/** a feature the form can attach: open, with an approved revision for the run to cover */
++export const attachable = (f: Pick<FeatureSummary, "closed" | "phase">): boolean => !f.closed && f.phase.kind !== "drawing";
++
++type Attached =
++  | { kind: "none" }
++  | { kind: "loading"; id: string }
++  | { kind: "ready"; id: string; name: string; goal: string; boxes: BoxRef[] }
++  | { kind: "error"; id: string; message: string };
++
++async function loadFeature(id: string): Promise<Attached> {
++  const res = await fetch(`/api/features/${encodeURIComponent(id)}`).catch(() => null);
++  if (!res) return { kind: "error", id, message: "The viewer's server did not answer, so the feature could not be attached." };
++  const body = (await res.json().catch(() => null)) as (FeatureView & { error?: string }) | null;
++  if (!res.ok || !body?.state) return { kind: "error", id, message: `No feature "${id}" could be found${body?.error ? `: ${body.error}` : "."}` };
++  if (body.state.closed) return { kind: "error", id, message: `"${body.state.name}" is closed. Reopen it before starting a run for it.` };
++  const rev = latestRevision(body.state);
++  if (!rev) return { kind: "error", id, message: `"${body.state.name}" has no approved drawing yet. Approve it on its Plan tab first.` };
++  return { kind: "ready", id, name: body.state.name, goal: body.state.goal, boxes: rev.boxes };
++}
++
++/** HOW-122: the request with the feature added as its `feature` input, ticked boxes in revision order */
++export function withFeature(request: LaunchRequest, attached: Attached, ticked: ReadonlySet<string>): LaunchRequest {
++  if (attached.kind !== "ready") return request;
++  const boxes = attached.boxes.map((b) => b.slug).filter((slug) => ticked.has(slug));
++  return { ...request, inputs: { ...(request.inputs ?? {}), [FEATURE_INPUT]: featureInput(attached.id, boxes) } };
++}
++
+ export function StartRun() {
+   const [catalog, setCatalog] = useState<GraphInfo[]>([]);
+   // HOW-68: a catalog that could not be read is said. The form used to open with an empty graph
+@@ -90,6 +133,29 @@ export function StartRun() {
+   const [copied, setCopied] = useState(false);
+   const [error, setError] = useState<string | null>(null);
+   const { toast } = useToast();
++  // HOW-122: the feature this run is for, its ticked boxes, and the features the picker offers
++  const [attached, setAttached] = useState<Attached>(() => {
++    const id = new URLSearchParams(location.search).get("feature");
++    return id ? { kind: "loading", id } : { kind: "none" };
++  });
++  const [ticked, setTicked] = useState<Set<string>>(new Set());
++  const [features, setFeatures] = useState<FeatureSummary[] | null>(null);
++  const [prefilled, setPrefilled] = useState<string>("");
++  const attach = (id: string) => {
++    if (!id) { setAttached({ kind: "none" }); return; }
++    setAttached({ kind: "loading", id });
++  };
++  const attachingId = attached.kind === "loading" ? attached.id : null;
++  useEffect(() => {
++    if (attachingId === null) return;
++    let live = true;
++    void loadFeature(attachingId).then((a) => {
++      if (!live) return;
++      setAttached(a);
++      if (a.kind === "ready") setTicked(new Set(a.boxes.map((b) => b.slug)));
++    });
++    return () => { live = false; };
++  }, [attachingId]);
+ 
+   const loadWorkspaces = () => getJSON<Workspaces>("/api/workspaces").then(setWorkspaces).catch(() => {});
+   // a graph another graph starts takes inputs only its parent can fill (implement-stacked's
+@@ -98,6 +164,7 @@ export function StartRun() {
+   useEffect(() => {
+     void loadCatalog();
+     loadWorkspaces();
++    getJSON<FeatureSummary[]>("/api/features").then(setFeatures).catch(() => setFeatures([]));
+   }, []);
+   const graphs = catalog.filter((g) => !g.launched_by);
+   // a base is anything the drafter's catalog offers: every graph the builder can open
+@@ -106,15 +173,27 @@ export function StartRun() {
+   const selected = graphs.find((g) => g.name === graph);
+   const drafting = graph === DRAFT_GRAPH;
+   const options = selected?.kind === "repo" ? workspaces.repos : [...workspaces.repos, ...workspaces.folders];
++  // the chip carries the graph's own `feature` input, if it declares one
++  const formInputs = selected?.inputs.filter((k) => !(k === FEATURE_INPUT && attached.kind === "ready")) ?? [];
++
++  // HOW-122: the feature's goal fills an EMPTY goal once per (feature, graph); after that it is the operator's
++  const prefillKey = attached.kind === "ready" && selected?.inputs.includes("goal") ? `${attached.id}\0${graph}` : "";
++  useEffect(() => {
++    if (!prefillKey || prefillKey === prefilled || attached.kind !== "ready") return;
++    setPrefilled(prefillKey);
++    if (!(inputs.goal ?? "").trim()) setInputs((cur) => ({ ...cur, goal: attached.goal }));
++  }, [prefillKey, prefilled, attached, inputs.goal]);
+ 
+   // what is still missing, in the form's own words — the reason the button is not ready
+   const missing: string[] = !selected ? ["a graph"] : [
+-    ...(drafting ? (intent.trim() ? [] : ["what the graph should do"]) : selected.inputs.filter((k) => !(inputs[k] ?? "").trim())),
++    ...(drafting ? (intent.trim() ? [] : ["what the graph should do"]) : formInputs.filter((k) => !(inputs[k] ?? "").trim())),
+     ...(selected.kind === "repo" && !workspace ? ["a repo workspace"] : []),
++    ...(attached.kind === "loading" ? ["the feature to finish loading"] : attached.kind === "error" ? ["a feature that can be attached, or remove it"] : []),
+   ];
+-  const request: LaunchRequest | null = !selected ? null : drafting
++  const plain: LaunchRequest | null = !selected ? null : drafting
+     ? draftLaunchRequest({ intent, base: chosenBase || undefined, workspace: workspace || undefined, name: name.trim() || undefined, overrides })
+     : { graph, name: name.trim() || undefined, inputs, workspace: workspace || undefined, overrides };
++  const request = plain && withFeature(plain, attached, ticked);
+   const command = request ? launchCommand(request) : "";
+ 
+   const launch = async () => {
+@@ -182,6 +261,15 @@ export function StartRun() {
+         )}
+       </Section>
+ 
++      {/* HOW-122: after the graph, before the inputs it may prefill */}
++      <FeatureSection
++        attached={attached}
++        features={features}
++        ticked={ticked}
++        onAttach={attach}
++        onTick={(slug, on) => setTicked((cur) => { const next = new Set(cur); if (on) next.add(slug); else next.delete(slug); return next; })}
++      />
++
+       {selected && (
+         <Section title={drafting ? "The graph to draft" : "Inputs"}>
+           {drafting && (
+@@ -199,8 +287,8 @@ export function StartRun() {
+               </Label>
+             </>
+           )}
+-          {!drafting && selected.inputs.length === 0 && <Hint>This graph takes no inputs.</Hint>}
+-          {!drafting && selected.inputs.map((k) => (
++          {!drafting && formInputs.length === 0 && <Hint>This graph takes no inputs.</Hint>}
++          {!drafting && formInputs.map((k) => (
+             <Label key={k}>
+               {k}
+               <Input value={inputs[k] ?? ""} onChange={(e) => setInputs({ ...inputs, [k]: e.target.value })} />
+@@ -250,3 +338,62 @@ export function StartRun() {
+     </Screen>
+   );
+ }
++
++/**
++ * HOW-122: the feature a run is for. Attached, it is a removable chip over the approved boxes'
++ * checklist; otherwise a picker of the features a run can be for. Existing primitives only, no
++ * amber: being for a feature is lineage, not news.
++ */
++function FeatureSection({ attached, features, ticked, onAttach, onTick }: {
++  attached: Attached;
++  features: FeatureSummary[] | null;
++  ticked: ReadonlySet<string>;
++  onAttach: (id: string) => void;
++  onTick: (slug: string, on: boolean) => void;
++}) {
++  const offered = (features ?? []).filter(attachable);
++  return (
++    <Section title="Feature (optional)">
++      {attached.kind === "ready" ? (
++        <>
++          <span data-slot="launch-feature" className="inline-flex min-h-7 max-w-full items-center gap-1 self-start rounded-[var(--radius-sm)] border border-border py-0.5 pl-2.5 pr-0.5 text-sm text-foreground">
++            <span className="min-w-0 [overflow-wrap:anywhere]">For feature: {attached.name}</span>
++            <Tooltip content="Remove the feature" side="top" align="center">
++              <Button variant="ghost" size="icon-sm" aria-label="Remove the feature" onClick={() => onAttach("")}><X /></Button>
++            </Tooltip>
++          </span>
++          {attached.boxes.length === 0 ? <Hint>Its approved drawing has no boxes, so the run is for the feature as a whole.</Hint> : (
++            <fieldset data-slot="launch-feature-boxes" className="m-0 flex flex-col gap-2 border-0 p-0">
++              <legend className="mb-1 p-0 text-sm font-medium text-foreground">Boxes this run covers</legend>
++              {attached.boxes.map((b) => (
++                <Checkbox key={b.slug} label={b.name} checked={ticked.has(b.slug)} onChange={(e) => onTick(b.slug, e.target.checked)} />
++              ))}
++              <Hint>Untick any box this run does not touch. The feature's Build tab shows the run on each ticked box.</Hint>
++            </fieldset>
++          )}
++        </>
++      ) : (
++        <>
++          <Label>
++            Feature
++            <Select data-slot="launch-feature-picker" value={attached.kind === "none" ? "" : attached.id} onChange={(e) => onAttach(e.target.value)} disabled={attached.kind === "loading"}>
++              <option value="">No feature</option>
++              {attached.kind !== "none" && !offered.some((f) => f.id === attached.id) && <option value={attached.id}>{attached.id}</option>}
++              {offered.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
++            </Select>
++          </Label>
++          {attached.kind === "error" ? (
++            <span className="flex flex-wrap items-center gap-2">
++              <FieldError>{attached.message}</FieldError>
++              <Button variant="outline" size="sm" onClick={() => onAttach("")}>Remove the feature</Button>
++            </span>
++          ) : features !== null && offered.length === 0 ? (
++            <Hint>No feature is ready for a run. A feature can have runs once its drawing is approved. <a className={LINK} href="/features">See Features</a>.</Hint>
++          ) : (
++            <Hint>Start this run as part of a feature, and it shows on that feature's Build tab.</Hint>
++          )}
++        </>
++      )}
++    </Section>
++  );
++}
+diff --git a/web/derive.ts b/web/derive.ts
+index 00cd866..81f5ef9 100644
+--- a/web/derive.ts
++++ b/web/derive.ts
+@@ -22,6 +22,7 @@ import { askQuestions, type UserQuestion } from "../core/ask";
+ import { asEvidenceResult, EVIDENCE_KEY, type EvidenceResult } from "../core/evidence";
+ import { evidenceSources, latestAcceptance, unmetCriteria, unprovable, waivedCriteria, type AcceptanceRow } from "../core/acceptance";
+ import type { LoggedEvent, RunOutcome } from "../log/events";
++import { featureRunTag } from "../core/feature";
+ import { currentProposal, decisionAnswers, decisionKind, findDecision } from "../engine/slice-decision";
+ import { replayState } from "../engine/replay";
+ import { replyVerdict, type ReplyVerdict } from "../engine/control";
+@@ -56,6 +57,13 @@ export interface RunSummary {
+    * operator started. Lineage only — a child is an ordinary independent run.
+    */
+   parent: string | null;
++  /**
++   * HOW-122: the feature this run is part of, read from run-started ONLY, through
++   * `featureRunTag` — the same parser the Feature page's run list uses, never a second.
++   * Lineage like `parent`; nothing routes on it. `name` is null here: derive reads one run's
++   * log, and the server fills the feature's name in from the feature's own log.
++   */
++  feature: { id: string; boxes: string[]; name: string | null } | null;
+   goal: string;
+   status: RunStatus;
+   started_at: string | null;
+@@ -418,6 +426,7 @@ export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
+     graph: started?.type === "run-started" ? started.graph : "?",
+     name: started?.type === "run-started" ? started.name ?? null : null,
+     parent: started?.type === "run-started" ? started.parent ?? null : null,
++    feature: runFeature(started),
+     goal: started?.type === "run-started" ? String((started.inputs as any)?.goal ?? "") : "",
+     status,
+     started_at: events[0]?.ts ?? null,
+@@ -430,6 +439,13 @@ export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
+   };
+ }
+ 
++/** HOW-122: the run's feature, from run-started via the ONE parser */
++function runFeature(started: LoggedEvent | undefined): RunSummary["feature"] {
++  if (started?.type !== "run-started") return null;
++  const tag = featureRunTag(started as { feature?: unknown; inputs?: Record<string, unknown> });
++  return tag ? { id: tag.feature, boxes: tag.boxes, name: null } : null;
++}
++
+ /** HOW-34: one turn-finalized in words — an absent figure reads `unknown`, never 0 */
+ function turnUsageSummary(turn: number, u: Extract<LoggedEvent, { type: "turn-finalized" }>["usage"]): string {
+   const n = (v: number | undefined) => (v === undefined ? "unknown" : String(v));
+diff --git a/web/feature.test.ts b/web/feature.test.ts
+index 69f942f..e13f175 100644
+--- a/web/feature.test.ts
++++ b/web/feature.test.ts
+@@ -7,10 +7,10 @@ import { describe, expect, test } from "bun:test";
+ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+-import { canonicalScene, sceneHash, type FeatureRunStatus, type SceneElement } from "../core/feature";
++import { canonicalScene, featureInput, sceneHash, type FeatureRunStatus, type SceneElement } from "../core/feature";
+ import type { RunStatus } from "./derive";
+ import {
+-  approve, bindBox, bindLink, boxAction, closeFeature, createFeature, editDecision, featurePaths, featureView, handleFeatureRoute,
++  approve, bindBox, bindLink, boxAction, closeFeature, createFeature, editDecision, featureName, featurePaths, featureRuns, featureView, handleFeatureRoute,
+   listFeatures, loadScene, pinDecision, readFeatureEvents, reopenFeature, saveScene, sortFeatures, unbindLink, type FeatureCtx,
+ } from "./feature";
+ 
+@@ -299,6 +299,24 @@ describe("read model (4-1, FCD-2, FCD-10)", () => {
+     expect(v.phase.word).toBe("Building 1/2");
+   });
+ 
++  test("HOW-122: a run launched from New run (featureInput) is one of the feature's runs, on its ticked boxes", async () => {
++    const { dir, id, hash } = await drawn();
++    approve(dir, id, { scene_hash: hash });
++    const runs = tmp();
++    // exactly what POST /api/runs → core/launch-args.ts → run-started carries: the input as a string
++    writeRun(runs, "quick-task-1", { goal: "g", feature: featureInput(id, ["api"]) });
++    expect(featureRuns(ctxFor(dir, runs, { "quick-task-1": "running" }), id)).toEqual([
++      { id: "quick-task-1", name: "quick-task-1", graph: "implement-ticket", status: "running", boxes: ["api"] },
++    ]);
++  });
++
++  test("HOW-122: featureName reads the name from the feature's first line, and null for no such feature", async () => {
++    const { dir, id } = fresh();
++    expect(featureName(dir, id)).toBe("Billing");
++    expect(featureName(dir, "not-there-1")).toBeNull();
++    expect(featureName(dir, "../etc")).toBeNull();
++  });
++
+   test("the list: waiting first, then latest update; Closed last", () => {
+     const rows = [
+       { id: "a", closed: false, waiting: 0, updated: "2026-01-03" },
+diff --git a/web/feature.ts b/web/feature.ts
+index b895142..3156b7f 100644
+--- a/web/feature.ts
++++ b/web/feature.ts
+@@ -503,6 +503,31 @@ export function runTag(runsDir: string, runId: string): FeatureRunTag | null {
+   return tag;
+ }
+ 
++/** feature id → its name; a feature is never renamed (log/feature-events.ts), so a hit is final */
++const nameCache = new Map<string, string>();
++
++/**
++ * HOW-122: a feature's name, from its log's first line (`feature-created`), for the run side's
++ * "Part of <name>" chip and the Runs row. Null for a feature that does not exist (yet) — not
++ * cached, so one created later resolves — and the viewer falls back to the id.
++ */
++export function featureName(featuresDir: string, id: string): string | null {
++  const key = `${featuresDir}\0${id}`;
++  const hit = nameCache.get(key);
++  if (hit !== undefined) return hit;
++  if (!FEATURE_ID.test(id)) return null;
++  const line = firstLine(featurePaths(featuresDir, id).log);
++  if (line === null) return null;
++  try {
++    const e = JSON.parse(line) as { type?: string; name?: unknown };
++    if (e.type === "feature-created" && typeof e.name === "string" && e.name) {
++      nameCache.set(key, e.name);
++      return e.name;
++    }
++  } catch { /* a torn first line: ask again next time */ }
++  return null;
++}
++
+ /** every run that carries this feature's tag, with its status */
+ export function featureRuns(ctx: FeatureCtx, id: string): FeatureRunView[] {
+   if (!existsSync(ctx.runsDir)) return [];
+diff --git a/web/server.ts b/web/server.ts
+index bbaef1d..65ccea7 100644
+--- a/web/server.ts
++++ b/web/server.ts
+@@ -61,7 +61,7 @@ import { timingSafeEqual } from "node:crypto";
+ import { LogTail, readLog, type RunLogEvents } from "../log/write";
+ import { API_TOKEN_HEADER, ensureApiToken } from "./api-token";
+ import { loadRunReport } from "./report";
+-import { featuresDirOf, handleFeatureRoute, type FeatureCtx } from "./feature";
++import { featureName, featuresDirOf, handleFeatureRoute, type FeatureCtx } from "./feature";
+ import { deriveDetail, deriveSummary, deriveTimeline, runDigest, snapshotIndex, sortRuns, type RunSummary, type SnapshotIndex } from "./derive";
+ import { LiveGitHub, liveTargetOf, type LiveTarget } from "./live-git";
+ import { softStop, steer } from "../engine/steer";
+@@ -356,6 +356,12 @@ export function createHowdahServer(opts: ServerOpts) {
+       return { status: summary.status, graph: summary.graph, name: summary.name, goal: summary.goal };
+     },
+   };
++  /**
++   * HOW-122: a run's feature NAME, filled in from the feature's own log. The run's feature itself
++   * comes from run-started (derive.ts, `featureRunTag`); nothing is stored on the run.
++   */
++  const withFeatureName = <T extends Pick<RunSummary, "feature">>(summary: T): T =>
++    summary.feature ? { ...summary, feature: { ...summary.feature, name: featureName(featureCtx.featuresDir, summary.feature.id) } } : summary;
+   /** one incremental fold per run log: shell, transcript and log pages all read it */
+   const runViews = new RunViewCache();
+   /**
+@@ -1035,12 +1041,12 @@ export function createHowdahServer(opts: ServerOpts) {
+           const p = logPath(opts.runsDir, rid);
+           const fold = board.fold(p);
+           const started = fold.events.find((e) => e.type === "run-started");
+-          return boardRow(rid, fold, {
++          return withFeatureName(boardRow(rid, fold, {
+             // the run's own repo: a removed worktree's commits still live in its object store
+             cwd: started?.type === "run-started" ? started.cwd : undefined,
+             commits: (cwd, base, head) => board.commitsBetween(cwd, base, head),
+             liveness: (summary, events) => withRunnerLiveness(summary, events, join(opts.runsDir, rid)),
+-          });
++          }));
+         });
+         return json(sortRuns(runs));
+       }
+@@ -1370,7 +1376,7 @@ export function createHowdahServer(opts: ServerOpts) {
+             graphs: reg.graphs, // HOW-69: the reply route's registry, so the card and the route agree
+           });
+           derived.log_rows = view.notices;
+-          derived.summary = withRunnerLiveness(derived.summary, view.shellEvents, runDir);
++          derived.summary = withFeatureName(withRunnerLiveness(derived.summary, view.shellEvents, runDir));
+           const target = effectiveCwd(path, derived.identity.cwd ?? undefined);
+           const wt = readWorktreeRecord(runDir);
+           derived.persistence = { home, run_dir: runDir, log_path: path, worktree_path: wt?.path ?? null, runner_alive: alive };
+@@ -1414,7 +1420,7 @@ export function createHowdahServer(opts: ServerOpts) {
+       // probed ONCE: the rail's "runner alive" and the turn states (HOW-46) must read the same answer
+       const alive = runnerAlive(runDir);
+       const detail = deriveDetail(id, events, declarations, { snapshot: baseIndex(runDir, events), runnerAlive: alive, graphs: reg.graphs });
+-      detail.summary = withRunnerLiveness(detail.summary, events, runDir);
++      detail.summary = withFeatureName(withRunnerLiveness(detail.summary, events, runDir));
+       const target = effectiveCwd(path, detail.identity.cwd ?? undefined);
+       const wt = readWorktreeRecord(runDir);
+       detail.persistence = {
+diff --git a/web/web.test.ts b/web/web.test.ts
+index 6e127fc..2f72a11 100644
+--- a/web/web.test.ts
++++ b/web/web.test.ts
+@@ -15,6 +15,8 @@ import { processStart } from "../log/lockfile";
+ import { loadConfig, resolveTypesafeApiKey } from "../config/config";
+ import { shellToken, withApiToken } from "./test-token";
+ import { apiTokenPath, readApiToken } from "./api-token";
++import { featureInput } from "../core/feature";
++import { createFeature } from "./feature";
+ 
+ // HOW-81: every write to the viewer carries its token, read from the shell it serves
+ const fetch = withApiToken(globalThis.fetch);
+@@ -74,6 +76,20 @@ describe("derive", () => {
+     expect(s.waiting_since).not.toBeNull();
+   });
+ 
++  test("HOW-122: the summary's feature is read from run-started only, through featureRunTag", () => {
++    const dir = mkdtempSync(join(tmpdir(), "howdah-web-"));
++    const summaryOf = (id: string, inputs: Record<string, unknown>) => {
++      const log = new EventLog(join(dir, id, "run.jsonl"), fixedClock());
++      log.append({ type: "run-started", graph: "quick-task", inputs, pinned_prompts: {} });
++      return deriveSummary(id, log.read()).feature;
++    };
++    expect(summaryOf("a", { goal: "g", feature: featureInput("checkout-abc123", ["api"]) })).toEqual({ id: "checkout-abc123", boxes: ["api"], name: null });
++    expect(summaryOf("b", { goal: "g", feature: { id: "checkout-abc123", boxes: ["api", "db"] } })).toEqual({ id: "checkout-abc123", boxes: ["api", "db"], name: null });
++    expect(summaryOf("c", { goal: "g", feature: "checkout-abc123" })).toEqual({ id: "checkout-abc123", boxes: [], name: null });
++    expect(summaryOf("d", { goal: "g" })).toBeNull();
++    expect(summaryOf("e", { goal: "g", feature: "{broken" })).toBeNull();
++  });
++
+   test("detail: coalesced turns, timeline durations, usage totals, allowance, pinned prompts", () => {
+     const dir = mkdtempSync(join(tmpdir(), "howdah-web-"));
+     const d = deriveDetail("r1", seedParkedRun(dir, "r1").read());
+@@ -2261,3 +2277,31 @@ describe("POST /api/runs/:id/effects — resolving an ambiguous side effect (HOW
+     expect(run.events().filter((e) => e.type === "side-effect-resolved")).toHaveLength(1);
+   }, 15000);
+ });
++
++describe("HOW-122: a run's feature name, served from the feature's own log", () => {
++  const base = mkdtempSync(join(tmpdir(), "howdah-srv-feature-"));
++  const runsDir = join(base, "runs");
++  const featuresDir = join(base, "features");
++  mkdirSync(runsDir, { recursive: true });
++  const server = createHowdahServer({ runsDir, attentionDir: join(base, "attention"), featuresDir, port: 0, pollMs: 20, openTerminal: () => {} });
++  const url = (p: string) => `http://localhost:${server.port}${p}`;
++  afterAll(() => server.stop(true));
++
++  test("GET /api/runs and the run route fill feature.name; a missing feature keeps null", async () => {
++    const made = createFeature(featuresDir, { name: "Checkout redesign", goal: "g", workspaces: ["app"] }, ["app"]);
++    if (!made.ok) throw new Error(made.error);
++    const start = (id: string, feature: string) => {
++      const log = new EventLog(join(runsDir, id, "run.jsonl"), fixedClock());
++      log.append({ type: "run-started", graph: "quick-task", inputs: { goal: "g", feature }, pinned_prompts: {} });
++    };
++    start("for-feature", featureInput(made.id, ["api"]));
++    start("for-ghost", featureInput("no-such-feature-1", []));
++    const runs = (await (await fetch(url("/api/runs"))).json()) as Array<{ id: string; feature: unknown }>;
++    expect(runs.find((r) => r.id === "for-feature")!.feature).toEqual({ id: made.id, boxes: ["api"], name: "Checkout redesign" });
++    expect(runs.find((r) => r.id === "for-ghost")!.feature).toEqual({ id: "no-such-feature-1", boxes: [], name: null });
++    const detail = (await (await fetch(url("/api/runs/for-feature"))).json()) as { summary: { feature: unknown } };
++    expect(detail.summary.feature).toEqual({ id: made.id, boxes: ["api"], name: "Checkout redesign" });
++    // nothing was written beside the run's own log
++    expect(readdirSync(join(runsDir, "for-feature"))).toEqual(["run.jsonl"]);
++  });
++});

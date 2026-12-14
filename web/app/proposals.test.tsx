@@ -192,3 +192,56 @@ describe("a proposal held by its eval", () => {
     expect(el.textContent).toContain("Accepted over its eval: “read the diff by hand”.");
   });
 });
+
+/** HOW-100: an accepted proposal shows outcomes by version over clean runs, with n and intervals */
+describe("since accept", () => {
+  const version = (v: number, extra: object) => ({
+    version: v, accepted_at: null, runs: 0, pending: 0, clean_runs: 0, unknown: 0, intervened: 0,
+    intervened_by: { steered: 0, jumped: 0, replied: 0, waived: 0, infrastructure: 0 },
+    success: { k: 0, n: 0, ci95: null }, loops: { n: 0, mean: null, ci95: null }, cost: { n: 0, mean: null, ci95: null, median: null, partial: 0 },
+    ...extra,
+  });
+  function serveWith(proposal: ProposalView, byVersion: unknown) {
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const body = url.includes("/by-version") ? byVersion : [proposal];
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+  }
+
+  test("each version from the base on, with n, the interval, and what was left out", async () => {
+    serveWith({ ...PROPOSAL, status: "accepted", accepted_at: "2026-12-01T00:00:00Z", current_version: 3 }, {
+      id: "delivery.publish",
+      versions: [
+        version(1, { runs: 9, clean_runs: 9, success: { k: 9, n: 9, ci95: [0.7, 1] } }),
+        version(2, { runs: 4, clean_runs: 3, unknown: 1, success: { k: 2, n: 3, ci95: [0.21, 0.94] }, loops: { n: 3, mean: 0.67, ci95: [0, 1.33] } }),
+        version(3, {
+          accepted_at: "2026-12-01T00:00:00Z", runs: 5, clean_runs: 2, intervened: 2, pending: 1,
+          intervened_by: { steered: 1, jumped: 0, replied: 1, waived: 0, infrastructure: 0 },
+          success: { k: 2, n: 2, ci95: [0.34, 1] }, cost: { n: 1, mean: 0.5, ci95: [0.5, 0.5], median: 0.5, partial: 1 },
+        }),
+      ],
+    });
+    const el = await render("delivery.publish-v3.md");
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const panel = el.querySelector('[data-slot="since-accept"]')!;
+    expect(panel).toBeTruthy();
+    const rows = [...panel.querySelectorAll('[data-slot="since-accept-version"]')].map((r) => r.textContent ?? "");
+    expect(rows).toHaveLength(2); // v1 predates the base this proposal was drafted on
+    expect(rows[0]).toContain("v2 — before it");
+    expect(rows[0]).toContain("2/3 clean runs succeeded (95% CI 21%–94%)");
+    expect(rows[0]).toContain("0.67 extra visits per run");
+    expect(rows[0]).toContain("1 from before HOW-100, so unknown whether anyone intervened");
+    expect(rows[1]).toContain("v3 — this proposal");
+    expect(rows[1]).toContain("left out: 2 rescued (1 steered, 1 replied); 1 still running");
+    expect(rows[1]).toContain("+1 with incomplete cost, not averaged in");
+  });
+
+  test("a pending proposal shows the current version as its baseline", async () => {
+    serveWith(PROPOSAL, { id: "delivery.publish", versions: [version(2, { runs: 1, clean_runs: 1, success: { k: 1, n: 1, ci95: [0.21, 1] } })] });
+    const el = await render("delivery.publish-v3.md");
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(el.textContent).toContain("The version it would replace");
+    expect(el.querySelector('[data-slot="since-accept-version"]')!.textContent).toContain("v2 — current");
+  });
+});

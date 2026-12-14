@@ -10,7 +10,7 @@ import { EventLog, readLog } from "../log/write";
 import { PromptStore, PromptStoreError } from "./store";
 import {
   appendFeedback, outcomeRows, promptDetail, promptHistory, promptSummaries,
-  readFeedback, reconstructRender, repoRoot, scanRuns,
+  readFeedback, reconstructRender, repoRoot, scanRuns, renderVersionKey, versionOutcomes, acceptedVersions,
 } from "./library";
 import { listProposals, stampEval, viewProposal, evalCaseFor } from "./proposals";
 
@@ -201,7 +201,7 @@ describe("outcome rows (A5.3 join by rendered_hash)", () => {
     log.append({ type: "run-started", graph: "mini", inputs: {}, pinned_prompts: { work: 3 } as never });
     log.append({ type: "prompt-rendered", node: "work", visit: 1, prompt: "work" as never, prompt_version: 3, rendered_hash: "h1", context_read: {} });
     const summaries = promptSummaries(paths(root, runsDir), [miniGraph()], new PromptStore(join(root, "prompts")));
-    expect(summaries.find((s) => s.id === "work")!.outcomes).toEqual({ renders: 1, success: 0, failed: 0, aborted: 0, pending: 1, indirect: 0 });
+    expect(summaries.find((s) => s.id === "work")!.outcomes).toEqual({ renders: 1, success: 0, failed: 0, aborted: 0, pending: 1, indirect: 0, clean_success: 0, clean_ended: 0, unknown_clean: 0 });
   });
 
   test("a corrupt run log does not take the library down", () => {
@@ -586,5 +586,86 @@ describe("proposal review (D7 staleness, evidence, eval)", () => {
   test("evalCaseFor finds the authored case for delivery.publish and nothing for others", () => {
     expect(evalCaseFor("delivery.publish", repoRoot())).toBe("reviser/eval/delivery-publish.eval.ts");
     expect(evalCaseFor("doc.outline", repoRoot())).toBeNull();
+  });
+});
+
+
+// ---- HOW-100: clean runs only, feedback by version, outcomes by version ------------------
+
+describe("HOW-100: a rescued run is never scored for the prompt", () => {
+  /** a hand-written run log: `work` rendered at `version` over `visits` visits, then the terminal */
+  function writeRun(runsDir: string, id: string, opts: { version: number; visits?: number; outcome?: "success" | "failed"; interventions?: string[] | "absent"; cost?: number | "partial" }) {
+    const log = new EventLog(join(runsDir, id, "run.jsonl"));
+    log.append({ type: "run-started", graph: "mini", inputs: {}, pinned_prompts: { work: opts.version } as never });
+    const visits = opts.visits ?? 1;
+    for (let v = 1; v <= visits; v++) {
+      log.append({ type: "prompt-rendered", node: "work", visit: v, prompt: "work" as never, prompt_version: opts.version, rendered_hash: `${id}-h${v}`, context_read: {} });
+      if (opts.cost !== undefined)
+        log.append({ type: "turn-finalized", node: "work", visit: v, turn: 1, usage: opts.cost === "partial" ? { cost_source: "unpriced", output_tokens: 1 } : { cost_usd: opts.cost / visits, cost_source: "reported" } } as never);
+    }
+    if (opts.outcome)
+      log.append({
+        type: "prompt-outcome", rendered_hash: `${id}-h${visits}`, node: "work", visit: visits, terminal_outcome: opts.outcome,
+        ...(opts.interventions === "absent" ? {} : { interventions: (opts.interventions ?? []) as never }),
+      });
+  }
+
+  test("outcome rows say clean / intervened / unknown, and the clean tally ignores the last two", () => {
+    const runsDir = mkdtempSync(join(tmpdir(), "howdah-runs-"));
+    writeRun(runsDir, "clean", { version: 3, outcome: "success" });
+    writeRun(runsDir, "rescued", { version: 3, outcome: "success", interventions: ["jumped"] });
+    writeRun(runsDir, "old", { version: 3, outcome: "success", interventions: "absent" });
+    const rows = outcomeRows(scanRuns(runsDir), "work");
+    expect(Object.fromEntries(rows.map((r) => [r.run, r.clean]))).toEqual({ clean: true, rescued: false, old: null });
+    const root = fakeRepo();
+    const s = promptSummaries(paths(root, runsDir), [miniGraph()], new PromptStore(join(root, "prompts"))).find((x) => x.id === "work")!;
+    expect(s.outcomes).toMatchObject({ success: 3, clean_success: 1, clean_ended: 1, unknown_clean: 1 });
+  });
+
+  test("versionOutcomes counts clean runs only, with n, Wilson and bootstrap intervals, and says what it left out", () => {
+    const runsDir = mkdtempSync(join(tmpdir(), "howdah-runs-"));
+    writeRun(runsDir, "a", { version: 3, outcome: "success", visits: 1, cost: 1 });
+    writeRun(runsDir, "b", { version: 3, outcome: "failed", visits: 3, cost: 3 });
+    writeRun(runsDir, "c", { version: 4, outcome: "success", visits: 1, cost: 0.5 });
+    writeRun(runsDir, "d", { version: 4, outcome: "success", visits: 2, cost: "partial" });
+    writeRun(runsDir, "e", { version: 4, outcome: "success", interventions: ["steered", "replied"] });
+    writeRun(runsDir, "f", { version: 4, outcome: "success", interventions: "absent" });
+    writeRun(runsDir, "g", { version: 4 }); // still going
+    const out = versionOutcomes(scanRuns(runsDir), "work", new Map([[4, "2026-12-01T00:00:00Z"]]));
+    expect(out.versions.map((v) => v.version)).toEqual([3, 4]);
+    const [v3, v4] = out.versions as [any, any];
+    expect(v3).toMatchObject({ accepted_at: null, runs: 2, clean_runs: 2, success: { k: 1, n: 2 }, loops: { n: 2, mean: 1 }, cost: { n: 2, mean: 2, median: 2, partial: 0 } });
+    expect(v3.success.ci95[0]).toBeGreaterThan(0);
+    expect(v3.success.ci95[1]).toBeLessThan(1);
+    expect(v4).toMatchObject({ accepted_at: "2026-12-01T00:00:00Z", runs: 5, pending: 1, clean_runs: 2, unknown: 1, intervened: 1, success: { k: 2, n: 2 } });
+    expect(v4.intervened_by).toMatchObject({ steered: 1, replied: 1, jumped: 0 });
+    expect(v4.loops).toMatchObject({ n: 2, mean: 0.5 });
+    expect(v4.cost).toMatchObject({ n: 1, mean: 0.5, partial: 1 }); // a partial cost is counted, never averaged in
+  });
+
+  test("feedback is tied to its version at filing, and to its render when legacy; addressed only by an ACCEPTED proposal", async () => {
+    const root = fakeRepo();
+    const runsDir = mkdtempSync(join(tmpdir(), "howdah-runs-"));
+    await realRun(runsDir, "run-a", join(root, "prompts"));
+    const hash = (readLog(join(runsDir, "run-a", "run.jsonl")).find((e) => e.type === "prompt-rendered" && e.node === "work") as { rendered_hash: string }).rendered_hash;
+    expect(renderVersionKey(runsDir, "run-a", hash)).toBe("work v3");
+    expect(renderVersionKey(runsDir, "run-a", "nope")).toBeUndefined();
+    expect(renderVersionKey(runsDir, "../etc", hash)).toBeUndefined();
+    const fb = join(root, "feedback");
+    appendFeedback(fb, "work", { run: "run-a", node: "work", visit: 1, note: "filed", verdict: "reject", rendered_hash: hash, version_key: "work v3" });
+    // a legacy line: no version_key on disk, joined through the render
+    writeFileSync(join(fb, "work.jsonl"), readFileSync(join(fb, "work.jsonl"), "utf8") + JSON.stringify({ run: "run-a", node: "work", visit: 1, at: "t", note: "legacy", verdict: "reject", rendered_hash: hash }) + "\n" + JSON.stringify({ run: "gone", node: "work", visit: 1, at: "t", note: "orphan", verdict: "reject", rendered_hash: "zz" }) + "\n");
+    expect(readFeedback(fb, "work")[0]!.version_key).toBe("work v3");
+    const key = `run-a:work@1:${hash}`;
+    writeFileSync(join(root, "reviser", "proposals", "work.v4.proposal.md"), `---\nid: work\nbase_version: 3\nproposed_version: 4\nfeedback_from: ${JSON.stringify([key])}\nstatus: accepted\naccepted_at: 2026-12-02T00:00:00Z\n---\nnew\n`);
+    writeFileSync(join(root, "reviser", "proposals", "work.v5.proposal.md"), `---\nid: work\nbase_version: 4\nproposed_version: 5\nfeedback_from: ${JSON.stringify(["gone:work@1:zz"])}\nstatus: rejected\n---\nnew\n`);
+    const d = promptDetail(paths(root, runsDir), [miniGraph()], "work", new PromptStore(join(root, "prompts")));
+    const by = Object.fromEntries(d.feedback_entries.map((f) => [f.note, f]));
+    expect(by.filed!.version_key).toBe("work v3");
+    expect(by.legacy!.version_key).toBe("work v3");
+    expect(by.orphan!.version_key).toBeUndefined();
+    expect(by.filed!.addressed_by).toMatchObject({ proposed_version: 4, accepted_at: "2026-12-02T00:00:00Z" });
+    expect(by.orphan!.addressed_by).toBeUndefined(); // listed only by a REJECTED proposal
+    expect(acceptedVersions(join(root, "reviser", "proposals"), "work")).toEqual(new Map([[4, "2026-12-02T00:00:00Z"]]));
   });
 });

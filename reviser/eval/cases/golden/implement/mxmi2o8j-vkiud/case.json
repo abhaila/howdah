@@ -1,0 +1,38 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-99: accepting a prompt proposal ignores its eval, and the reviser never reads rejections",
+    "work": "Linear ticket HOW-99 (https://linear.app/<workspace>/issue/HOW-99). Read it in full with the Linear tools; its Problem/Fix/Done-when (or Acceptance) is the definition of done. Put \"HOW-99\" in the PR title.\n\nTests must use a temp repoRoot (ServerOpts.repoRoot) and never accept/reject real proposals under reviser/proposals/ or touch real prompts/ — accepting in a test mutates the repo (CLAUDE.md Web app section). The override must be an explicit action with a recorded reason, the same guard in CLI (prompts/proposals.ts accept) and UI. No eval may spend tokens in tests (HOWDAH_STUB=1). Do not accept or reject any existing proposal as part of this work.\n\nOther runs build in parallel tonight (Feature Review tab HOW-116 in web/app/feature + Where-lens fold; co-pilot engine HOW-125 in engine/run.ts, engine/replay.ts, core/template.ts, engine/attention.ts, engine/control.ts, the claude/codex ask paths). Stay out of those areas unless the ticket requires it, and keep the diff focused so merges stay clean.\n\nDo not edit anything under .github/workflows/: the gh login cannot push workflow changes (no 'workflow' scope), so such a branch cannot be published. If CI wiring is needed, put the exact snippet in the PR description under 'CI wiring left for the operator'.\n\nFollow CLAUDE.md's load-bearing invariants. If the ticket is too big for one PR, deliver the smallest complete slice that meets \"Done when\", and list what is left in the PR description under \"Not done here\"."
+  },
+  "repo": {
+    "sha": "a20a7c055523864fedb28fac9c9466b833a1d46c",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./prompts/includes.test.ts ./prompts/library.test.ts ./prompts/proposal-eval-gate.test.ts ./prompts/store.test.ts ./reviser/eval/ab.test.ts ./reviser/revise.test.ts ./web/app/proposals.test.tsx ./web/web.test.ts",
+    "fromCommit": {
+      "sha": "d6f50a35ba6ee6d3882e1efee8d73e1239da8741",
+      "paths": [
+        "prompts/includes.test.ts",
+        "prompts/library.test.ts",
+        "prompts/proposal-eval-gate.test.ts",
+        "prompts/store.test.ts",
+        "reviser/eval/ab.test.ts",
+        "reviser/revise.test.ts",
+        "web/app/proposals.test.tsx",
+        "web/web.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxmi2o8j-vkiud",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #84, commit d6f50a35ba6e), run against the agent's tree",
+  "split": "train"
+}

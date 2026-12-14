@@ -1,0 +1,40 @@
+{
+  "graph": "eval-implement",
+  "inputs": {
+    "goal": "HOW-86: Make reviewers independent of the author and check command evidence against tool calls",
+    "work": "Linear ticket HOW-86: Make reviewers independent of the author and check command evidence against tool calls (https://linear.app/<workspace>/issue/how-86). Put \"HOW-86\" in the PR title and link the ticket in the PR body.\n\n## Problem\n\n* By default, reviewer nodes use the same harness and model as the author. A run-level override applies one harness to every node, the reviewers too.\n* A \"command\" criterion passes on any two non-empty strings, a command and an output. Nothing compares them with the evaluator's recorded tool calls.\n* When the ticket has no checkboxes, the criteria come from the author's own plan.\n\n## Risk\n\nThe reviewer shares the author's blind spots, and the evidence can be invented.\n\n## Fix\n\n1. Default reviewer nodes to a different model family from the author, for example codex reviewing claude. Make it configurable, on by default when both harnesses are set up. When only one harness is set up, keep today's behaviour (do not fall back to a harness that is not set up).\n2. Accept a \"command\" row only when its command and output match a tool call in the evaluator's transcript.\n3. Write criteria from the ticket before the plan exists.\n\n## Done when\n\n* A test shows a \"command\" row with output not in the transcript is refused.\n* Reviewer nodes resolve to a different harness when two are available.\n\n## Agent notes\n\n* `engine/run.ts`: harness resolution layers.\n* `core/acceptance.ts`: command evidence check.\n* Related: HOW-76 and HOW-77 (harness setup and the fallback chain).\n* Line numbers from the original ticket have moved; search by name."
+  },
+  "repo": {
+    "sha": "52e992ee22ad9d124754943101a2b1e7e8f9fe8d",
+    "verifyCommand": "bun install --frozen-lockfile && bun run check && HOWDAH_HOME=$(mktemp -d) HOWDAH_STUB=1 bun test"
+  },
+  "graphFile": "../_shared/graph.ts.tmpl",
+  "oracle": {
+    "kind": "command",
+    "run": "bun install --frozen-lockfile >/dev/null 2>&1; HOWDAH_STUB=1 HOWDAH_HOME=$(mktemp -d) bun test ./adapter/tools.test.ts ./core/acceptance.test.ts ./engine/executors/acceptance-outputs.test.ts ./engine/executors/verify.test.ts ./engine/reviewer-harness.test.ts ./graphs/implement-slice.test.ts ./graphs/implement-ticket.test.ts ./graphs/spec-equivalence.test.ts ./prompts/ticket-acceptance.test.ts ./reviser/skeptical-evaluator.test.ts",
+    "fromCommit": {
+      "sha": "bc9d9dfcc18868833db2a68e5cd494d10d4e2ded",
+      "paths": [
+        "adapter/tools.test.ts",
+        "core/acceptance.test.ts",
+        "engine/executors/acceptance-outputs.test.ts",
+        "engine/executors/verify.test.ts",
+        "engine/reviewer-harness.test.ts",
+        "graphs/implement-slice.test.ts",
+        "graphs/implement-ticket.test.ts",
+        "graphs/spec-equivalence.test.ts",
+        "prompts/ticket-acceptance.test.ts",
+        "reviser/skeptical-evaluator.test.ts"
+      ]
+    },
+    "timeoutMs": 1200000
+  },
+  "source": {
+    "run": "implement-ticket-mxlooc07",
+    "node": "implementation.implement",
+    "visit": 1,
+    "failure": "review rejected @1; CONFLICTS @1"
+  },
+  "oracle_source": "the tests of the human-merged change (PR #60, commit bc9d9dfcc188), run against the agent's tree",
+  "split": "train"
+}
