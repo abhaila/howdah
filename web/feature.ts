@@ -61,6 +61,8 @@ import { parkSummary } from "../core/park-summary";
 import { deriveContextTable, deriveStatus } from "./derive";
 import { COPILOT_GRAPH, parseCopilotRunId } from "../core/copilot";
 import { copilotView, pressCopilot, type CopilotView } from "./copilot";
+import { flowViews, flowWorkspaces, runFlow, saveFlow, type FlowDeps, type FlowView } from "./feature-flows";
+import { QA_FLOW_GRAPH } from "../graphs/qa-flow";
 
 // ---------------------------------------------------------------------------------------
 // paths
@@ -685,6 +687,10 @@ export interface FeatureView {
   where: WhereView | null;
   /** HOW-126: the co-pilot (web/copilot.ts), or null before the first Question my drawing */
   copilot: CopilotView | null;
+  /** HOW-117: the Proof lens — each flow with its latest qa-flow run and that run's verdicts */
+  flows: FlowView[];
+  /** HOW-117 (R15): the feature's own workspaces a flow may be checked in (registered repos) */
+  flowWorkspaces: string[];
 }
 
 /** a rectangle in SCENE coordinates; the canvas host converts it with its own scroll and zoom */
@@ -810,10 +816,12 @@ export function listFeatures(ctx: FeatureCtx): FeatureSummary[] {
     if (!featureExists(ctx.featuresDir, id)) continue;
     const state = foldFeature(readFeatureEvents(ctx.featuresDir, id));
     const runs = featureRuns(ctx, id);
+    // HOW-117: a qa-flow run is proof, not a build — it counts as waiting, never toward the phase or drift
+    const builds = runs.filter(isBuild);
     out.push({
-      id, name: state.name || id, phase: phaseOf(state, runs), workspaces: state.workspaces,
+      id, name: state.name || id, phase: phaseOf(state, builds), workspaces: state.workspaces,
       rollup: rollupStatus(runs.map((r) => r.status)), waiting: runs.filter((r) => r.status === "needs-input").length,
-      updated: state.updated, closed: state.closed, drift: state.revisions.length > 0 ? driftCount(whereFold(state.revisions, whereChildren(ctx, runs))) : null,
+      updated: state.updated, closed: state.closed, drift: state.revisions.length > 0 ? driftCount(whereFold(state.revisions, whereChildren(ctx, builds))) : null,
     });
   }
   return sortFeatures(out);
@@ -827,11 +835,16 @@ export function sortFeatures<T extends Pick<FeatureSummary, "closed" | "waiting"
     || (b.updated ?? "").localeCompare(a.updated ?? ""));
 }
 
+/** HOW-117: a run that builds the feature — every feature run but a qa-flow check of one of its flows */
+const isBuild = (r: { graph: string }) => r.graph !== QA_FLOW_GRAPH;
+
 export function featureView(ctx: FeatureCtx, id: string): FeatureView {
   const state = foldFeature(readFeatureEvents(ctx.featuresDir, id));
   const { scene, error } = sceneOf(ctx.featuresDir, id, state.latestScene);
   const picture = resolvePicture(state, scene);
-  const runs = byUrgency(featureRuns(ctx, id));
+  const all = featureRuns(ctx, id);
+  // HOW-117: qa-flow runs are the Proof lens's; Build, the phase and the Where lens see builds only
+  const runs = byUrgency(all.filter(isBuild));
   const rev = latestRevision(state);
   const known = new Set(state.boxes.map((b) => b.slug));
   const boxNames = new Map<string, string>([...(rev?.boxes ?? []), ...state.boxes].map((b) => [b.slug, b.name]));
@@ -857,6 +870,8 @@ export function featureView(ctx: FeatureCtx, id: string): FeatureView {
     planAsk: launch?.state === "launched" ? planAsk(ctx.runsDir, launch.run_id) : null,
     where: rev ? whereView(ctx, id, state, runs) : null,
     copilot: copilotView(ctx, id),
+    flows: flowViews(state.flows, all, ctx.runsDir, firstLine),
+    flowWorkspaces: flowWorkspaces(state.workspaces, (ctx.repoNames ?? ctx.workspaceNames)()),
   };
 }
 
@@ -1018,6 +1033,14 @@ const launchCtxOf = (ctx: FeatureCtx): LaunchCtx => ({
   featuresDir: ctx.featuresDir, runsDir: ctx.runsDir, repoNames: ctx.repoNames ?? ctx.workspaceNames, ...(ctx.spawnRun ? { spawnRun: ctx.spawnRun } : {}),
 });
 
+/** HOW-117: what web/feature-flows.ts needs — this file's lock-held writer, the registry and the spawn seam */
+const flowDepsOf = (ctx: FeatureCtx, id: string): FlowDeps => ({
+  featuresDir: ctx.featuresDir, runsDir: ctx.runsDir, repoNames: ctx.repoNames ?? ctx.workspaceNames,
+  spawnRun: ctx.spawnRun ?? defaultSpawn,
+  decide: (build) => decide(ctx.featuresDir, id, ({ state }) => build(state) as Decision),
+  readState: () => foldFeature(readFeatureEvents(ctx.featuresDir, id)),
+});
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const respond = (r: RouteResult) => json(r.body, r.status);
@@ -1081,6 +1104,10 @@ export async function handleFeatureRoute(req: Request, url: URL, ctx: FeatureCtx
   if (sub === "launch") return respond(claimAndLaunchPlan(launchCtxOf(ctx), id, { retry: b.retry === true }));
   // HOW-126 (D3, D7): Question my drawing, Send and Skip — the one way in to the co-pilot
   if (sub === "copilot") return respond(pressCopilot(ctx, id, b));
+  // HOW-117 (FC-8): the Proof lens — save a flow, and check one with a qa-flow run
+  if (sub === "flows") return respond(saveFlow(flowDepsOf(ctx, id), b));
+  const fm = sub.match(/^flows\/([^/]+)\/run$/);
+  if (fm) return respond(runFlow(flowDepsOf(ctx, id), id, decodeURIComponent(fm[1]!), b));
   if (sub === "close") return respond(closeFeature(dir, id));
   if (sub === "reopen") return respond(reopenFeature(dir, id));
   return json({ error: "unknown feature route" }, 404);

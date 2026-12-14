@@ -5,7 +5,11 @@
  *
  *   navigate · click · type · read_page · screenshot · read_network
  *
- *   bun engine/executors/qa-browser-mcp.ts --out <dir> [--browser <chrome-headless-shell>]
+ *   bun engine/executors/qa-browser-mcp.ts --out <dir> [--base <url>] [--browser <chrome-headless-shell>]
+ *
+ * HOW-117: `--base` is the preview qa.ts started. With it, `navigate` takes a PATH, resolved
+ * against the base, and refuses any other origin — the agent can reach the preview and nothing
+ * else (R15: the target is the operator's own registered workspace).
  *
  * Why by hand: it is the candidate the spike measured against Chrome DevTools MCP
  * (docs/designs/feature-canvas-s2.md). The MCP stdio transport is newline-delimited JSON-RPC 2.0
@@ -36,8 +40,8 @@ interface ToolDef {
 }
 
 export const QA_BROWSER_TOOLS: ToolDef[] = [
-  { name: "navigate", description: "Open a URL in the browser and wait for it to render. Returns the page title and any console errors.",
-    inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
+  { name: "navigate", description: "Open a page of the app under test and wait for it to render. Give a path such as /runs (it is opened on the app's own address). Returns the page title and any console errors.",
+    inputSchema: { type: "object", properties: { url: { type: "string", description: "a path such as /runs, or a full URL on the app's own address" } }, required: ["url"] } },
   { name: "click", description: "Click an element, found by its visible text (preferred) or a CSS selector. Waits briefly for the page to react.",
     inputSchema: { type: "object", properties: { text: { type: "string", description: "visible text of the element, e.g. a button or link label" }, selector: { type: "string" } } } },
   { name: "type", description: "Focus an input found by CSS selector (or by its label/placeholder text) and type text into it.",
@@ -93,6 +97,25 @@ const READ_PAGE = `(() => {
 export interface QaBrowserOpts {
   outDir: string;
   browser: string | null;
+  /** HOW-117: the app under test; navigate resolves paths against it and refuses other origins */
+  base?: string;
+}
+
+/**
+ * HOW-117: where `navigate` may go. With no base, any http(s) URL (the spike's behaviour). With a
+ * base, a path is resolved against it and a URL must be on the base's own origin.
+ */
+export function resolveNavigation(target: string, base: string | undefined): string {
+  const t = target.trim();
+  if (!base) {
+    if (!/^https?:\/\//.test(t)) throw new Error(`navigate takes an http(s) URL (got "${t}")`);
+    return t;
+  }
+  const origin = new URL(base).origin;
+  let url: URL;
+  try { url = new URL(t, origin); } catch { throw new Error(`navigate cannot read "${t}" as a path or URL`); }
+  if (url.origin !== origin) throw new Error(`navigate only opens the app under test (${origin}); "${t}" is elsewhere — give a path such as /runs`);
+  return url.toString();
 }
 
 interface NetEntry { id: string; method: string; url: string; status?: number; type?: string; failed?: string }
@@ -138,8 +161,7 @@ export class QaBrowser {
   async call(name: string, args: Record<string, unknown>): Promise<string> {
     switch (name) {
       case "navigate": {
-        const url = String(args.url ?? "");
-        if (!/^https?:\/\//.test(url)) throw new Error(`navigate takes an http(s) URL (got "${url}")`);
+        const url = resolveNavigation(String(args.url ?? ""), this.opts.base);
         const page = await this.ensurePage();
         const { errors } = await page.visit(url, { renderWaitMs: 800 });
         const title = await this.evaluate<string>("document.title");
@@ -245,7 +267,8 @@ async function main(): Promise<void> {
     process.stderr.write("qa-browser-mcp: --out <dir> is required (screenshots go to the run dir, never the worktree)\n");
     process.exit(2);
   }
-  const browser = new QaBrowser({ outDir, browser: argValue(argv, "--browser") ?? findHeadlessBrowser() });
+  const base = argValue(argv, "--base");
+  const browser = new QaBrowser({ outDir, browser: argValue(argv, "--browser") ?? findHeadlessBrowser(), ...(base ? { base } : {}) });
   const log = join(outDir, "mcp.log");
   let shuttingDown: Promise<void> | null = null;
   const shutdown = () => (shuttingDown ??= browser.close().finally(() => process.exit(0)));

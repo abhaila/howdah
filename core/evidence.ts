@@ -83,6 +83,12 @@ export interface PreviewContract {
   readyWhen?: string;
   /** the fixed pause after DOM-ready (and `readyWhen`) before a capture; default 1500ms */
   renderWaitMs?: number;
+  /**
+   * HOW-117 (R14): how long a QA visit (engine/executors/qa.ts) waits for this preview to answer
+   * before it reports not-checked. Default 60s (core/qa.ts QA_READY_TIMEOUT_MS), from S2's
+   * measured boots; `workspace preview <name> … --qa-ready-timeout <ms>` sets it.
+   */
+  qaReadyTimeoutMs?: number;
 }
 
 /** a file name for a captured path: "/" → "index", "/run/x?y" → "run-x-y" */

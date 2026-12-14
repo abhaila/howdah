@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findHeadlessBrowser } from "./cdp";
+import { resolveNavigation } from "./qa-browser-mcp";
 
 const BROWSER = findHeadlessBrowser();
 
@@ -103,4 +104,56 @@ describe("qa-browser-mcp", () => {
     expect(await p.exited).toBe(2);
     expect(await new Response(p.stderr).text()).toContain("--out <dir> is required");
   });
+});
+
+describe("HOW-117: --base keeps the agent on the app under test", () => {
+  test("a path resolves against the base; a full URL on the same origin is fine", () => {
+    expect(resolveNavigation("/runs", "http://127.0.0.1:4800")).toBe("http://127.0.0.1:4800/runs");
+    expect(resolveNavigation("runs/x?y=1", "http://127.0.0.1:4800/")).toBe("http://127.0.0.1:4800/runs/x?y=1");
+    expect(resolveNavigation("http://127.0.0.1:4800/a", "http://127.0.0.1:4800")).toBe("http://127.0.0.1:4800/a");
+  });
+  test("any other origin is refused", () => {
+    for (const t of ["https://example.com/", "http://127.0.0.1:4801/", "//evil.test/x", "file:///etc/passwd"])
+      expect(() => resolveNavigation(t, "http://127.0.0.1:4800")).toThrow(/only opens the app under test/);
+  });
+  test("with no base, the spike's rule: an http(s) URL only", () => {
+    expect(resolveNavigation("https://example.com", undefined)).toBe("https://example.com");
+    expect(() => resolveNavigation("/runs", undefined)).toThrow(/http\(s\) URL/);
+  });
+  // The origin check runs BEFORE the browser is opened, so the refusal is proved over real stdio
+  // on every machine; with no browser the path navigate gets past it and fails only for want of one.
+  test("over stdio: navigate by path with --base, refused off it", async () => {
+    const out = mkdtempSync(join(tmpdir(), "howdah-qa-mcp-base-"));
+    const argv = ["bun", join(import.meta.dir, "qa-browser-mcp.ts"), "--out", out, "--base", `http://127.0.0.1:${page.port}`, ...(BROWSER ? ["--browser", BROWSER] : [])];
+    const proc = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    const lines: any[] = [];
+    const reader = (async () => {
+      const dec = new TextDecoder();
+      let buf = "";
+      for await (const c of proc.stdout) {
+        buf += dec.decode(c, { stream: true });
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) { lines.push(JSON.parse(buf.slice(0, nl))); buf = buf.slice(nl + 1); }
+      }
+    })();
+    const send = (id: number, name: string, args: unknown) => { proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) + "\n"); proc.stdin.flush(); };
+    send(1, "navigate", { url: "/" });
+    send(2, "navigate", { url: "https://example.com/" });
+    const deadline = Date.now() + 30_000;
+    while (lines.length < 2 && Date.now() < deadline) await Bun.sleep(50);
+    proc.stdin.end();
+    await proc.exited;
+    await reader;
+    const byId = (id: number) => lines.find((l) => l.id === id);
+    expect(byId(2).result.isError).toBe(true);
+    expect(byId(2).result.content[0].text).toMatch(/only opens the app under test/);
+    const home = byId(1).result.content[0].text as string;
+    expect(home).not.toMatch(/only opens the app under test/);
+    if (BROWSER) {
+      expect(byId(1).result.isError).toBeUndefined();
+      expect(home).toContain("QA fixture");
+    } else {
+      expect(home).toMatch(/no headless browser/);
+    }
+  }, 40_000);
 });

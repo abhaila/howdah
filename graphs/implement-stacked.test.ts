@@ -70,7 +70,8 @@ describe("implement-stacked is implement-ticket, stacked — never a silent fork
 
   test("publish is stacked.publish, and probe_pr ignores dependency PRs and reports approval", () => {
     const d = implementStacked.def;
-    expect(d.nodes["delivery.publish"]).toMatchObject({ prompt: "stacked.publish", maxVisits: 5 });
+    // HOW-117: the QA copy of stacked.publish, carrying the "QA run by this PR" section
+    expect(d.nodes["delivery.publish"]).toMatchObject({ prompt: "stacked.publish_qa", maxVisits: 5 });
     // HOW-72: publish is not gated on the criteria — it discloses them instead
     expect(d.nodes["delivery.publish"]).not.toHaveProperty("requiresAcceptance");
     expect((d.nodes["delivery.publish"] as { reads: string[] }).reads).toEqual(expect.arrayContaining(["deps.base", "deps.prs"]));

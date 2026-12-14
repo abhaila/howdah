@@ -652,7 +652,8 @@ export function deriveDetail(
       const result = asEvidenceResult(e.writes[EVIDENCE_KEY]);
       return result ? [{ node: e.node, visit: e.visit, at: e.ts, result }] : [];
     }),
-    waiting: summary.status === "done" || summary.status === "failed-terminal" ? null : latestWaiting(events),
+    // HOW-117: a QA visit waiting for its workspace's lock says so in the same place
+    waiting: summary.status === "done" || summary.status === "failed-terminal" ? null : (summary.status === "running" ? latestQaWait(events) : null) ?? latestWaiting(events),
     last_agent_event_at: lastAgent?.ts ?? null,
     renders,
     outcomes: [...outcomesByHash(events).values()],
@@ -715,6 +716,25 @@ export interface LogRow {
 }
 
 /** HOW-57: the latest `deps.waiting` a step published, when it is non-empty (`""` means ready) */
+/** HOW-117: "waiting for QA on workspace howdah (held by run r-1)" — the timeline and the transcript say it the same way */
+export function qaWaitWords(e: Pick<Extract<LoggedEvent, { type: "qa-lock-waiting" }>, "workspace" | "holder_run" | "holder_pid">): string {
+  const by = e.holder_run ? `held by run ${e.holder_run}` : e.holder_pid !== undefined ? `held by pid ${e.holder_pid}` : "held by another run";
+  return `waiting for QA on workspace ${e.workspace} (${by})`;
+}
+
+/**
+ * HOW-117: a QA visit still waiting for its workspace's lock — the latest `qa-lock-waiting`, while
+ * nothing else of that node@visit has been logged after it (the executor logs the acquisition, and
+ * the turn follows). Null otherwise.
+ */
+export function latestQaWait(events: readonly LoggedEvent[]): string | null {
+  const at = events.findLastIndex((x) => x.type === "qa-lock-waiting");
+  const w = events[at];
+  if (w?.type !== "qa-lock-waiting") return null;
+  const moved = events.slice(at + 1).some((x) => (x as { node?: unknown }).node === w.node && (x as { visit?: unknown }).visit === w.visit);
+  return moved ? null : qaWaitWords(w);
+}
+
 export function latestWaiting(events: readonly LoggedEvent[]): string | null {
   const e = events.findLast((x) => x.type === "node-finished" && x.status === "succeeded" && "deps.waiting" in x.writes);
   const v = e?.type === "node-finished" ? e.writes["deps.waiting"] : undefined;
@@ -823,6 +843,8 @@ export function deriveLogRows(events: LoggedEvent[]): LogRow[] {
       case "fallback-skipped":
         return { ...base, ...at(e.node, e.visit), kind: "engine", depth: 0,
           summary: `fallback skipped ${e.harness} · not set up on this machine (retrying off ${e.from})` };
+      case "qa-lock-waiting":
+        return { ...base, ...at(e.node, e.visit), kind: "engine", depth: 1, summary: qaWaitWords(e) };
       case "stuck-warning":
         return { ...base, ...at(e.node, e.visit), kind: "attention", depth: 1,
           summary: `stuck? ${e.tool_name} ×${e.count} with identical arguments${e.failing ? ` · failing ×${e.failing}` : ""}${e.reminded ? " · reminded" : ""} · ${e.input_summary.slice(0, 160)}` };

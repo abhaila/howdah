@@ -15,6 +15,7 @@ import { research } from "./research";
 import { quickTask } from "./quick-task";
 import { draftGraph } from "./draft-graph";
 import { questionFeature } from "./question-feature";
+import { qaFlow } from "./qa-flow";
 
 export const GRAPHS: Record<string, Graph<any>> = {
   [implementTicket.def.name]: implementTicket,
@@ -28,6 +29,8 @@ export const GRAPHS: Record<string, Graph<any>> = {
   [quickTask.def.name]: quickTask,
   [draftGraph.def.name]: draftGraph,
   [questionFeature.def.name]: questionFeature,
+  // HOW-117: check one feature flow — launched from a feature's Review tab (Proof lens)
+  [qaFlow.def.name]: qaFlow,
 };
 
 for (const g of Object.values(GRAPHS)) g.validateOrThrow();

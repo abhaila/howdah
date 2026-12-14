@@ -6,6 +6,7 @@ export type PromptId =
   | "delivery.address_reviews"
   | "delivery.fix_ci"
   | "delivery.publish"
+  | "delivery.publish_qa"
   | "delivery.resolve_conflicts"
   | "delivery.review_repairs"
   | "delivery.revise_repairs"
@@ -24,6 +25,7 @@ export type PromptId =
   | "implementation.reproduce"
   | "plan.propose"
   | "plan.tickets"
+  | "qa.run"
   | "quick-task.work"
   | "report.compile"
   | "research.investigate"
@@ -42,10 +44,12 @@ export type PromptId =
   | "slice.review_repairs"
   | "slice.revise_repairs"
   | "stacked.publish"
+  | "stacked.publish_qa"
   | "stacked.resolve_restack"
   | "ticket.acceptance"
   | "ticket.criteria"
-  | "ticket.local_review";
+  | "ticket.local_review"
+  | "ticket.local_review_qa";
 
 export const PROMPT_IDS = [
   "checkout.pull_pr",
@@ -54,6 +58,7 @@ export const PROMPT_IDS = [
   "delivery.address_reviews",
   "delivery.fix_ci",
   "delivery.publish",
+  "delivery.publish_qa",
   "delivery.resolve_conflicts",
   "delivery.review_repairs",
   "delivery.revise_repairs",
@@ -72,6 +77,7 @@ export const PROMPT_IDS = [
   "implementation.reproduce",
   "plan.propose",
   "plan.tickets",
+  "qa.run",
   "quick-task.work",
   "report.compile",
   "research.investigate",
@@ -90,8 +96,10 @@ export const PROMPT_IDS = [
   "slice.review_repairs",
   "slice.revise_repairs",
   "stacked.publish",
+  "stacked.publish_qa",
   "stacked.resolve_restack",
   "ticket.acceptance",
   "ticket.criteria",
   "ticket.local_review",
+  "ticket.local_review_qa",
 ] as const;

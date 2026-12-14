@@ -58,6 +58,7 @@ import { AUTO_MERGE_BUILTIN, AUTO_MERGE_PRODUCES, AUTO_MERGE_READS } from "./aut
 import { FEATURE_CLAIM_BUILTIN, FEATURE_CLAIM_PRODUCES, FEATURE_CLAIM_READS } from "./feature";
 import { FEATURE_SCENE_BUILTIN, FEATURE_SCENE_PRODUCES, FEATURE_SCENE_READS } from "./copilot";
 import { ACCEPTANCE_KEY } from "./acceptance";
+import { QA_REPLAY_BUILTIN, QA_REPLAY_PRODUCES, QA_REPLAY_READS } from "./qa";
 
 export const SPEC_VERSION = 1;
 
@@ -243,6 +244,8 @@ export type NodeSpec =
       changesFiles?: false;
       /** the agent steps whose work this step reviews — it is briefed to judge only their diff (core/graph.ts) */
       reviewsWorkOf?: string[];
+      /** HOW-117: a QA step that drives the workspace's preview in a browser (core/graph.ts browser) */
+      browser?: true;
       config?: AgentConfig;
     })
   | (NodeBase & {
@@ -362,6 +365,8 @@ export const COMMAND_BUILTINS: Array<{ run: string; label: string; produces: str
   { run: REPAIR_CHECK_BUILTIN, label: "Check whether the repair changed anything", produces: [...REPAIR_CHECK_PRODUCES], reads: [...REPAIR_CHECK_READS] },
   // HOW-82: the forge's own auto-merge on default-branch PRs — what the publish agent used to do
   { run: AUTO_MERGE_BUILTIN, label: "Turn on the forge's auto-merge", produces: [...AUTO_MERGE_PRODUCES], reads: [...AUTO_MERGE_READS] },
+  // HOW-117 (FC-9): read the slice's QA case — not-checked when there is none, else hand it to qa.run
+  { run: QA_REPLAY_BUILTIN, label: "Check the QA case", produces: [...QA_REPLAY_PRODUCES], reads: [...QA_REPLAY_READS] },
   // HOW-115 (R18): a plan given a feature runs only if the feature's log claimed this run's id
   { run: FEATURE_CLAIM_BUILTIN, label: "Check this plan was launched from its feature", produces: [...FEATURE_CLAIM_PRODUCES], reads: [...FEATURE_CLAIM_READS] },
   // HOW-126 (CP-2): the co-pilot's drawing as text, its gaps and picture, and the question history
@@ -531,6 +536,7 @@ function compileNode(n: NodeSpec, scopes: Record<string, Scope>, fields: FieldSp
         ...(n.requiresAcceptance ? { requiresAcceptance: true as const } : {}),
         ...(n.changesFiles === false ? { changesFiles: false as const } : {}),
         ...(n.reviewsWorkOf?.length ? { reviewsWorkOf: [...n.reviewsWorkOf] } : {}),
+        ...(n.browser ? { browser: true as const } : {}),
         ...(n.config ?? {}),
         ...cls,
       };
@@ -1447,6 +1453,7 @@ function parseNode(v: unknown): NodeSpec | undefined {
         ...(v.requiresAcceptance === true ? { requiresAcceptance: true as const } : {}),
         ...(v.changesFiles === false ? { changesFiles: false as const } : {}),
         ...(strArray(v.reviewsWorkOf).length ? { reviewsWorkOf: strArray(v.reviewsWorkOf) } : {}),
+        ...(v.browser === true ? { browser: true as const } : {}),
         ...(config ? { config } : {}),
       };
     }
@@ -1763,6 +1770,13 @@ export function draftRuleProblems(
         });
     }
     if (n.kind !== "agent") continue;
+    // HOW-117: a browser step takes the workspace's QA lock and starts its preview — a draft may
+    // keep one its base already has, never add one
+    if (n.browser && !baseAgents.some((b) => b.id === n.id && b.browser))
+      out.push({
+        node: n.id, where: "steps",
+        message: `${who(n.id)} drives the workspace's running app in a browser. A drafted graph cannot add such a step — keep the base graph's QA step, or remove it.`,
+      });
     if (n.config !== undefined)
       out.push({
         node: n.id, where: "steps",

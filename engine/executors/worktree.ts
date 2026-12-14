@@ -52,6 +52,7 @@ import { repairStall, type RepairStall } from "../../core/repair-stall";
 import { isRepairCheckBuiltin, repairCheckBuiltinExecutor } from "./repair-check";
 import { featureClaimBuiltinExecutor, isFeatureClaimBuiltin, type FeatureClaimBuiltinOpts } from "./feature-claim";
 import { featureSceneBuiltinExecutor, isFeatureSceneBuiltin, type FeatureSceneBuiltinOpts } from "./feature-scene";
+import { isQaReplayBuiltin, qaReplayExecutor } from "./qa";
 import { graphsCatalogBuiltinExecutor, isGraphsCatalogBuiltin, type GraphsCatalogBuiltinOpts } from "./catalog";
 
 export { type WorktreeRecord, worktreeRecordPath, readWorktreeRecord, effectiveCwd } from "./worktree-record";
@@ -492,6 +493,7 @@ export function commandExecutor(opts: CommandExecutorOpts = {}): Executor {
   const autoMergeBuiltin = autoMergeBuiltinExecutor(opts.autoMerge);
   const featureClaimBuiltin = featureClaimBuiltinExecutor(opts.featureClaim);
   const featureSceneBuiltin = featureSceneBuiltinExecutor(opts.featureScene);
+  const qaReplayBuiltin = qaReplayExecutor();
   return async (args) => {
     const { nodeId, def, visit, cwd, log, reads } = args;
     if (def.kind !== "command") throw new Error("commandExecutor on non-command node");
@@ -520,6 +522,8 @@ export function commandExecutor(opts: CommandExecutorOpts = {}): Executor {
     if (isFeatureClaimBuiltin(def.run)) return featureClaimBuiltin(args);
     // HOW-126 (CP-2): `feature:scene` — the co-pilot's drawing and history, before every turn
     if (isFeatureSceneBuiltin(def.run)) return featureSceneBuiltin(args);
+    // HOW-117 (FC-9): `qa:replay` — not-checked without a case, else hand the case to qa.run
+    if (isQaReplayBuiltin(def.run)) return qaReplayBuiltin(args);
     const workDir = effectiveCwd(log.path, cwd);
     const declared = Object.keys(def.writes ?? {});
     let index = 0;

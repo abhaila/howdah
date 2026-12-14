@@ -427,6 +427,21 @@ export type RunEvent =
     }
   | {
       /**
+       * HOW-117 (R14): a QA visit (an agent step with `browser: true`, engine/executors/qa.ts)
+       * STARTED waiting for its workspace's QA lock, because another visit holds it. Logged once
+       * per wait, at its start; the wait is over at the next event of the same node@visit.
+       * `holder_run` is the run the lock's holder record names (engine/executors/qa-lock.ts),
+       * absent when the holder wrote none; `holder_pid` is the lock file's own pid.
+       */
+      type: "qa-lock-waiting";
+      node: string;
+      visit: number;
+      workspace: string;
+      holder_run?: string;
+      holder_pid?: number;
+    }
+  | {
+      /**
        * HOW-38: the agent has called one tool with identical arguments `count` times in a row
        * (`failing` of them failed, consecutively) — logged once per streak at the warn
        * threshold. A fact, not a park: the turn carries on, and `reminded` says whether the

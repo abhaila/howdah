@@ -68,7 +68,15 @@ export function claudeArgs(opts: {
   settings?: string;
   /** HOW-55: which of the operator's settings load */
   settingSources?: string;
+  /**
+   * HOW-117: a QA visit's mcp.json — that server is the agent's ONLY tools: no built-in tool
+   * (`--tools ""`), no other MCP server (`--strict-mcp-config`), and its tools allowed outright
+   */
+  mcpConfig?: string;
+  /** the MCP server's name in that file, whose tools are allowed (`mcp__<name>`) */
+  mcpServer?: string;
 }): string[] {
+  const allowed = [...(opts.allowedTools ?? []), ...(opts.mcpConfig ? [`mcp__${opts.mcpServer ?? "qa"}`] : [])];
   return [
     "-p",
     "--verbose", // required by --output-format stream-json under -p (claude >= 2.1.2xx)
@@ -84,7 +92,8 @@ export function claudeArgs(opts: {
     ...(opts.model ? ["--model", opts.model] : []),
     ...(opts.maxTurns ? ["--max-turns", String(opts.maxTurns)] : []),
     ...(opts.effort ? ["--effort", opts.effort] : []),
-    ...(opts.allowedTools?.length ? [CLAUDE_TOOL_FLAGS.allow, ...opts.allowedTools] : []),
+    ...(opts.mcpConfig ? ["--mcp-config", opts.mcpConfig, "--strict-mcp-config", "--tools", ""] : []),
+    ...(allowed.length ? [CLAUDE_TOOL_FLAGS.allow, ...allowed] : []),
     ...(opts.disallowedTools?.length ? [CLAUDE_TOOL_FLAGS.deny, ...opts.disallowedTools] : []),
     ...(opts.settings ? ["--settings", opts.settings] : []),
     ...(opts.resume ? ["--resume", opts.sessionId] : ["--session-id", opts.sessionId]),

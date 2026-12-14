@@ -50,6 +50,8 @@ const { AttentionCenter } = await import("../../engine/attention");
 const { approve, sendFeedback, pinComment, markPaused } = await import("../../engine/control");
 const { worktreeExecutor, commandExecutor } = await import("../../engine/executors/worktree");
 const { approvalExecutor } = await import("../../engine/executors/approval");
+const { qaReplayExecutor, isQaReplayBuiltin } = await import("../../engine/executors/qa");
+const qaReplay = qaReplayExecutor();
 const { createHowdahServer, buildApp: _b } = (await import(join(ROOT, "web/server.ts"))) as any;
 const { askReason } = await import("../../core/ask");
 const { effectiveCwd } = await import("../../engine/executors/worktree-record");
@@ -193,6 +195,8 @@ function engineFor(id: string, o: TicketOpts): EngineT {
           say(`preview up on :51877 after 3.2s; captured ${items.length} paths\n`);
           return ok({ "evidence.items": { outcome: "captured", items, console_file: `${rel}/console.txt`, command: "bun run dev --port 51877", commit: "8c41f0e2b7aa", dirty: false } });
         }
+        // HOW-117: the QA pair's first half is the REAL built-in (it only reads qa_case)
+        if (isQaReplayBuiltin((a.def as any).run ?? "")) return qaReplay(a);
         if (a.nodeId === "delivery.repair_check") return ok({ "repair.changed": true });
         // HOW-82: pr:auto-merge — a stub saying what the real one does on a default-branch PR
         if (a.nodeId === "delivery.auto_merge") { say(`auto-merge enabled on ${prUrl}: the forge merges it once its required checks, approvals and merge queue allow\n`); return ok({}); }
@@ -1047,6 +1051,54 @@ const bindThree = (id: string) => {
       script: reportWith(cm("Lost-parcel refunds", [{ id: "retry", label: "Retry wrapper", status: "new", feature_box: "none", none_kind: "internal" }], [])),
     }, [25 * 60, 15 * 60], "feature child that failed: Payments not built, run failed", "finished failed");
     await run("quick-task-mhw2rv05", { graph: quickTask, cwd: WEB, name: "Order tracking: copy review", inputs: { goal: "Proofread the tracking page copy", feature: featureInput(R, ["web-app"]) } }, [12 * 60, 10 * 60], "feature child with no change map (Map this change)", "finished success");
+
+    // HOW-117: the Proof lens — three flows: one passed (with screenshots), one failed on its
+    // second step, one not run yet. Saved through the real route; the runs are real qa-flow runs
+    // whose qa.replay is the real built-in and whose qa.run is scripted with a verdict per step.
+    {
+      const { qaFlow } = await import("../../graphs/qa-flow");
+      const { flowCase } = await import("../../core/qa");
+      const { flowRunId } = await import("../../web/feature-flows");
+      const fctx = { featuresDir: FEATURES, runsDir: RUNS, workspaceNames: () => ["acme-api", "acme-web"], runInfo: () => null };
+      const saveFlow = async (body: Record<string, unknown>) => {
+        const u = new URL(`http://127.0.0.1/api/features/${R}/flows`);
+        const res = await F.handleFeatureRoute(new Request(u, { method: "POST", body: JSON.stringify(body) }), u, fctx as any);
+        if (!res || res.status !== 200) throw new Error(`save flow ${String(body.name)}: ${res?.status}`);
+        return F.featureView(fctx as any, R).state.flows.find((f) => f.name === body.name)!;
+      };
+      const follow = await saveFlow({ name: "Follow an order to delivered", path: "/orders/1042", steps: "Open order 1042\nPress Track this order\nThe timeline shows Paid, Shipped and Delivered, newest first" });
+      const email = await saveFlow({ name: "Get an email when it ships", path: "/orders/1042", steps: "Mark order 1042 as shipped from the admin page\nThe customer's outbox has one Shipped email for order 1042" });
+      await saveFlow({ name: "Track an order as a guest", steps: "Open the tracking link from a receipt without signing in\nThe timeline shows, with no account details" });
+      const flowRun = async (flow: { id: string; name: string; steps: string[]; path?: string }, at: number, verdicts: Array<{ verdict: "pass" | "fail" | "not-checked"; reason: string; shot: boolean }>, when: [number, number]) => {
+        const id = flowRunId(R, flow.id, at);
+        await run(id, {
+          graph: qaFlow, cwd: WEB, name: `QA: ${flow.name}`,
+          inputs: { goal: flow.name, work: `Check the flow "${flow.name}" of the feature "Order tracking" in the running app, step by step.`, qa_case: JSON.stringify(flowCase(flow)), flow: flow.id, feature: featureInput(R, []) },
+          script: (node, visit) => {
+            if (node !== "qa.run") return undefined;
+            const rel = `evidence/qa/qa.run@${visit}`;
+            mkdirSync(join(RUNS, id, rel), { recursive: true });
+            const steps = flow.steps.map((st, i) => {
+              const v = verdicts[i]!;
+              const file = `${rel}/${String(i + 1).padStart(2, "0")}-step-${i + 1}.png`;
+              if (v.shot && existsSync(PNG)) cpSync(PNG, join(RUNS, id, file));
+              return { step: i + 1, do: st, expect: "", verdict: v.verdict, reason: v.reason, ...(v.shot ? { screenshot: file } : {}) };
+            });
+            const status = steps.some((x) => x.verdict === "fail") ? "fail" : steps.every((x) => x.verdict === "pass") ? "pass" : "not-checked";
+            return { steps: [text("Driving the preview through the QA browser, one case step at a time.")], say: `QA: ${status}.`, writes: { "qa.result": { status, steps, url: "http://127.0.0.1:51877/orders/1042" } } };
+          },
+        }, when, `qa-flow run of "${flow.name}"`, "finished success");
+      };
+      await flowRun(follow, Date.UTC(2026, 11, 12, 9), [
+        { verdict: "pass", reason: "Order 1042 opened on its summary page.", shot: true },
+        { verdict: "pass", reason: "The Track this order button opened the timeline.", shot: true },
+        { verdict: "pass", reason: "Paid, Shipped and Delivered are listed, Delivered first.", shot: true },
+      ], [9 * 60, 8 * 60]);
+      await flowRun(email, Date.UTC(2026, 11, 12, 10), [
+        { verdict: "pass", reason: "The admin page marked order 1042 as shipped.", shot: true },
+        { verdict: "fail", reason: "The outbox had two Shipped emails for order 1042, sent 4 seconds apart.", shot: true },
+      ], [7 * 60, 6 * 60]);
+    }
 
     // still building: one child done, one mid-flight after its report (its marks are provisional)
     const L = FEAT.reviewLive;

@@ -56,6 +56,9 @@ function engineFor(dir: string, script: Script, prompts: Map<string, string>, ex
           ? ok({ "verify.result": script.repairVerify?.() ?? script.verify?.() ?? VERIFY_PASS })
           : nodeId === "implementation.evidence"
           ? ok({ "evidence.items": { outcome: "not-checked", items: [], reason: "stub" } })
+          // HOW-117: no QA case in these scripts — qa.replay publishes not-checked and routes on
+          : nodeId === "qa.replay"
+          ? ok({ "qa.result": { status: "not-checked", reason: "no QA case for this slice", steps: [] } })
           : ok({ "pr.state": script.pr?.() ?? "OPEN" }),
       wait: async () => ok(),
       agent: async ({ nodeId, visit, renderedPrompt }) => {
@@ -195,14 +198,15 @@ describe("the PR description discloses the harness's own test run (HOW-113)", ()
     // a prompts dir where delivery.publish is still v5 — what a run started before HOW-113 pinned
     const old = mkdtempSync(join(tmpdir(), "howdah-it-v5-"));
     cpSync(PROMPTS, old, { recursive: true });
-    writeFileSync(join(old, "delivery.publish.md"), readFileSync(join(import.meta.dir, "fixtures", "delivery.publish.v5.md"), "utf8"));
+    // HOW-117: implement-ticket's publish now pins the QA copy, so the old text stands in for it
+    writeFileSync(join(old, "delivery.publish_qa.md"), readFileSync(join(import.meta.dir, "fixtures", "delivery.publish.v5.md"), "utf8").replace("id: delivery.publish\n", "id: delivery.publish_qa\n"));
     const dir = tmp();
     const prompts = new Map<string, string>();
     const engine = engineFor(dir, { localReview: () => "pass", pr: () => "MERGED" }, prompts, { promptsDir: old });
     expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
     const sent = prompts.get("delivery.publish@1") ?? "";
     expect(sent).not.toContain("## The harness's own test run");
-    expect(readFileSync(join(dir, "prompts", "delivery.publish.md"), "utf8")).toContain("version: 5\n");
+    expect(readFileSync(join(dir, "prompts", "delivery.publish_qa.md"), "utf8")).toContain("version: 5\n");
     const render = engine.log.read().find((e): e is Extract<LoggedEvent, { type: "prompt-rendered" }> => e.type === "prompt-rendered" && e.node === "delivery.publish")!;
     expect(reconstructRender(dir, render.rendered_hash)).toMatchObject({ verified: true, text: sent });
   });
@@ -216,8 +220,8 @@ describe("the PR description discloses the harness's own test run (HOW-113)", ()
     });
     await engine.start({ ...INPUTS, deps: "[]" });
     const startedEv = engine.log.read().find((e) => e.type === "run-started");
-    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["stacked.publish"]).toMatchObject({ "delivery.publish": 6 });
-    const pinned = readFileSync(join(dir, "prompts", "stacked.publish.md"), "utf8");
+    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["stacked.publish_qa"]).toMatchObject({ "delivery.publish": 6 });
+    const pinned = readFileSync(join(dir, "prompts", "stacked.publish_qa.md"), "utf8");
     expect(pinned).toContain("## The harness's own test run\n");
     expect(pinned).toContain("\n{{ context.verify.result }}\n");
   });
@@ -340,7 +344,7 @@ describe("implement-ticket runs verify:run before its review (HOW-40)", () => {
       expect(await engine.start(INPUTS)).toEqual({ state: "finished", outcome: "success" });
       const events = engine.log.read();
       const order = events.flatMap((e) => (e.type === "node-started" ? [e.node] : []));
-      expect(order.slice(0, 8)).toEqual(["create_worktree", "implementation.criteria", "implementation.plan", "implementation.reproduce", "implementation.implement", "verify.run", "implementation.evidence", "implementation.local_review"]);
+      expect(order.slice(0, 9)).toEqual(["create_worktree", "implementation.criteria", "implementation.plan", "implementation.reproduce", "implementation.implement", "verify.run", "implementation.evidence", "qa.replay", "implementation.local_review"]);
       const review = events.find((e) => e.type === "prompt-rendered" && e.node === "implementation.local_review");
       expect(review?.type === "prompt-rendered" && review.context_read["verify.result"]).toEqual(verify);
       expect(prompts.get("implementation.local_review@1")).toContain(`"outcome":"${label}"`);
@@ -359,7 +363,7 @@ describe("implement-ticket runs verify:run before its review (HOW-40)", () => {
     const engine = engineFor(tmp(), { localReview: () => "pass", pr: () => "MERGED" }, new Map());
     await engine.start(INPUTS);
     const startedEv = engine.log.read().find((e) => e.type === "run-started");
-    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["ticket.local_review"]).toMatchObject({ "review._verify_result": 3 });
+    expect(startedEv?.type === "run-started" && startedEv.pinned_includes?.["ticket.local_review_qa"]).toMatchObject({ "review._verify_result": 3 });
     const raw = (id: string) => readFileSync(join(PROMPTS, `${id}.md`), "utf8");
     for (const id of ["implementation.local_review", "ticket.local_review", "slice.local_review"]) {
       expect(raw(id)).toContain("{{> review._verify_result }}");
@@ -450,9 +454,9 @@ describe("implement-ticket's acceptance contract is disclosed, not a gate (HOW-7
     const engine = engineFor(tmp(), { localReview: () => "pass" }, new Map());
     await engine.start(INPUTS);
     const order = engine.log.read().flatMap((e) => (e.type === "node-started" ? [e.node] : []));
-    expect(order.slice(0, 8)).toEqual([
+    expect(order.slice(0, 9)).toEqual([
       "create_worktree", "implementation.criteria", "implementation.plan", "implementation.reproduce", "implementation.implement",
-      "verify.run", "implementation.evidence", "implementation.local_review",
+      "verify.run", "implementation.evidence", "qa.replay", "implementation.local_review",
     ]);
     expect(order.filter((n) => n === "implementation.criteria")).toHaveLength(1);
     const def = implementTicket.def.nodes["implementation.criteria"];

@@ -50,6 +50,7 @@ import { dirname, join } from "node:path";
 import type { Executor } from "../run";
 import { JsonlChunkParser } from "../../adapter/parse";
 import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, claudeArgs } from "../../adapter/claude";
+import { QA_MCP_SERVER } from "../../core/qa";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
 import { RanCommands } from "./ran-commands";
 import type { MaterialiseBodies } from "../../core/graph-spec";
@@ -187,6 +188,8 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
         // HOW-39: resolved by the engine only when the node, the harness and the workspace all say yes
         ...(agentConfig?.diagnosticsCommand ? { settings: diagnosticsSettings(opts.diagnosticsTimeoutMs) } : {}),
         settingSources,
+        // HOW-117: a browser QA visit's server, written by engine/executors/qa.ts — its only tools
+        ...(agentConfig?.mcpConfig ? { mcpConfig: agentConfig.mcpConfig, mcpServer: QA_MCP_SERVER } : {}),
       })],
       // HOW-38: its own process group, so a stuck or timed-out turn is ended with every
       // child it started (a test runner's workers) rather than leaving them orphaned

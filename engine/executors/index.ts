@@ -26,6 +26,7 @@ import { defaultHarness, type HarnessName } from "../../core/harnesses";
 import { commandExecutor, worktreeExecutor } from "./worktree";
 import type { WorkspaceLookup } from "./launch";
 import { approvalExecutor } from "./approval";
+import { qaRunExecutor } from "./qa";
 import type { Notifier } from "../attention";
 import type { StuckThresholds } from "./stuck";
 import type { GraphsCatalogBuiltinOpts } from "./catalog";
@@ -125,14 +126,21 @@ export function liveExecutors(deps: LiveExecutorDeps): EngineOpts["executors"] {
   // has (core/harnesses.ts marks it `internal` and points its binary at claude's)
   const byHarness: Record<HarnessName, Executor> = { claude, opencode: claude, codex, cursor };
   const readOnlyByHarness: Record<HarnessName, Executor> = { claude, opencode: claude, codex: codexReadOnly, cursor: cursorReadOnly };
+  const dispatch: Executor = async (args) => {
+    const harness = args.agentConfig?.harness ?? defaultHarness();
+    const table = args.agentConfig?.permissionMode === "plan" ? readOnlyByHarness : byHarness;
+    return (table[harness] ?? claude)(args);
+  };
   return {
     wait: waitExecutor,
     approval: approvalExecutor,
-    agent: async (args) => {
-      const harness = args.agentConfig?.harness ?? defaultHarness();
-      const table = args.agentConfig?.permissionMode === "plan" ? readOnlyByHarness : byHarness;
-      return (table[harness] ?? claude)(args);
-    },
+    // HOW-117: a `browser: true` step (qa.run) owns the workspace's QA lock and one preview for
+    // its visit, and runs on claude with the browser server as its only tools (qa.ts)
+    agent: qaRunExecutor(dispatch, {
+      home: join(deps.attentionDir, ".."),
+      ...(deps.previewFor ? { previewFor: deps.previewFor } : {}),
+      ...(deps.repoName ? { workspaceFor: deps.repoName } : {}),
+    }),
     command: commandExecutor({
       launch: {
         runsDir: deps.runsDir ?? join(deps.attentionDir, "..", "runs"),

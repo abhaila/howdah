@@ -139,12 +139,14 @@
       },
       "delivery.publish": {
         "kind": "agent",
-        "prompt": "delivery.publish",
+        "prompt": "delivery.publish_qa",
         "reads": [
           "goal",
           "work",
           "acceptance",
-          "verify.result"
+          "verify.result",
+          "qa_case",
+          "qa.result"
         ],
         "writes": {
           "publication_summary": {
@@ -311,7 +313,7 @@
       },
       "implementation.local_review": {
         "kind": "agent",
-        "prompt": "ticket.local_review",
+        "prompt": "ticket.local_review_qa",
         "reads": [
           "goal",
           "work",
@@ -319,7 +321,9 @@
           "implementation_summary",
           "verify.result",
           "evidence.items",
-          "acceptance"
+          "acceptance",
+          "qa_case",
+          "qa.result"
         ],
         "writes": {
           "acceptance": {
@@ -403,6 +407,36 @@
         },
         "class": "implementation"
       },
+      "qa.replay": {
+        "kind": "command",
+        "run": "qa:replay",
+        "reads": [
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "qa.run": {
+        "kind": "agent",
+        "prompt": "qa.run",
+        "reads": [
+          "goal",
+          "work",
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "browser": true,
+        "class": "implementation"
+      },
       "verify.run": {
         "kind": "command",
         "run": "verify:run",
@@ -444,6 +478,24 @@
       },
       {
         "from": "implementation.evidence",
+        "to": "qa.replay"
+      },
+      {
+        "from": "qa.replay",
+        "to": "qa.run",
+        "label": "qa.result.status == 'pending'",
+        "reads": [
+          "qa.result"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "qa.replay",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "qa.run",
         "to": "implementation.local_review"
       },
       {
@@ -782,12 +834,14 @@
       },
       "delivery.publish": {
         "kind": "agent",
-        "prompt": "stacked.publish",
+        "prompt": "stacked.publish_qa",
         "reads": [
           "goal",
           "work",
           "acceptance",
           "verify.result",
+          "qa_case",
+          "qa.result",
           "deps.base",
           "deps.prs"
         ],
@@ -1059,7 +1113,7 @@
       },
       "implementation.local_review": {
         "kind": "agent",
-        "prompt": "ticket.local_review",
+        "prompt": "ticket.local_review_qa",
         "reads": [
           "goal",
           "work",
@@ -1067,7 +1121,9 @@
           "implementation_summary",
           "verify.result",
           "evidence.items",
-          "acceptance"
+          "acceptance",
+          "qa_case",
+          "qa.result"
         ],
         "writes": {
           "acceptance": {
@@ -1151,6 +1207,36 @@
         },
         "class": "implementation"
       },
+      "qa.replay": {
+        "kind": "command",
+        "run": "qa:replay",
+        "reads": [
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "class": "implementation"
+      },
+      "qa.run": {
+        "kind": "agent",
+        "prompt": "qa.run",
+        "reads": [
+          "goal",
+          "work",
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "browser": true,
+        "class": "implementation"
+      },
       "verify.run": {
         "kind": "command",
         "run": "verify:run",
@@ -1210,6 +1296,24 @@
       },
       {
         "from": "implementation.evidence",
+        "to": "qa.replay"
+      },
+      {
+        "from": "qa.replay",
+        "to": "qa.run",
+        "label": "qa.result.status == 'pending'",
+        "reads": [
+          "qa.result"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "qa.replay",
+        "to": "implementation.local_review"
+      },
+      {
+        "from": "qa.run",
         "to": "implementation.local_review"
       },
       {
@@ -1623,6 +1727,118 @@
         "from": "cleanup",
         "to": "launched",
         "label": "worktree.clean",
+        "reads": [
+          "worktree.clean"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "cleanup",
+        "to": "cleanup_pending"
+      }
+    ]
+  },
+  "qa-flow": {
+    "name": "qa-flow",
+    "description": "Check one feature flow in the running app: walk its steps in a browser and record a verdict per step",
+    "defaults": {
+      "permissionMode": "auto"
+    },
+    "entry": "create_worktree",
+    "inputs": [
+      "flow",
+      "goal",
+      "qa_case",
+      "work"
+    ],
+    "optionalInputs": {
+      "feature": ""
+    },
+    "nodes": {
+      "cleanup": {
+        "kind": "worktree",
+        "action": "remove",
+        "writes": {
+          "worktree.clean": {
+            "scope": "per-visit"
+          }
+        }
+      },
+      "cleanup_pending": {
+        "kind": "terminal",
+        "outcome": "failed",
+        "label": "Worktree retained to preserve local work",
+        "writes": {}
+      },
+      "create_worktree": {
+        "kind": "worktree",
+        "action": "create",
+        "writes": {}
+      },
+      "done": {
+        "kind": "terminal",
+        "outcome": "success",
+        "writes": {}
+      },
+      "qa.replay": {
+        "kind": "command",
+        "run": "qa:replay",
+        "reads": [
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "class": "qa"
+      },
+      "qa.run": {
+        "kind": "agent",
+        "prompt": "qa.run",
+        "reads": [
+          "goal",
+          "work",
+          "qa_case"
+        ],
+        "writes": {
+          "qa.result": {
+            "scope": "sticky"
+          }
+        },
+        "changesFiles": false,
+        "browser": true,
+        "class": "qa"
+      }
+    },
+    "edges": [
+      {
+        "from": "create_worktree",
+        "to": "qa.replay"
+      },
+      {
+        "from": "qa.replay",
+        "to": "qa.run",
+        "label": "qa.result.status == 'pending'",
+        "reads": [
+          "qa.result"
+        ],
+        "rank": 0,
+        "beatsFallback": true
+      },
+      {
+        "from": "qa.replay",
+        "to": "cleanup"
+      },
+      {
+        "from": "qa.run",
+        "to": "cleanup"
+      },
+      {
+        "from": "cleanup",
+        "to": "done",
+        "label": "worktree.clean == true",
         "reads": [
           "worktree.clean"
         ],
