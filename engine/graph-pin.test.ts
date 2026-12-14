@@ -5,7 +5,7 @@
  * `graph_hash`) resumes exactly as before.
  */
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
@@ -542,4 +542,73 @@ describe("HOW-139: the hash version", () => {
       expect(readLog(path).filter((e) => e.type === "node-started" && e.node === "v.c")).toHaveLength(1);
     });
   });
+});
+
+/**
+ * HOW-138: a graph written as DOT plus Markdown is pinned as it was WRITTEN — `graph.dot` and its
+ * step files, copied into the run dir beside `graph.json` — and `resume --graph pinned` rebuilds
+ * from that copy. Driven through the CLI, which is what starts and resumes every run, so the test
+ * holds the behaviour and not the plumbing that carries the files.
+ */
+describe("HOW-138: a DOT graph's directory is pinned at run start", () => {
+  const MAIN = join(import.meta.dir, "..", "cli", "main.ts");
+  const DOT = `digraph "fix-bug" {
+  inputs = "goal"
+  start  [shape=Mdiamond]
+  plan   [prompt="plan.md"]
+  build  [prompt="build.md"]
+  done   [shape=Msquare]
+  start -> plan -> build -> done
+}
+`;
+  const STEPS: Record<string, string> = {
+    "plan.md": "---\nwrites:\n  plan: text\n---\nPlan {{context.goal}}.\n",
+    "build.md": "---\nwrites:\n  summary: text\n---\nBuild {{context.plan}}.\n",
+  };
+  async function cli(home: string, ...args: string[]) {
+    const p = Bun.spawn(["bun", MAIN, ...args], {
+      env: { ...process.env, HOWDAH_HOME: home, HOWDAH_STUB: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out: `${stdout}\n${stderr}` };
+  }
+
+  test("the run dir holds graph.dot and its step files, and --graph pinned rebuilds from them", async () => {
+    const home = mkdtempSync(join(tmpdir(), "howdah-pin-dot-"));
+    const src = join(home, "graphs", "fix-bug");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "graph.dot"), DOT);
+    for (const [f, text] of Object.entries(STEPS)) writeFileSync(join(src, f), text);
+
+    // HOWDAH_STUB: the run starts, pins, and parks on its first agent step
+    expect((await cli(home, "run", "fix-bug", "-i", "goal=x")).code).toBe(0);
+    const runs = readdirSync(join(home, "runs"));
+    expect(runs).toHaveLength(1);
+    const run = runs[0]!;
+    const dir = join(home, "runs", run);
+
+    // bullet 1: the directory, byte for byte, next to graph.json
+    expect(existsSync(join(dir, "graph.json"))).toBe(true);
+    expect(existsSync(join(dir, "graph", "graph.dot"))).toBe(true);
+    expect(readFileSync(join(dir, "graph", "graph.dot"), "utf8")).toBe(DOT);
+    for (const [f, text] of Object.entries(STEPS)) expect(readFileSync(join(dir, "graph", f), "utf8")).toBe(text);
+
+    // the operator edits the graph under the run: a step is renamed
+    writeFileSync(join(src, "graph.dot"), DOT.replaceAll("build", "make"));
+    renameSync(join(src, "build.md"), join(src, "make.md"));
+    expect((await cli(home, "resume", run)).out).toContain('"code":"graph-changed"');
+
+    // bullet 2: with graph.json gone, only the pinned directory can answer --graph pinned
+    rmSync(join(dir, "graph.json"));
+    const pinned = await cli(home, "resume", run, "--graph", "pinned");
+    expect(pinned.out).not.toContain("cannot be rebuilt");
+    expect(pinned.code).toBe(0);
+    const events = readLog(join(dir, "run.jsonl"));
+    const started = events.find((e) => e.type === "run-started") as Extract<(typeof events)[number], { type: "run-started" }>;
+    const chosen = events.filter((e) => e.type === "graph-chosen") as Extract<(typeof events)[number], { type: "graph-chosen" }>[];
+    expect(chosen.map((e) => e.use)).toEqual(["pinned"]);
+    expect(chosen[0]!.hash).toBe(started.graph_hash!); // the graph it started on, not the edited one
+  }, 60_000);
 });
