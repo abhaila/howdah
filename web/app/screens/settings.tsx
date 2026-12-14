@@ -30,7 +30,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Bell, BellOff, Check, Copy, FolderGit2, GitBranch, Plus, RotateCw, Send, X } from "lucide-react";
-import type { GhRepoDto, Workspaces } from "@/lib/types";
+import type { GhRepoDto, HarnessesDto, Workspaces } from "@/lib/types";
 import { SETTINGS_CHANGED } from "@/lib/attention-sound";
 import { PRESENCE_CHANGED } from "@/lib/presence";
 import { notifyConfirmed, notifyPermission, requestNotifyPermission, sendTestNotification, setNotifyConfirmed, type NotifyPermission } from "@/lib/notify";
@@ -48,6 +48,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
 import { CODE, FieldError, Hint, LoadError, Screen, ScreenLoading, Section } from "./frame";
+import { HarnessesSection, draftChain, unusableInChain } from "./settings-harnesses";
 
 export function GithubRepoPicker({ onAdded }: { onAdded: () => void }) {
   const [repos, setRepos] = useState<GhRepoDto[] | null>(null);
@@ -218,6 +219,9 @@ interface SettingsDto {
    * the notification that fires with NO viewer open can be clicked, and the line that fixes it.
    */
   notifier?: { clickable: boolean; detail: string; fix?: string };
+  /** HOW-77: config.json's harness choices, edited in the Harnesses section */
+  defaultHarness?: string | null;
+  fallbackChain?: string[] | null;
 }
 
 /** the browser's permission, in words, and what the operator can do about it */
@@ -267,18 +271,56 @@ export function Settings() {
     loadWs();
   };
   const [failed, setFailed] = useState(false);
-  const loadSettings = () => { setFailed(false); return getJSON<SettingsDto>("/api/settings").then(setS).catch(() => setFailed(true)); };
-  useEffect(() => { void loadSettings(); loadWs(); }, []);
+  // HOW-77: what the harness fields were when loaded — a save sends them only when the operator
+  // changed them, so a hand-edited name the server would now refuse cannot block saving the rest
+  const loadedHarness = useRef<{ defaultHarness: string; fallbackChain: string }>({ defaultHarness: "", fallbackChain: "" });
+  const takeSettings = (next: SettingsDto) => {
+    loadedHarness.current = { defaultHarness: JSON.stringify(next.defaultHarness ?? null), fallbackChain: JSON.stringify(next.fallbackChain ?? null) };
+    setS(next);
+  };
+  const loadSettings = () => { setFailed(false); return getJSON<SettingsDto>("/api/settings").then(takeSettings).catch(() => setFailed(true)); };
+  // HOW-77: the harness check spawns CLIs, so it runs when this screen opens and on Re-check —
+  // never on a poll — and the server caches it briefly
+  const [harnesses, setHarnesses] = useState<HarnessesDto | null>(null);
+  const [harnessesFailed, setHarnessesFailed] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+  const loadHarnesses = (recheck = false) => {
+    setHarnessesFailed(false);
+    if (recheck) setRechecking(true);
+    return getJSON<HarnessesDto>(`/api/harnesses${recheck ? "?recheck=1" : ""}`)
+      .then((v) => { if (!v || !Array.isArray(v.harnesses) || !v.chain || !v.default) throw new Error("malformed"); setHarnesses(v); })
+      .catch(() => setHarnessesFailed(true))
+      .finally(() => setRechecking(false));
+  };
+  const [confirmChain, setConfirmChain] = useState<string[] | null>(null);
+  useEffect(() => { void loadSettings(); loadWs(); void loadHarnesses(); }, []);
+  const changed = (k: "defaultHarness" | "fallbackChain") => !!s && JSON.stringify(s[k] ?? null) !== loadedHarness.current[k];
+  // HOW-77: a chain naming a harness that is not set up is allowed — a hop skips it (HOW-76) —
+  // but it is said first, once, rather than discovered when a run parks
   const save = async () => {
     if (!s || saving) return;
+    if (harnesses && changed("fallbackChain") && s.fallbackChain) {
+      const bad = unusableInChain(s.fallbackChain, harnesses);
+      if (bad.length) { setConfirmChain(bad); return; }
+    }
+    await commit();
+  };
+  const commit = async () => {
+    if (!s || saving) return;
+    setConfirmChain(null);
     setSaving(true);
-    const r = await fetch("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(s) }).catch(() => null);
+    const body: SettingsDto = { ...s };
+    if (!changed("defaultHarness")) delete body.defaultHarness;
+    if (!changed("fallbackChain")) delete body.fallbackChain;
+    const r = await fetch("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+    const refusal = r && !r.ok ? await r.json().then((b: any) => (typeof b?.error === "string" ? b.error : null), () => null) : null;
     // The key is write-only, so the screen cannot know the new state on its own: re-read it,
     // and drop whatever was typed so the box does not keep holding a credential.
-    if (r?.ok) await getJSON<SettingsDto>("/api/settings").then(setS).catch(() => {});
+    if (r?.ok) await getJSON<SettingsDto>("/api/settings").then(takeSettings).catch(() => {});
     if (r?.ok) window.dispatchEvent(new Event(SETTINGS_CHANGED)); // the sound setting applies at once
+    if (r?.ok) void loadHarnesses(); // the default and chain it reports changed
     setSaving(false);
-    toast(r?.ok ? "Settings saved" : "Could not save the settings", r?.ok ? "default" : "error");
+    toast(r?.ok ? "Settings saved" : refusal ? `Not saved: ${refusal}` : "Could not save the settings", r?.ok ? "default" : "error");
   };
   useShortcuts([{ id: "settings.save", scope: "Settings", label: "Save settings", keys: "mod+s", disabled: !s, run: () => void save() }]);
   if (!s) return failed ? <Screen name="settings" title="Settings" width="form"><LoadError what="your settings" onRetry={() => void loadSettings()} /></Screen> : <ScreenLoading name="settings" title="Settings" label="Loading settings" rows={5} />;
@@ -388,6 +430,16 @@ export function Settings() {
         </Hint>
       </Section>
 
+      <HarnessesSection
+        s={s}
+        setS={(next) => setS({ ...s, ...next })}
+        status={harnesses}
+        failed={harnessesFailed}
+        onRecheck={() => void loadHarnesses(true)}
+        rechecking={rechecking}
+        onCleared={() => void loadHarnesses()}
+      />
+
       <Section title="Integrations">
         <Label>
           Slack webhook
@@ -455,6 +507,15 @@ export function Settings() {
         title={`Remove ${removing ?? ""}?`}
         description="Howdah forgets this workspace, so no new run can choose it. The folder, its git history and any existing worktrees are left exactly as they are."
         confirmLabel="Remove the workspace"
+      />
+      <AlertDialog
+        open={confirmChain !== null}
+        onClose={() => setConfirmChain(null)}
+        onConfirm={() => void commit()}
+        tone="default"
+        title={`${(confirmChain ?? []).join(" and ")} ${confirmChain?.length === 1 ? "isn't" : "aren't"} set up. Save anyway?`}
+        description={`A hop to a harness that isn't installed and logged in is skipped, and the run parks if nothing else is left in the chain. ${harnesses && confirmChain ? `The chain would be ${draftChain(s, harnesses).join(" → ")}.` : ""}`}
+        confirmLabel="Save anyway"
       />
     </Screen>
   );

@@ -228,7 +228,15 @@ export function probeAuth(harness: string, run = defaultRun): "in" | "out" | "un
   const spec = isHarness(harness) ? harnessSpec(harness) : undefined;
   const argv = spec && spec.status !== "internal" ? spec.authProbe : undefined;
   if (!argv) return "unknown";
-  const r = run([...argv]);
+  return readAuthAnswer(run([...argv]));
+}
+
+/**
+ * HOW-77: how an auth-status answer is READ, apart from how it is asked — so the Settings
+ * screen's async probe (engine/harness-status.ts) reaches the same verdict as `probeAuth` without
+ * a second reading of the CLI's words. `null` (not on PATH, timed out, killed) is `unknown`.
+ */
+export function readAuthAnswer(r: { code: number; stdout: string; stderr: string } | null): "in" | "out" | "unknown" {
   if (r === null) return "unknown";
   const text = `${r.stdout}\n${r.stderr}`;
   // claude: JSON with an explicit boolean, which beats guessing from the exit code
@@ -253,13 +261,19 @@ export function readyHarnesses(probe: (h: string) => "in" | "out" | "unknown" = 
   return harnessNames().filter((h) => harnessSpec(h).status !== "internal" && probe(h) === "in");
 }
 
+/** HOW-77: how long an auth-status probe may take before it reads as `unknown` */
+export const PROBE_TIMEOUT_MS = 5000;
+
 export interface ProbeRun {
   (argv: string[]): { code: number; stdout: string; stderr: string } | null;
 }
 
 const defaultRun: ProbeRun = (argv) => {
   try {
-    const r = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", env: { ...process.env } });
+    // HOW-77: a hung status subcommand must never stall the engine (readyHarnesses) — and a
+    // probe that did not answer is `unknown`, never logged in
+    const r = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", env: { ...process.env }, timeout: PROBE_TIMEOUT_MS });
+    if (r.signalCode || r.exitedDueToTimeout) return null;
     const dec = new TextDecoder();
     return { code: r.exitCode ?? 1, stdout: dec.decode(r.stdout), stderr: dec.decode(r.stderr) };
   } catch {

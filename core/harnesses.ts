@@ -416,3 +416,30 @@ export function describeFallbackChain(configured: readonly string[] | undefined,
     })
     .join(" → ");
 }
+
+/**
+ * HOW-77: where a step's harness comes from, first match wins — `resolveAgentConfig`
+ * (engine/run.ts) over `resolveAgentConfigLayers` (core/graph.ts), in words. The Settings screen
+ * renders THIS list rather than its own copy, and engine/harness-resolution.test.ts proves each
+ * adjacent pair against the resolver, so the page cannot explain an order the code does not run.
+ * `id` names the layer for that test.
+ */
+export interface ResolutionLayer {
+  id: "fallback" | "run-override" | "step-tuning" | "step-graph" | "graph-tuning" | "graph-default" | "default-harness";
+  label: string;
+  detail: string;
+}
+
+export const HARNESS_RESOLUTION: readonly ResolutionLayer[] = [
+  { id: "fallback", label: "Allowance fallback", detail: "When a harness runs out, the step is retried as a new visit on the next harness in the fallback chain." },
+  { id: "run-override", label: "Run override", detail: "The harness chosen when the run was launched (--harness, or the launch form)." },
+  { id: "step-tuning", label: "Step tuning", detail: "A step's harness set on the graph screen (tuning.json)." },
+  { id: "step-graph", label: "The graph's step setting", detail: "A harness the graph file itself names on that step." },
+  { id: "graph-tuning", label: "Graph tuning", detail: "A whole-graph harness set on the graph screen (tuning.json)." },
+  { id: "graph-default", label: "The graph's default", detail: "The harness the graph file names for all its steps." },
+  { id: "default-harness", label: "Default harness", detail: "This page's default (config.json defaultHarness), else claude. HOWDAH_HARNESS beats it for one run." },
+];
+
+/** HOW-77: the one exception to "first match wins", said beside the list */
+export const REVIEWER_RESOLUTION_NOTE =
+  "A review step moves off the author's harness onto the next set-up harness in the fallback chain, unless the step itself names one (in the graph or in step tuning).";

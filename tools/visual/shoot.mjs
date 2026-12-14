@@ -734,6 +734,9 @@ async function fullPass(theme) {
       await dialog("proposal-accept-over-eval", async () => { await page.getByRole("button", { name: "Accept over the eval…", exact: true }).click(); });
     });
     await step("settings", async () => { await go("/settings"); await snap("settings", aud); });
+    // HOW-77: the Harnesses section — codex not logged in, the chain, a tuning override — and the ask before a chain naming it is saved
+    await step("settings-harnesses", async () => { await go("/settings"); await page.locator("[data-section='Harnesses']").evaluate((e) => e.scrollIntoView({ block: "start" })); await snap("settings-harnesses", { audit: true, wait: 900 }); await page.locator("[data-slot='harness-chain']").evaluate((e) => e.scrollIntoView({ block: "start" })); await snap("settings-harnesses-chain", { audit: true }); });
+    await dialog("settings-harnesses-confirm", async () => { await go("/settings"); await page.getByRole("button", { name: "Move claude down" }).click(); await page.getByRole("button", { name: /^Save/ }).click(); });
     await step("settings-bottom", async () => { await go("/settings"); await page.evaluate(() => { for (const e of document.querySelectorAll("*")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4) e.scrollTop = e.scrollHeight; window.scrollTo(0, document.body.scrollHeight); }); await snap("settings-scrolled-bottom"); });
     await dialog("settings-remove-workspace", async () => { await go("/settings"); await page.getByRole("button", { name: "remove the notes workspace" }).click(); });
     await step("settings-add", async () => { await go("/settings"); await page.getByRole("button", { name: "Register a local path" }).click(); await page.getByRole("button", { name: "Register", exact: true }).scrollIntoViewIfNeeded(); await snap("settings-register-path-form"); });
@@ -939,7 +942,7 @@ async function featureFloorPass(theme) {
 
 async function narrowPass() {
   await withPage("dark", { width: 1024, height: 700 }, async (page) => {
-    const { go, snap, step, tab } = mk(page, "dark", "-1024x700");
+    const { go, snap, step, tab, dialog } = mk(page, "dark", "-1024x700");
     const aud = { audit: true };
     await step("runs-list", async () => { await go("/"); await snap("runs-list", aud); });
     await step("attention", async () => { await go("/attention"); await snap("attention-inbox", aud); });
@@ -985,6 +988,9 @@ async function narrowPass() {
     await step("builder", async () => { await go("/graphs/triage-bug/build"); await snap("builder-existing-graph-panel", aud); await page.getByRole("button", { name: "Graph settings" }).click(); await snap("builder-existing-drawer-graph", aud); await page.keyboard.press("Escape"); await page.getByRole("button", { name: /^Edit triage-bug\.fix/ }).click({ force: true }); await snap("builder-existing-step-selected", aud); await page.keyboard.press("Escape"); await page.getByRole("button", { name: /^Name the next step/ }).click(); await snap("builder-palette-strip-name-popover"); });
     await step("graphs", async () => { await go("/graphs"); await page.getByRole("button", { name: "the implement-ticket graph" }).click(); await snap("graphs-implement-ticket-selected", { ...aud, wait: 900 }); });
     await step("settings", async () => { await go("/settings"); await snap("settings", aud); });
+    // HOW-77: the Harnesses section — codex not logged in, the chain, a tuning override — and the ask before a chain naming it is saved
+    await step("settings-harnesses", async () => { await go("/settings"); await page.locator("[data-section='Harnesses']").evaluate((e) => e.scrollIntoView({ block: "start" })); await snap("settings-harnesses", { audit: true, wait: 900 }); await page.locator("[data-slot='harness-chain']").evaluate((e) => e.scrollIntoView({ block: "start" })); await snap("settings-harnesses-chain", { audit: true }); });
+    await dialog("settings-harnesses-confirm", async () => { await go("/settings"); await page.getByRole("button", { name: "Move claude down" }).click(); await page.getByRole("button", { name: /^Save/ }).click(); });
     await step("new", async () => { await go("/new"); await page.locator("main select").first().selectOption("implement-ticket"); await snap("new-run-implement-ticket", aud); });
     await step("prompts", async () => { await go("/prompts/delivery.publish"); await snap("prompts-detail-delivery-publish", { ...aud, wait: 900 }); });
     await step("proposals", async () => { await go("/proposals"); await snap("proposals-list-first-selected", { ...aud, wait: 900 }); });

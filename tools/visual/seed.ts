@@ -165,6 +165,8 @@ function engineFor(id: string, o: TicketOpts): EngineT {
         const w: Record<string, unknown> = {};
         if (d.writes && "worktree.verify_command" in d.writes) w["worktree.verify_command"] = "./gradlew test && bun test";
         if (d.writes && "worktree.preview_paths" in d.writes) w["worktree.preview_paths"] = "/, /login, /sign-in-failed";
+        // HOW-15: create_worktree also publishes the environment contract ("" when unset), as live.ts does
+        for (const k of ["worktree.setup_command", "worktree.preview_command"]) if (d.writes && k in d.writes) w[k] = "";
         return ok(w);
       },
       command: async (a) => {
@@ -1385,6 +1387,34 @@ server.stop(true);
   cpSync(ROOT, EMPTY_ROOT, { recursive: true, filter: (src) => !/\/node_modules(\/|$)/.test(src) && !/web\/public\/(app\.(js|css)$|canvas|excalidraw)/.test(src) && !/\/reviser\/proposals\/.+/.test(src) && !/\/feedback\/.+/.test(src) });
   symlinkSync(join(REPO, "node_modules"), join(EMPTY_ROOT, "node_modules"));
   note("empty home", `${EMPTY_HOME} (viewer on :${PORT + 1})`);
+}
+
+// ---- 5. HOW-77: the Harnesses section's machine --------------------------------------------------
+// Fake harness CLIs, which serve.sh puts first on the MAIN viewer's PATH only, so the Settings captures
+// never depend on what this machine has installed: claude logged in, codex installed but NOT logged in
+// (the ticket's case), cursor-agent absent. And one real tuning.json harness override, the `draft →
+// codex` kind the section exists to surface. Written last, so no seeded run sees either.
+{
+  const bin = join(SCRATCH, "fakebin");
+  rmSync(bin, { recursive: true, force: true });
+  mkdirSync(bin, { recursive: true });
+  const fake = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 }); };
+  fake("claude", `case "$1" in --version) echo "2.1.300 (Claude Code)";; auth) echo '{"loggedIn": true}';; esac`);
+  fake("codex", `case "$1" in --version) echo "codex-cli 0.162.1";; login) echo "Not logged in"; exit 1;; esac`);
+  // and gh: Settings' repo picker asks `gh api user/repos` through a synchronous spawn, so the real CLI
+  // (network, ~5s) froze the whole demo server every time Settings opened — every capture after it timed
+  // out — and put the operator's own repositories in the shots. Demo repos, answered at once; anything
+  // else fails fast, as a logged-out gh would.
+  const repos = [
+    { full_name: "acme/payments-api", name: "payments-api", default_branch: "main", private: true, pushed_at: "2026-12-12T09:14:00Z" },
+    { full_name: "acme/notes", name: "notes", default_branch: "main", private: false, pushed_at: "2026-12-10T16:40:00Z" },
+  ];
+  fake("gh", `case "$1 $2" in "api user/repos"*) echo '${JSON.stringify(repos)}';; *) echo "gh (demo): not available in the capture home" >&2; exit 1;; esac`);
+  const tuningFile = join(HOME, "tuning.json");
+  const tuning = existsSync(tuningFile) ? JSON.parse(readFileSync(tuningFile, "utf8")) : {};
+  tuning["implement-ticket"] = { ...(tuning["implement-ticket"] ?? {}), nodes: { ...(tuning["implement-ticket"]?.nodes ?? {}), "implementation.plan": { harness: "codex" } } };
+  writeFileSync(tuningFile, JSON.stringify(tuning, null, 2) + "\n");
+  note("harnesses", `fake CLIs in ${bin}; tuning override implement-ticket · implementation.plan → codex`);
 }
 
 writeFileSync(join(SCRATCH, "seed-report.txt"), report.join("\n") + "\n");
