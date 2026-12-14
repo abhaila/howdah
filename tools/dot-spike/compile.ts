@@ -20,7 +20,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import {
-  buildGraph, coerceOperand, derivedReads, FIELD_KINDS, isBlocking, parseAgentConfig, parseGraphSpec, promptIdFor,
+  buildGraph, coerceOperand, derivedReads, FIELD_KINDS, isBlocking, parseAgentConfig, parseGraphSpec, neutralSentence, promptIdFor,
   SCOPE_LABELS, SPEC_FIELD_KEY, SPEC_GRAPH_NAME, SPEC_NODE_ID, SPEC_PROMPT_ID, specProblems, unmatchableOperand,
   type EdgeSpec, type FieldKind, type FieldSpec, type GraphSpec, type NodeSpec, type Predicate,
 } from "../../core/graph-spec";
@@ -254,10 +254,10 @@ export function compileGraphDir(dir: string, opts: CompileOptions): Compiled {
   // report's finding (4), shared prompts against a prompt file per graph.
   const blocking = specProblems(spec, { knownPrompts: [...known, ...Object.keys(bodies)] }).filter(isBlocking).filter((p) => {
     if (!(p.node && libraryBacked.has(p.node) && p.message.includes("belongs to another graph"))) return true;
-    notes.push({ file: dotFile, line: nodeLine.get(p.node) ?? dot.line, message: `builder rule: ${p.message}` });
+    notes.push({ file: dotFile, line: nodeLine.get(p.node) ?? dot.line, message: `builder rule: ${neutralSentence(p)}` });
     return false;
   });
-  if (blocking[0]) err((blocking[0].node && nodeLine.get(blocking[0].node)) || dot.line, blocking[0].message);
+  if (blocking[0]) err((blocking[0].node && nodeLine.get(blocking[0].node)) || dot.line, neutralSentence(blocking[0]));
   try {
     buildGraph(spec).validate();
   } catch (e) {
@@ -457,7 +457,7 @@ export function parseCondition(src: string, fields: Map<string, FieldSpec>, fail
   } else {
     return fail(`cannot read the condition "${src}" — write k=v, k!=v, k in [a, b], or k is true|false|empty|not empty`);
   }
-  const bad = p.path ? null : unmatchableOperand(p, field);
+  const bad = p.path ? null : unmatchableOperand(p, field, "neutral");
   if (bad) fail(bad);
   return p;
 }
