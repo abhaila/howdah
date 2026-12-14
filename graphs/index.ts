@@ -14,6 +14,7 @@ import { writeDoc } from "./write-doc";
 import { research } from "./research";
 import { quickTask } from "./quick-task";
 import { draftGraph } from "./draft-graph";
+import { questionFeature } from "./question-feature";
 
 export const GRAPHS: Record<string, Graph<any>> = {
   [implementTicket.def.name]: implementTicket,
@@ -26,6 +27,7 @@ export const GRAPHS: Record<string, Graph<any>> = {
   [research.def.name]: research,
   [quickTask.def.name]: quickTask,
   [draftGraph.def.name]: draftGraph,
+  [questionFeature.def.name]: questionFeature,
 };
 
 for (const g of Object.values(GRAPHS)) g.validateOrThrow();

@@ -21,6 +21,9 @@
  *   - Approve refuses a stale scene hash (409) and a broken picture (422, every problem named,
  *     R17), and otherwise appends `feature-approved`. An Approve of a drawing whose bound boxes
  *     and links are exactly the latest revision's appends nothing.
+ *   - HOW-126 (CP-2): `savePreview` stores the viewer's PNG of a saved scene ONCE, by that scene's
+ *     hash, at `previews/<hash>.png` — only for a hash this feature saved, only PNG bytes, capped
+ *     at PREVIEW_MAX_BYTES. `feature:scene` copies the one for the hash it publishes.
  *   - HOW-115 (FC-4, R6): `claimAndLaunchPlan` is the ONE way a feature's plan starts — the
  *     Approve route calls it after `feature-approved`, and so does `bun cli/main.ts feature
  *     launch <id>`. Under the log lock it appends `plan-launch-claimed` (refused once any claim
@@ -30,6 +33,10 @@
  *     `plan-launched` is appended on read-repair; it does not → "Launch did not start", and only
  *     an explicit retry spawns again. The deterministic id and the engine's start guard (a start
  *     on a log that already began is refused under the runner lock) make a duplicate harmless.
+ *
+ * HOW-126: the co-pilot (`question-feature`, web/copilot.ts) carries the feature's tag but builds
+ * nothing, so `featureRuns` leaves its runs out — no phase, rollup, box, waiting count or Where
+ * child counts it — and the view carries it separately as `copilot`.
  *
  * The id is a directory name, so every entry point refuses one that does not match FEATURE_ID
  * (finding 2-3). A feature's runs are found by reading ONLY the first line of each run log —
@@ -52,6 +59,8 @@ import { normalizeRunName } from "../core/run-name";
 import { currentProposal, findDecision } from "../engine/slice-decision";
 import { parkSummary } from "../core/park-summary";
 import { deriveContextTable, deriveStatus } from "./derive";
+import { COPILOT_GRAPH, parseCopilotRunId } from "../core/copilot";
+import { copilotView, pressCopilot, type CopilotView } from "./copilot";
 
 // ---------------------------------------------------------------------------------------
 // paths
@@ -61,7 +70,7 @@ export const featuresDirOf = (home: string) => join(home, "features");
 export function featurePaths(featuresDir: string, id: string) {
   if (!FEATURE_ID.test(id)) throw new Error(`not a feature id: ${JSON.stringify(id)}`);
   const dir = join(featuresDir, id);
-  return { dir, log: join(dir, "feature.jsonl"), scenes: join(dir, "scenes"), files: join(dir, "files") };
+  return { dir, log: join(dir, "feature.jsonl"), scenes: join(dir, "scenes"), files: join(dir, "files"), previews: join(dir, "previews") };
 }
 
 const SHA = /^[0-9a-f]{64}$/;
@@ -418,6 +427,38 @@ export function approve(featuresDir: string, id: string, body: { scene_hash?: un
 }
 
 // ---------------------------------------------------------------------------------------
+// HOW-126 (CP-2): the PNG preview of a saved scene
+
+/** the largest preview stored (TODOS.md "Cap the size of drawing uploads") */
+export const PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * Store the viewer's PNG export of a saved scene at `previews/<hash>.png`, once (CP-2). The hash
+ * must be a scene this feature saved, so a preview can never describe a drawing the log does not
+ * hold; an existing file is left alone, since a hash names exactly one drawing.
+ *
+ *   200 { ok, stored }   stored now, or already there
+ *   400 { error }        not a PNG data URL
+ *   404 { error }        this feature never saved that scene
+ *   413 { error }        over PREVIEW_MAX_BYTES
+ */
+export function savePreview(featuresDir: string, id: string, hash: string, body: { dataURL?: unknown }): RouteResult {
+  if (!SHA.test(hash)) return refusal(400, { error: "not a scene hash" });
+  const state = foldFeature(readFeatureEvents(featuresDir, id));
+  if (hash !== state.latestScene && !state.previousScenes.includes(hash)) return refusal(404, { error: "this feature has no such scene" });
+  const bytes = typeof body.dataURL === "string" ? dataUrlBytes(body.dataURL) : null;
+  if (!bytes || !PNG_SIGNATURE.every((b, i) => bytes[i] === b)) return refusal(400, { error: "a preview must be a PNG, sent as a base64 data URL in `dataURL`" });
+  if (bytes.length > PREVIEW_MAX_BYTES) return refusal(413, { error: `a preview may be at most ${PREVIEW_MAX_BYTES / 1024 / 1024} MB; this one is ${(bytes.length / 1024 / 1024).toFixed(1)} MB` });
+  const { previews } = featurePaths(featuresDir, id);
+  const path = join(previews, `${hash}.png`);
+  if (existsSync(path)) return refusal(200, { ok: true, stored: false });
+  mkdirSync(previews, { recursive: true });
+  writeDurable(path, bytes);
+  return refusal(200, { ok: true, stored: true });
+}
+
+// ---------------------------------------------------------------------------------------
 // HOW-115 (FC-4, R6): the one launch of a feature's plan
 
 export interface LaunchCtx {
@@ -573,6 +614,11 @@ export interface FeatureCtx {
   spawnRun?: (argv: string[]) => void;
   /** HOW-116 (R16): workspace name → its path, so each child's map proof is grouped per repo */
   workspacePaths?: () => Record<string, string>;
+  /**
+   * HOW-126: a co-pilot question was just answered from the Feature page — clear its attention
+   * record and wake the run, exactly as the reply route does (web/server.ts `wake`)
+   */
+  answered?: (runId: string, ask: { node: string; visit: number }) => void;
 }
 
 /** HOW-115: a proposed slice as the Feature page draws it — which boxes it names */
@@ -637,6 +683,8 @@ export interface FeatureView {
   planAsk: PlanAsk | null;
   /** HOW-116: the Where lens (Review), or null before the first approved revision */
   where: WhereView | null;
+  /** HOW-126: the co-pilot (web/copilot.ts), or null before the first Question my drawing */
+  copilot: CopilotView | null;
 }
 
 /** a rectangle in SCENE coordinates; the canvas host converts it with its own scroll and zoom */
@@ -729,7 +777,10 @@ export function featureName(featuresDir: string, id: string): string | null {
   return null;
 }
 
-/** every run that carries this feature's tag, with its status */
+/**
+ * every run that carries this feature's tag, with its status — except the co-pilot's (HOW-126):
+ * it questions the drawing and builds nothing, so it is no phase, rollup, box or Where child
+ */
 export function featureRuns(ctx: FeatureCtx, id: string): FeatureRunView[] {
   if (!existsSync(ctx.runsDir)) return [];
   const out: FeatureRunView[] = [];
@@ -738,8 +789,9 @@ export function featureRuns(ctx: FeatureCtx, id: string): FeatureRunView[] {
   for (const runId of readdirSync(ctx.runsDir).sort()) {
     const tag = runTag(ctx.runsDir, runId);
     if (!tag || tag.feature !== id) continue;
+    if (parseCopilotRunId(runId)) continue;
     const info = ctx.runInfo(runId);
-    if (!info) continue;
+    if (!info || info.graph === COPILOT_GRAPH) continue;
     out.push({ id: runId, name: info.name ?? info.goal ?? runId, graph: info.graph, status: info.status, boxes: tag.boxes });
   }
   return out;
@@ -804,6 +856,7 @@ export function featureView(ctx: FeatureCtx, id: string): FeatureView {
     proposal: launch?.state === "launched" ? openProposal(ctx.runsDir, launch.run_id) : null,
     planAsk: launch?.state === "launched" ? planAsk(ctx.runsDir, launch.run_id) : null,
     where: rev ? whereView(ctx, id, state, runs) : null,
+    copilot: copilotView(ctx, id),
   };
 }
 
@@ -1002,6 +1055,9 @@ export async function handleFeatureRoute(req: Request, url: URL, ctx: FeatureCtx
   if (sub === "proof" && req.method === "GET") return json(await (await import("./feature-proof")).featureProof(ctx, id));
   if (sub === "scene" && req.method === "GET") return respond(loadScene(dir, id, url.searchParams.get("hash")));
   if (sub === "scene" && req.method === "PUT") return respond(await saveScene(dir, id, (await readBody(req)) as unknown as SaveSceneBody));
+  // HOW-126 (CP-2): the PNG of a saved scene, stored once by its hash for the co-pilot
+  const pm = sub.match(/^previews\/([^/]+)$/);
+  if (pm && req.method === "PUT") return respond(savePreview(dir, id, decodeURIComponent(pm[1]!), await readBody(req)));
   if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
   const b = await readBody(req);
   if (sub === "boxes") return respond(bindBox(dir, id, b));
@@ -1023,6 +1079,8 @@ export async function handleFeatureRoute(req: Request, url: URL, ctx: FeatureCtx
   }
   // HOW-115: "Launch did not start" → Retry (and the CLI's `feature launch <id> --retry`)
   if (sub === "launch") return respond(claimAndLaunchPlan(launchCtxOf(ctx), id, { retry: b.retry === true }));
+  // HOW-126 (D3, D7): Question my drawing, Send and Skip — the one way in to the co-pilot
+  if (sub === "copilot") return respond(pressCopilot(ctx, id, b));
   if (sub === "close") return respond(closeFeature(dir, id));
   if (sub === "reopen") return respond(reopenFeature(dir, id));
   return json({ error: "unknown feature route" }, 404);

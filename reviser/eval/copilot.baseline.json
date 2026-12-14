@@ -1,0 +1,74 @@
+{
+  "recorded_at": "2026-12-13T23:41:05.903Z",
+  "turn_budget": 5,
+  "cases": 3,
+  "passed": 3,
+  "semantic": "5/5",
+  "one_question_pct": 100,
+  "leaks": 0,
+  "refused": 0,
+  "per_case": {
+    "01-pending-ci": {
+      "pass": true,
+      "kinds": [
+        "diagnostic",
+        "goal-matches",
+        "text-floating",
+        "how-we-know",
+        "follow-up"
+      ],
+      "asked": {
+        "goal-matches": 2,
+        "how-we-know": 4
+      },
+      "questions": [
+        "When the arrow from GH PR comes back to Run, what does Run learn about each check on the pull request?",
+        "Your goal says \"Fix CI failures for Codex\", but your note says a pending CI run shouldn't trigger fixing CI failures at all. Which of the two says what this feature should change?",
+        "You wrote \"Query\" beside the drawing, not on either arrow. When Run queries GH PR, what is it asking, and at what point in the run does it ask?",
+        "Once this is built, picture a run whose pull request still has CI running: what would you look at to know the feature works, and what would you expect to see there?",
+        "Your answer says what you'd see when the bug happens. Once it's fixed, when Run learns from GH PR that CI is still running, what should Run do instead of starting the fix-CI step?"
+      ]
+    },
+    "02-codex-turn-start": {
+      "pass": true,
+      "kinds": [
+        "diagnostic",
+        "part-not-action",
+        "follow-up",
+        "arrow-self-loop",
+        "how-we-know"
+      ],
+      "asked": {
+        "part-not-action": 2,
+        "how-we-know": 5
+      },
+      "questions": [
+        "When Codex rejects the \"Command to codex\", what does someone watching the Codex / Run see happen today?",
+        "\"Raise error\" is drawn as a box, but it sounds like something that should happen rather than a place in the product. When codex rejects the command, where should the person watching the run actually see that error?",
+        "Your answer repeats the earlier one and still doesn't say where codex's error should appear. You mention \"Needs you\": should the refused turn show up there, and which box in your drawing is it?",
+        "An arrow starts and ends on \"Raise error\". What happens there, and how does it connect to the run that says \"running\" forever?",
+        "Once this is built, how will you know that a turn codex refuses no longer leaves a Codex / Run stuck on \"running\"?"
+      ]
+    },
+    "03-reminders-slack": {
+      "pass": true,
+      "kinds": [
+        "diagnostic",
+        "goal-matches",
+        "follow-up",
+        "text-floating",
+        "how-we-know"
+      ],
+      "asked": {
+        "how-we-know": 5
+      },
+      "questions": [
+        "Using your \"Before\" boxes, what happens today to a reminder that Runs sends to the Dashboard while someone has the Dashboard open, and why does that person never see it?",
+        "Your goal reads \"Making notifications useful\", but your answer names two narrower problems: a dismissed notification for a waiting run is never repeated, and the Slack setting is saved but never used. Which of these does the \"After\" half of your drawing set out to change: notifications in general, or exactly those two problems?",
+        "Your answer names only two problems: a dismissed reminder is never repeated, and the Slack setting is never used. Yet your \"After\" half is built around a new Notifications centre, with \"Acknowledged\" and \"Back and forth comms to runs\". Which of those two problems does the Notifications centre fix, or is it a third change your goal doesn't mention?",
+        "Your note \"For urgent things when not responding slack is messaged\" isn't attached to any arrow. If a run is waiting on you and you dismissed its notification, what has to be true before the Notifications centre sends anything to Slack?",
+        "Once this is built, you have a Howdah tab open and dismiss the notification for a run waiting on you, then walk away. What would you see next, on your Mac, in the Needs you list or in Slack, that proves both problems are fixed?"
+      ]
+    }
+  }
+}

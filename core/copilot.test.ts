@@ -1,0 +1,173 @@
+/**
+ * HOW-126: the co-pilot's node-free half — the history fold (CP-6, D5, D7), the drawing as text
+ * (CP-2) and the outputs check on a turn (CP-4).
+ */
+import { describe, expect, test } from "bun:test";
+import type { LoggedEvent } from "../log/events";
+import {
+  asCopilotTurn, copilotRunId, copilotTurnProblem, foldCopilotHistory, HISTORY_EXCHANGES, parseCopilotRunId, sceneText,
+  type CopilotGeneration,
+} from "./copilot";
+import { pictureGaps, resolvePicture, type SceneElement } from "./feature";
+
+let seq = 0;
+const ev = (e: Record<string, unknown>): LoggedEvent => ({ seq: ++seq, ts: new Date(1_700_000_000_000 + seq * 1000).toISOString(), ...e }) as unknown as LoggedEvent;
+const started = (inputs: Record<string, unknown> = {}) => ev({ type: "run-started", graph: "question-feature", inputs: { feature: '{"id":"f-1","boxes":[]}', opening_answer: "", ...inputs }, pinned_prompts: {} });
+const scene = (visit: number, hash: string) => ev({ type: "node-finished", node: "feature.scene", visit, status: "succeeded", writes: { "feature.scene": { scene_hash: hash } } });
+const turn = (visit: number, question: string, kind = "how-we-know", about: string[] = []) =>
+  ev({ type: "node-finished", node: "copilot.turn", visit, status: "succeeded", writes: { "copilot.turn": { question, about, kind, levels: [] }, "copilot.question": question } });
+const park = (visit: number, question: string) => ev({ type: "attention-raised", node: "copilot.turn", visit, reason: question, code: "awaiting-answer", ask: { kind: "answer", question }, page_scoped: true });
+const answer = (visit: number, kind: string, typed = "", drawn = "") =>
+  ev({ type: "attention-resolved", node: "copilot.turn", visit, reply: typed, source: "operator", answer: { kind, typed, drawn } });
+const gen = (generation: number, events: LoggedEvent[]): CopilotGeneration => ({ generation, events });
+
+describe("copilotRunId (D7)", () => {
+  test("a generation's id round-trips, and nothing else parses as one", () => {
+    expect(copilotRunId("billing-abc123", 3)).toBe("copilot--billing-abc123--g3");
+    expect(parseCopilotRunId("copilot--billing-abc123--g3")).toEqual({ feature: "billing-abc123", generation: 3 });
+    expect(parseCopilotRunId("feature--billing-abc123--r1")).toBeNull();
+    expect(parseCopilotRunId("copilot--billing--g0")).toBeNull();
+    expect(parseCopilotRunId("copilot--Billing--g1")).toBeNull();
+  });
+});
+
+describe("foldCopilotHistory (CP-6, D5)", () => {
+  test("an exchange is a turn joined to the operator's answer on the same visit, with the scene it was asked about", () => {
+    const h = foldCopilotHistory([gen(1, [started(), scene(1, "a".repeat(64)), turn(1, "Who finds out?", "failure-owner", ["box-1"]), park(1, "Who finds out?"), answer(1, "answer", "The on-call engineer")])]);
+    expect(h.exchanges).toEqual([{ generation: 1, visit: 1, question: "Who finds out?", kind: "failure-owner", about: ["box-1"], scene_hash: "a".repeat(64), complete: false, answer: { kind: "answer", typed: "The on-call engineer", drawn: "" } }]);
+    expect(h.answered).toBe(true);
+    expect(h.levels).toEqual({});
+    expect(h.asked_kinds).toEqual(["failure-owner"]);
+  });
+
+  test("an open question has a null answer; a resume's resolution is not an answer", () => {
+    const h = foldCopilotHistory([gen(1, [started(), scene(1, "a".repeat(64)), turn(1, "Q1"), park(1, "Q1"), ev({ type: "attention-resolved", node: "copilot.turn", visit: 1, source: "resume" })])]);
+    expect(h.exchanges[0]!.answer).toBeNull();
+    expect(h.answered).toBe(false);
+  });
+
+  test("only the last eight exchanges are kept, oldest first", () => {
+    const events: LoggedEvent[] = [started()];
+    for (let v = 1; v <= 11; v++) events.push(scene(v, "b".repeat(64)), turn(v, `Q${v}`), park(v, `Q${v}`), answer(v, "answer", `A${v}`));
+    const h = foldCopilotHistory([gen(1, events)]);
+    expect(HISTORY_EXCHANGES).toBe(8);
+    expect(h.exchanges.map((x) => x.question)).toEqual(["Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11"]);
+  });
+
+  test("skips are this session's: a look-again starts a new session and forgets them", () => {
+    const h1 = foldCopilotHistory([gen(1, [started(), turn(1, "Q1"), answer(1, "skip"), turn(2, "Q2"), answer(2, "skip")])]);
+    expect(h1.skipped).toEqual(["Q1", "Q2"]);
+    expect(h1.answered).toBe(false); // a skip is not an answer: the diagnostic still runs
+    const h2 = foldCopilotHistory([gen(1, [started(), turn(1, "Q1"), answer(1, "skip"), turn(2, "Q2"), answer(2, "look-again"), turn(3, "Q3"), answer(3, "skip")])]);
+    expect(h2.skipped).toEqual(["Q3"]);
+  });
+
+  test("the history folds across generations, oldest first, whatever order they are given in", () => {
+    const g1 = gen(1, [started(), turn(1, "Q1", "part-not-action"), answer(1, "answer", "A part")]);
+    const g2 = gen(2, [started(), turn(1, "Q2", "goal-matches"), park(1, "Q2")]);
+    const h = foldCopilotHistory([g2, g1]);
+    expect(h.exchanges.map((x) => [x.generation, x.visit, x.question])).toEqual([[1, 1, "Q1"], [2, 1, "Q2"]]);
+    expect(h.answered).toBe(true);
+    expect(h.asked_kinds).toEqual(["part-not-action", "goal-matches"]);
+  });
+
+  test("a generation opened with an answer (D7) answers the old generation's last question, and keeps its session", () => {
+    const g1 = gen(1, [started(), turn(1, "Q1"), answer(1, "skip"), turn(2, "Q2"), park(2, "Q2")]);
+    const g2 = gen(2, [started({ opening_answer: JSON.stringify({ kind: "skip", typed: "", drawn: "" }) }), turn(1, "Q3")]);
+    const h = foldCopilotHistory([g1, g2]);
+    expect(h.exchanges.find((x) => x.question === "Q2")!.answer).toEqual({ kind: "skip", typed: "", drawn: "" });
+    expect(h.skipped).toEqual(["Q1", "Q2"]);
+    // a generation started by a press (no opening answer) is a new session
+    const g2b = gen(2, [started(), turn(1, "Q3")]);
+    expect(foldCopilotHistory([g1, g2b]).skipped).toEqual([]);
+  });
+
+  test("a typed marker stays in `typed`: the parts are kept apart (R6b)", () => {
+    const h = foldCopilotHistory([gen(1, [started(), turn(1, "Q1"), answer(1, "answer", "(drawn: added a box)")])]);
+    expect(h.exchanges[0]!.answer).toEqual({ kind: "answer", typed: "(drawn: added a box)", drawn: "" });
+  });
+
+  test("a turn whose output is not a turn is not an exchange; a completion is not an asked kind", () => {
+    const h = foldCopilotHistory([gen(1, [
+      started(),
+      ev({ type: "node-finished", node: "copilot.turn", visit: 1, status: "succeeded", writes: { "copilot.turn": "nonsense" } }),
+      ev({ type: "node-finished", node: "copilot.turn", visit: 2, status: "succeeded", writes: { "copilot.turn": { question: "Nothing more to ask", about: [], kind: "complete", levels: [], complete: true } } }),
+    ])]);
+    expect(h.exchanges.map((x) => x.complete)).toEqual([true]);
+    expect(h.asked_kinds).toEqual([]);
+  });
+});
+
+describe("copilotTurnProblem (CP-4)", () => {
+  const good = { question: "Who finds out when Slack is down?", about: ["box-1"], kind: "failure-owner", levels: [] };
+  const reads = { "feature.scene": { element_ids: ["box-1", "arrow-1"] } };
+  const check = (t: unknown, q: unknown = (t as { question?: unknown })?.question) => copilotTurnProblem({ "copilot.turn": t, "copilot.question": q }, reads);
+
+  test("a well-formed turn passes", () => {
+    expect(check(good)).toBeNull();
+    expect(check({ ...good, decision: "Slack only for urgent items" })).toBeNull();
+    expect(check({ question: "Nothing more to ask", about: [], kind: "complete", levels: [], complete: true })).toBeNull();
+  });
+
+  test("levels must be empty until B1c", () => {
+    expect(check({ ...good, levels: [{ box: "slack", level: 2, quote: "x" }] })).toContain("levels must be empty");
+    expect(check({ ...good, levels: undefined })).toContain("levels must be []");
+  });
+
+  test("the question the run parks on must be the turn's question", () => {
+    expect(check(good, "a different question")).toContain("copilot.question must be exactly");
+    expect(copilotTurnProblem({ "copilot.turn": good }, reads)).toContain("copilot.question must be exactly");
+  });
+
+  test("shape: a question, a known kind, element ids that are in the drawing, no extra keys", () => {
+    expect(check({ ...good, question: " " })).toContain("must be your one question");
+    expect(check({ ...good, kind: "vibes" })).toContain("kind must be one of");
+    expect(check({ ...good, about: ["box-9"] })).toContain('"box-9", which is not in the drawing');
+    expect(check({ ...good, about: "box-1" })).toContain("about must be a list");
+    expect(check({ ...good, answer: "the answer" })).toContain("keys the contract does not take: answer");
+    expect(check({ ...good, complete: true })).toContain('"complete": true goes with kind "complete"');
+    expect(copilotTurnProblem({ "copilot.turn": "Who?" })).toContain("must be an object");
+  });
+
+  test("the structural kinds and the diagnostic are kinds a turn may give", () => {
+    for (const kind of ["arrow-self-loop", "part-not-action", "goal-matches", "how-we-know", "diagnostic", "follow-up"]) expect(check({ ...good, kind })).toBeNull();
+  });
+
+  test("asCopilotTurn reads a turn back tolerantly", () => {
+    expect(asCopilotTurn({ question: " Q ", about: ["a", 3], kind: "goal-matches", levels: [1] })).toEqual({ question: "Q", about: ["a"], kind: "goal-matches", levels: [] });
+    expect(asCopilotTurn({ about: [] })).toBeNull();
+  });
+});
+
+describe("sceneText (CP-2)", () => {
+  const elements: SceneElement[] = [
+    { id: "box-a", type: "rectangle", x: 0, y: 0, width: 200, height: 100 },
+    { id: "text-a", type: "text", text: "Billing", containerId: "box-a", x: 50, y: 40, width: 100, height: 20 },
+    { id: "box-b", type: "rectangle", x: 300, y: 0, width: 200, height: 100 },
+    { id: "text-b", type: "text", text: "Raise error", containerId: "box-b", x: 350, y: 40, width: 100, height: 20 },
+    { id: "arrow-1", type: "arrow", x: 0, y: 0, width: 10, height: 10, startBinding: { elementId: "box-a" }, endBinding: { elementId: "box-b" } },
+    { id: "arrow-1-label", type: "text", text: "invoice", containerId: "arrow-1", x: 0, y: 0, width: 10, height: 10 },
+    { id: "loop", type: "arrow", x: 0, y: 0, width: 10, height: 10, startBinding: { elementId: "box-b" }, endBinding: { elementId: "box-b" } },
+    { id: "note", type: "text", text: "Query", containerId: null, x: 900, y: 900, width: 40, height: 20 },
+  ];
+  const state = { name: "Invoices", goal: "Bill customers monthly", boxes: [{ slug: "billing", name: "Billing", element_id: "box-a" }], links: ["arrow-1"] };
+  const s = { elements };
+  const picture = resolvePicture(state, s);
+  const gaps = pictureGaps(state, s, picture);
+
+  test("names the goal, the bound boxes by slug, the links with labels, unbound shapes and arrows with their ends, free text and the gaps — each element with its id", () => {
+    const text = sceneText(state, s, picture, gaps);
+    expect(text).toContain("Goal: Bill customers monthly");
+    expect(text).toContain('- billing: "Billing" [box-a]');
+    expect(text).toContain('"Billing" [box-a] → "Raise error" [box-b] [arrow-1], says "invoice"');
+    expect(text).toContain('a rectangle [box-b] named "Raise error"');
+    expect(text).toContain('from "Raise error" [box-b] to "Raise error" [box-b] [loop], says nothing');
+    expect(text).toContain('"Query" [note]');
+    expect(text).toContain("arrow-self-loop: An arrow starts and ends on");
+    expect(text.length).toBeLessThan(3000);
+  });
+
+  test("an empty drawing says so", () => {
+    expect(sceneText(state, null, resolvePicture(state, null), [])).toContain("Nothing has been drawn yet.");
+  });
+});

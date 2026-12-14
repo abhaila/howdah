@@ -110,6 +110,10 @@
  * `fixtures/cycle-budget-shapes.json`, and that entry with exactly the additions declared in
  * graphs/cycle-budget-additions.ts taken away must equal improve-codebase's entry HERE. A later
  * change to improve-codebase moves its SIBLING entry.
+ *
+ * A THIRD NEW GRAPH, 2026-12-13 (HOW-126): `question-feature`, the Feature co-pilot, is
+ * hand-written and born after the hash above was pinned, so it is pinned in ITS OWN sibling,
+ * `fixtures/later-shapes.json` — a graph born later is added there, never here.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -130,15 +134,18 @@ const isFeatureGraph = (name: string): name is (typeof FEATURE_GRAPHS)[number] =
 /** HOW-108: improve-codebase with per-cycle budgets, as it is now */
 const CYCLE_BUDGET_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "cycle-budget-shapes.json"), "utf8")) as Record<string, Shape>;
 const isCycleBudgetGraph = (name: string) => (CYCLE_BUDGET_GRAPHS as string[]).includes(name);
+/** HOW-126: graphs born after the pre-spec hash was pinned, each pinned in this sibling instead */
+const LATER_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "later-shapes.json"), "utf8")) as Record<string, Shape>;
 
 describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", () => {
   test("every graph's compiled shape still matches the pre-conversion snapshot", () => {
     // Fails loudly if a conversion drops a write, moves a scope, renames an edge label or
     // reorders edges — the ways a conversion can look right and route wrong.
-    expect(Object.keys(GRAPHS).sort()).toEqual(Object.keys(BEFORE).sort());
+    expect(Object.keys(GRAPHS).filter((n) => !(n in LATER_SHAPES)).sort()).toEqual(Object.keys(BEFORE).sort());
     // The name travels INSIDE the compared value so a failure says which graph drifted;
     // bun:test's expect() takes no message argument.
     for (const [name, g] of Object.entries(GRAPHS)) {
+      if (name in LATER_SHAPES) continue; // HOW-126: held below against its own sibling
       const before = BEFORE[name];
       expect(before).toBeDefined();
       if (!before) continue; // noUncheckedIndexedAccess: the key check above is the assertion
@@ -170,6 +177,15 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       expect({ [name]: now }).toEqual({ [name]: CYCLE_BUDGET_SHAPES[name]! });
       expect({ [name]: stripCycleBudgetAdditions(name, CYCLE_BUDGET_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
       expect(Bun.deepEquals(CYCLE_BUDGET_SHAPES[name], BEFORE[name])).toBe(false);
+    }
+  });
+
+  test("HOW-126: a graph born later is pinned in the later sibling, and only there", () => {
+    expect(Object.keys(LATER_SHAPES).sort()).toEqual(["question-feature"]);
+    for (const [name, shape] of Object.entries(LATER_SHAPES)) {
+      expect(BEFORE[name]).toBeUndefined();
+      expect(GRAPHS[name]).toBeDefined();
+      expect({ [name]: JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) }).toEqual({ [name]: shape });
     }
   });
 

@@ -477,8 +477,16 @@ describe("builtinReads — the other half of a built-in's contract", () => {
     expect(builtinReads({ id: "c", kind: "command", run: "feature:check-claim", reads: [], writes: [] })).toEqual(["feature"]);
   });
 
+  // HOW-126: feature:scene reads the run's `feature` input BY NAME to find the drawing
+  test("feature:scene names its read too", () => {
+    const step = (reads: string[]) => ({ id: "c", kind: "command" as const, run: "feature:scene", reads, writes: [] });
+    expect(builtinReads(step([]))).toEqual(["feature"]);
+    expect(missingBuiltinReads(step([]))).toEqual(["feature"]);
+    expect(missingBuiltinReads(step(["feature"]))).toEqual([]);
+  });
+
   test("every other built-in works from its cwd, so its reads are the operator's own business", () => {
-    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge", "feature:check-claim"].includes(x.run)))
+    for (const b of COMMAND_BUILTINS.filter((x) => !["runs:launch", "runs:await", "git:restack", "repair:changed", "pr:auto-merge", "feature:check-claim", "feature:scene"].includes(x.run)))
       expect(builtinReads({ id: "c", kind: "command", run: b.run, reads: [], writes: [] }), b.run).toBeUndefined();
     expect(builtinReads({ id: "c", kind: "command", run: "./ci.sh", reads: [], writes: [] })).toBeUndefined();
     expect(builtinReads({ id: "a", kind: "agent", prompt: "x.a", reads: [], writes: [] })).toBeUndefined();
