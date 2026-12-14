@@ -157,6 +157,11 @@ core's `Predicate`:
 
    (b) is the cleaner end state. Only quick-task matches exactly today.
 
+   **Shipped as HOW-139 (option b, with the version marker).** Hash v2 sorts each step's reads;
+   `run-started.graph_hash_version` records it, and a run is always compared at the version it
+   started on, so no pinned run answers anything. The 14 ordered `reads:` lists are still in
+   the spike's front matter; removing them waits on findings 2 and 4.
+
 2. **Declared reads that are not in the prompt text.**
    - (c) `implementation.implement` declared `worktree.verify_command`, and its v2 body never
      named it (the HOW-44 comment called it headroom). HOW-15 (implementation.implement v3)

@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "name": "pin-v1",
+  "description": "recorded before HOW-139",
+  "entry": "v.a",
+  "inputs": [
+    "goal",
+    "work"
+  ],
+  "fields": [
+    {
+      "key": "goal",
+      "kind": "text",
+      "scope": "sticky"
+    },
+    {
+      "key": "work",
+      "kind": "text",
+      "scope": "sticky"
+    },
+    {
+      "key": "summary",
+      "kind": "text",
+      "scope": "sticky"
+    },
+    {
+      "key": "result",
+      "kind": "text",
+      "scope": "sticky"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "v.a",
+      "kind": "agent",
+      "prompt": "v.a",
+      "reads": [
+        "work",
+        "goal"
+      ],
+      "writes": [
+        "summary"
+      ]
+    },
+    {
+      "id": "v.b",
+      "kind": "agent",
+      "prompt": "v.b",
+      "reads": [
+        "summary",
+        "goal",
+        "work"
+      ],
+      "writes": [
+        "result"
+      ]
+    },
+    {
+      "id": "done",
+      "kind": "terminal",
+      "outcome": "success"
+    }
+  ],
+  "edges": [
+    {
+      "from": "v.a",
+      "to": "v.b"
+    },
+    {
+      "from": "v.b",
+      "to": "done"
+    }
+  ]
+}

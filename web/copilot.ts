@@ -39,7 +39,7 @@ import { normalizeRunName } from "../core/run-name";
 import { parkSummary } from "../core/park-summary";
 import { resolveReply } from "../engine/control";
 import { copilotGenerations } from "../engine/executors/feature-scene";
-import { expectedGraphHash, graphHash } from "../engine/graph-pin";
+import { expectedGraphHash, graphHash, graphHashVersion } from "../engine/graph-pin";
 import { questionFeature } from "../graphs/question-feature";
 import { GRAPHS } from "../graphs/index";
 import { readLog } from "../log/write";
@@ -128,7 +128,7 @@ export function copilotView(ctx: Pick<FeatureCtx, "runsDir" | "runInfo">, featur
   const events = readLog(path);
   if (!events.some((e) => e.type === "run-started")) return { ...base, state: "starting", stale: false, claimed_at };
   const pinned = expectedGraphHash(events);
-  const oldGraph = pinned !== null && pinned !== graphHash(questionFeature);
+  const oldGraph = pinned !== null && pinned !== graphHash(questionFeature, graphHashVersion(events));
   const { status, ask, paused } = deriveStatus(events);
   if (status === "done" || status === "failed-terminal") return { ...base, state: "ended", stale: true };
   if (ask && ask.code === "awaiting-answer") return { ...base, state: "asking", stale: oldGraph, ask: askOf(events, history, n, ask) };

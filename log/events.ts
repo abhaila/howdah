@@ -188,6 +188,13 @@ export type RunEvent =
        * pinned in the run dir. Absent = a log written before HOW-90 — never checked on resume.
        */
       graph_hash?: string;
+      /**
+       * HOW-139: which hash algorithm `graph_hash` is. Absent = v1 (each step's `reads` hashed in
+       * declared order); 2 sorts them first. Resume, a jump and `--graph` always compare at THIS
+       * version (engine/graph-pin.ts graphHashVersion), so a run is never told its graph changed
+       * because the algorithm did.
+       */
+      graph_hash_version?: 2;
     }
   | {
       /**

@@ -49,7 +49,7 @@ import { ContextStore } from "../core/context";
 import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
 import { EventLog, readLog } from "../log/write";
 import { rendersReply, replayState, type ReplayedState } from "./replay";
-import { expectedGraphHash, graphHash, pinnedGraph, resumeGraph } from "./graph-pin";
+import { expectedGraphHash, graphHash, graphHashVersion, pinnedGraph, resumeGraph } from "./graph-pin";
 import { AttentionCenter, type Notifier } from "./attention";
 import { inspectLock, pidAlive as lockPidAlive, processCommand, processStart, releaseHeld, tryAcquireLock, unlinkQuiet, type Holder } from "../log/lockfile";
 import { asksOfRound, clockTime, currentProposal, decisionKind, findDecision, nextSeq, roundComments } from "./slice-decision";
@@ -281,7 +281,7 @@ export function jumpRefusal(
   // `--graph pinned`), not merely the registry's.
   const graph = resumeGraph(runDir, events, current);
   const expected = expectedGraphHash(events);
-  if (expected !== null && expected !== graphHash(graph)) {
+  if (expected !== null && expected !== graphHash(graph, graphHashVersion(events))) {
     const run = basename(runDir);
     const choices = [
       ...(pinnedGraph(runDir, events) ? [`\`resume ${run} --graph pinned\``] : []),

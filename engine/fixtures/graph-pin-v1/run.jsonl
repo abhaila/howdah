@@ -1,0 +1,9 @@
+{"type":"run-started","graph":"pin-v1","inputs":{"goal":"g","work":"w"},"pinned_prompts":{"v.a":1,"v.b":1},"graph_hash":"ba512c8147b496d4","seq":1,"ts":"2026-12-14T07:37:31.073Z"}
+{"type":"node-started","node":"v.a","visit":1,"attempt_id":"v.a#1","seq":2,"ts":"2026-12-14T07:37:31.076Z"}
+{"type":"prompt-rendered","node":"v.a","visit":1,"prompt":"v.a","prompt_version":1,"rendered_hash":"708e230b14839ce6","context_read":{"goal":"g","work":"w"},"harness":"claude","skills":[],"output_keys":["summary"],"suffix_version":14,"render_version":2,"context_cap":64000,"output_types":{"summary":{"kind":"text"}},"seq":3,"ts":"2026-12-14T07:37:31.077Z"}
+{"type":"node-finished","node":"v.a","visit":1,"status":"succeeded","writes":{"summary":"s"},"seq":4,"ts":"2026-12-14T07:37:31.078Z"}
+{"type":"edge-taken","from":"v.a","to":"v.b","seq":5,"ts":"2026-12-14T07:37:31.078Z"}
+{"type":"node-started","node":"v.b","visit":1,"attempt_id":"v.b#1","seq":6,"ts":"2026-12-14T07:37:31.078Z"}
+{"type":"prompt-rendered","node":"v.b","visit":1,"prompt":"v.b","prompt_version":1,"rendered_hash":"ffca0c7b21663060","context_read":{"summary":"s","goal":"g","work":"w"},"harness":"claude","skills":[],"output_keys":["result"],"suffix_version":14,"render_version":2,"context_cap":64000,"output_types":{"result":{"kind":"text"}},"seq":7,"ts":"2026-12-14T07:37:31.079Z"}
+{"type":"node-finished","node":"v.b","visit":1,"status":"failed","writes":{},"seq":8,"ts":"2026-12-14T07:37:31.079Z"}
+{"type":"attention-raised","node":"v.b","visit":1,"reason":"attempt failed","code":"attempt-failed","seq":9,"ts":"2026-12-14T07:37:31.080Z"}
