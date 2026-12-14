@@ -3,16 +3,17 @@
  * and a step file per agent step — is a local graph like any other: listed, runnable, gated by
  * the builder's rules, and able to break only itself. What differs is pinned too: loading one
  * runs no code, its step files reach the engine as data (never a copy in a prompts directory),
- * and the builder does not own it yet.
+ * and the builder does not own a hand-written one. HOW-135: the builder WRITES this format for
+ * a new graph, in one standard layout, and opens and saves over only a directory in that layout.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../engine/run";
 import { reconstructRender } from "../prompts/library";
 import { specOf } from "../core/graph-spec";
-import { saveBuilderGraph } from "./builder";
+import { renderSpecModule, saveBuilderGraph } from "./builder";
 import {
   ensureLocalDirs, isLocalDotGraph, listLocalDotNames, listLocalGraphNames, loadDotGraph, loadLocalGraphs,
   localDotDir, localGraphPath, localPromptsDir, promptSearchPath,
@@ -239,16 +240,122 @@ describe("one name, one graph", () => {
     }]);
   });
 
-  test("the builder cannot create over a DOT graph's name, nor update it into a second copy", async () => {
+  test("a hand-written DOT graph is not the builder's: no create over its name, no update, nothing written", async () => {
     const h = home();
-    writeDot(h, "fix-bug");
-    const spec = specOf((await loadRegistry(h, ROOT)).graphs["fix-bug"]!)!;
+    const dir = writeDot(h, "fix-bug");
+    const bytes = () => Object.fromEntries(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+    const before = bytes();
+    const reg = await loadRegistry(h, ROOT);
+    // it loads and runs, and the builder leaves it alone: its comments and spacing are the operator's
+    expect(reg.dotStandard?.["fix-bug"]).toBe(false);
+    expect(catalogOf(reg).find((g) => g.name === "fix-bug")).toMatchObject({ source: "local", builder: false });
+    const spec = specOf(reg.graphs["fix-bug"]!)!;
     const prompts = { "fix-bug.plan": "Plan {{ context.goal }}", "fix-bug.build": "Build {{ context.plan }}", "fix-bug.review": "Review {{ context.plan }}" };
     const created = await saveBuilderGraph({ home: h, repoRoot: ROOT, spec, prompts, intent: "create" });
     expect(created).toMatchObject({ ok: false, code: "exists" });
     const updated = await saveBuilderGraph({ home: h, repoRoot: ROOT, spec, prompts, intent: "update" });
-    expect(updated).toMatchObject({ ok: false, error: expect.stringContaining("graphs/fix-bug/") });
+    expect(updated).toMatchObject({ ok: false, error: '"fix-bug" is written by hand — edit it in its directory, graphs/fix-bug/ (the builder only saves over a graph directory that is in its own layout)' });
+    expect(bytes()).toEqual(before);
     expect(existsSync(localGraphPath(h, "fix-bug"))).toBe(false);
     expect(existsSync(localPromptsDir(h))).toBe(false);
   });
+
+  test("HOW-135: a graph the builder saved is a DOT graph the builder can open, and save again without moving a byte", async () => {
+    const h = home();
+    writeDot(h, "fix-bug");
+    // the same graph, saved by the builder under another name: its spec and its instructions
+    const hand = loadDotGraph(h, "fix-bug", ROOT);
+    const spec = JSON.parse(JSON.stringify(specOf(hand.graph)).replaceAll("fix-bug", "built")) as NonNullable<ReturnType<typeof specOf>>;
+    const prompts = Object.fromEntries(Object.entries(hand.bodies).map(([id, body]) => [id.replace("fix-bug.", "built."), body]));
+    expect(await saveBuilderGraph({ home: h, repoRoot: ROOT, spec, prompts, intent: "create" })).toMatchObject({ ok: true, created: true });
+
+    const dir = localDotDir(h, "built");
+    const bytes = () => Object.fromEntries(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+    const first = bytes();
+    expect(Object.keys(first)).toEqual(["build.md", "graph.dot", "plan.md", "review.md"]);
+    const reg = await loadRegistry(h, ROOT);
+    expect(reg.problems).toEqual([]);
+    expect(reg.format?.["built"]).toBe("dot");
+    expect(reg.dotStandard?.["built"]).toBe(true);
+    expect(catalogOf(reg).find((g) => g.name === "built")).toMatchObject({ source: "local", builder: true });
+    // the two directories are the same graph, written two ways
+    expect(specOf(reg.graphs["built"]!)).toEqual(spec);
+
+    // save → reload → save is byte-stable, with and without the bodies in the payload
+    for (const payload of [{}, prompts]) {
+      expect(await saveBuilderGraph({ home: h, repoRoot: ROOT, spec: specOf((await loadRegistry(h, ROOT)).graphs["built"]!)!, prompts: payload, intent: "update" })).toMatchObject({ ok: true, created: false });
+      expect(bytes()).toEqual(first);
+    }
+    expect(existsSync(localGraphPath(h, "built"))).toBe(false);
+    expect(existsSync(localPromptsDir(h))).toBe(false);
+  });
+
+  test("HOW-135: an update rewrites the directory in place, drops a removed step's file, and leaves other files alone", async () => {
+    const h = home();
+    const spec: NonNullable<ReturnType<typeof specOf>> = {
+      version: 1, name: "grows", description: "", fields: [{ key: "goal", kind: "text", scope: "sticky" }, { key: "plan", kind: "text", scope: "sticky" }], inputs: ["goal"], entry: "plan",
+      nodes: [
+        { id: "plan", kind: "agent", prompt: "grows.plan", reads: [], writes: ["plan"] },
+        { id: "build", kind: "agent", prompt: "grows.build", reads: [], writes: [] },
+        { id: "done", kind: "terminal", outcome: "success" },
+      ],
+      edges: [{ from: "plan", to: "build" }, { from: "build", to: "done" }],
+    };
+    const prompts = { "grows.plan": "Plan {{ context.goal }}", "grows.build": "Build {{ context.plan }}" };
+    expect((await saveBuilderGraph({ home: h, repoRoot: ROOT, spec, prompts, intent: "create" })).ok).toBe(true);
+    const dir = localDotDir(h, "grows");
+    writeFileSync(join(dir, "NOTES.txt"), "mine\n");
+    writeFileSync(join(dir, "README.md"), "# not a step\n");
+
+    const smaller = { ...spec, nodes: spec.nodes.filter((n) => n.id !== "build"), edges: [{ from: "plan", to: "done" }] };
+    const saved = await saveBuilderGraph({ home: h, repoRoot: ROOT, spec: smaller, prompts: { "grows.plan": "Plan better: {{ context.goal }}" }, intent: "update" });
+    expect(saved.ok, saved.ok ? "" : saved.error).toBe(true);
+    expect(readdirSync(dir).sort()).toEqual(["NOTES.txt", "README.md", "graph.dot", "plan.md"]);
+    expect(readFileSync(join(dir, "plan.md"), "utf8")).toBe("---\nwrites: [plan]\n---\nPlan better: {{ context.goal }}\n");
+    expect(readFileSync(join(dir, "README.md"), "utf8")).toBe("# not a step\n");
+    expect(readFileSync(join(dir, "graph.dot"), "utf8")).not.toContain("build");
+    expect((await loadRegistry(h, ROOT)).dotStandard?.["grows"]).toBe(true);
+  });
+
+  test("HOW-135: a create never lands in a directory that already holds files, and a refused create leaves no directory", async () => {
+    const h = home();
+    const spec: NonNullable<ReturnType<typeof specOf>> = {
+      version: 1, name: "squat", description: "", fields: [{ key: "goal", kind: "text", scope: "sticky" }], inputs: ["goal"], entry: "work",
+      nodes: [{ id: "work", kind: "agent", prompt: "squat.work", reads: [], writes: [] }, { id: "done", kind: "terminal", outcome: "success" }],
+      edges: [{ from: "work", to: "done" }],
+    };
+    const prompts = { "squat.work": "Do {{ context.goal }}" };
+    // refused by the format, after the verdict: a default the list of optional inputs cannot hold
+    const unwritable = await saveBuilderGraph({ home: h, repoRoot: ROOT, spec: { ...spec, fields: [...spec.fields, { key: "note", kind: "text", scope: "sticky" }], optionalInputs: { note: "a, b" } }, prompts, intent: "create" });
+    expect(unwritable).toMatchObject({ ok: false, error: expect.stringContaining('"squat" cannot be saved as a graph directory: the default of the optional input `note` contains ","') });
+    expect(existsSync(join(h, "graphs"))).toBe(false);
+
+    mkdirSync(localDotDir(h, "squat"), { recursive: true });
+    writeFileSync(join(localDotDir(h, "squat"), "work.md"), "somebody's notes\n");
+    const refused = await saveBuilderGraph({ home: h, repoRoot: ROOT, spec, prompts, intent: "create" });
+    expect(refused).toMatchObject({ ok: false, error: "graphs/squat/ already exists and is not a graph — move it away, or pick another name" });
+    expect(readFileSync(join(localDotDir(h, "squat"), "work.md"), "utf8")).toBe("somebody's notes\n");
+    expect(readdirSync(localDotDir(h, "squat"))).toEqual(["work.md"]);
+  });
+
+  test("HOW-135: a graph that is already a .ts module keeps saving as .ts — no directory appears", async () => {
+    const h = home();
+    const spec: NonNullable<ReturnType<typeof specOf>> = {
+      version: 1, name: "older", description: "", fields: [{ key: "goal", kind: "text", scope: "sticky" }], inputs: ["goal"], entry: "work",
+      nodes: [{ id: "work", kind: "agent", prompt: "older.work", reads: ["goal"], writes: [] }, { id: "done", kind: "terminal", outcome: "success" }],
+      edges: [{ from: "work", to: "done" }],
+    };
+    ensureLocalDirs(h);
+    writeFileSync(join(localPromptsDir(h), "older.work.md"), "---\nid: older.work\nversion: 2\n---\nDo {{ context.goal }}\n");
+    writeFileSync(localGraphPath(h, "older"), renderSpecModule(spec, ROOT));
+    const saved = await saveBuilderGraph({ home: h, repoRoot: ROOT, spec: { ...spec, description: "edited" }, prompts: { "older.work": "Do it well: {{ context.goal }}" }, intent: "update" });
+    expect(saved.ok, saved.ok ? "" : saved.error).toBe(true);
+    expect(readFileSync(localGraphPath(h, "older"), "utf8")).toBe(renderSpecModule({ ...spec, description: "edited" }, ROOT));
+    expect(readFileSync(join(localPromptsDir(h), "older.work.md"), "utf8")).toBe("---\nid: older.work\nversion: 2\n---\nDo it well: {{ context.goal }}\n");
+    expect(existsSync(localDotDir(h, "older"))).toBe(false);
+    expect(readdirSync(join(h, "graphs"))).toEqual(["older.ts"]);
+    const reg = await loadRegistry(h, ROOT);
+    expect(reg.format?.["older"]).toBeUndefined();
+    expect(catalogOf(reg).find((g) => g.name === "older")).toMatchObject({ builder: true });
+  }, 30_000);
 });

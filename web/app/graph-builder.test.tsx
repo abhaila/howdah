@@ -42,6 +42,7 @@ import { StepFields, choiceSentence, sayChoices } from "./builder/step-form";
 import { StepRoutes } from "./builder/branching";
 import { ProblemText, plainProblem } from "./builder/problem";
 import { FieldsPane } from "./builder/fields";
+import { Properties } from "./builder/properties";
 import { freeSpotNear, nextFreePosition, segmentHitsBox } from "./lib/layout";
 import { ToastProvider } from "./components/ui/toast";
 import { Input } from "./components/ui/input";
@@ -2921,5 +2922,40 @@ describe("HOW-68 sign-off: what the builder says and where a clicked step lands"
     expect(revealShift({ x: 0, y: 0, zoom: 1 }, { width: 200, height: 400 }, { x: 500, y: 40 })).toEqual({ x: 32 - 500, y: 0, zoom: 1 });
     // an unmeasured pane answers nothing rather than a confident wrong pan
     expect(revealShift({ x: 0, y: 0, zoom: 1 }, { width: 0, height: 0 }, { x: 500, y: 40 })).toBeNull();
+  });
+});
+
+/**
+ * HOW-135: the panel says which files a save writes, and a new graph is a graph directory.
+ * The server decides the format (graphs/builder.ts); this is only the sentence, kept true.
+ */
+describe("HOW-135: what saving writes", () => {
+  let mountedRoot: Root | null = null;
+  let el: HTMLElement | null = null;
+  afterEach(() => { act(() => { mountedRoot?.unmount(); }); el?.remove(); mountedRoot = null; el = null; });
+  const panel = async (draft: Draft): Promise<string[]> => {
+    el = document.createElement("div");
+    document.body.appendChild(el);
+    mountedRoot = createRoot(el);
+    await act(async () => {
+      mountedRoot!.render(<ToastProvider><Properties draft={draft} dispatch={() => {}} problems={[]} selection={null} onSelect={() => {}} onPreset={() => {}} /></ToastProvider>);
+    });
+    return [...el.querySelectorAll(".font-mono > div")].map((d) => d.textContent ?? "");
+  };
+  const shared = (d: Draft): Draft => ({
+    ...d,
+    spec: { ...d.spec, nodes: [...d.spec.nodes, { id: "again", kind: "agent", prompt: "my-graph.work", reads: [], writes: [] }] },
+  });
+
+  test("a new graph: its directory, graph.dot, and one file per set of instructions", async () => {
+    const draft = shared(PRESETS.find((p) => p.id === "blank")!.build("my-graph"));
+    expect(await panel(draft)).toEqual(["graphs/my-graph/graph.dot", "graphs/my-graph/work.md"]);
+    expect(el!.textContent).toContain("graphs/my-graph/");
+    expect(el!.textContent).not.toContain("my-graph.ts");
+  });
+
+  test("a graph that is already a .ts module: the module, and its prompts in the prompts directory", async () => {
+    const draft: Draft = { ...shared(PRESETS.find((p) => p.id === "blank")!.build("my-graph")), saved: true, format: "ts" };
+    expect(await panel(draft)).toEqual(["graphs/my-graph.ts", "prompts/my-graph.work.md", "prompts/my-graph.work.md"]);
   });
 });

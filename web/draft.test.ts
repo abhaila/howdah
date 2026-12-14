@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createHowdahServer } from "./server";
 import { EventLog } from "../log/write";
 import type { RunEvent } from "../log/events";
-import { localGraphPath, loadLocalGraph } from "../graphs/local";
+import { loadDotGraph, localDotDir, localGraphPath } from "../graphs/local";
 import { specOf, type GraphSpec } from "../core/graph-spec";
 import { CATALOG, cleanDraft } from "../core/fixtures/graph-draft";
 import type { ReadyDraft } from "./draft";
@@ -55,8 +55,9 @@ function seedRun(id: string, opts: { phase?: Phase; draft?: unknown; catalog?: u
   ev({ type: "run-finished", outcome: "success" });
 }
 
-const graphFile = (name: string) => readFileSync(localGraphPath(home, name), "utf8");
-const savedSpec = async (name: string): Promise<GraphSpec> => specOf(await loadLocalGraph(home, name, ROOT))!;
+// HOW-135: a saved draft is a NEW graph, so it is a graph directory — `graph.dot` and step files
+const graphFile = (name: string) => readFileSync(join(localDotDir(home, name), "graph.dot"), "utf8");
+const savedSpec = async (name: string): Promise<GraphSpec> => specOf(loadDotGraph(home, name, ROOT).graph)!;
 
 describe("GET /api/runs/:id/draft — the D-4A states", () => {
   test("an unknown run is 404 with a reason", async () => {
@@ -127,26 +128,28 @@ describe("POST /api/runs/:id/draft/save — Save is the approval", () => {
     expect(((await r.json()) as { error: string }).error).toBe(`"quick-task" is one of Howdah's own graphs — pick another name`);
   });
 
-  test("a free name writes <name>.ts with drafted {run, draftHash}; GET then reports saved; a second Save is refused", async () => {
+  test("a free name writes the graph's directory with drafted {run, draftHash}; GET then reports saved; a second Save is refused", async () => {
     seedRun("to-save");
     const hash = (await get("to-save")).body.draftHash;
     const r = await save("to-save", "my-review");
     expect(r.status).toBe(201);
     expect(await r.json()).toEqual({ ok: true, name: "my-review" });
-    expect(graphFile("my-review")).toContain('"drafted"');
-    expect(graphFile("my-review")).toContain('"run": "to-save"');
+    expect(graphFile("my-review")).toContain('drafted_run = "to-save"');
+    expect(graphFile("my-review")).toContain(`drafted_hash = "${hash}"`);
+    expect(existsSync(localGraphPath(home, "my-review"))).toBe(false);
     const spec = await savedSpec("my-review");
     expect(spec.drafted).toEqual({ run: "to-save", draftHash: hash });
     // the rename moved every prompt the draft owned, and the copy was written out as text
     expect(spec.nodes.flatMap((n) => (n.kind === "agent" ? [n.prompt] : []))).toEqual(["my-review.work", "my-review.review"]);
-    expect(readdirSync(join(home, "prompts"))).toContain("my-review.work.md");
-    expect(readFileSync(join(home, "prompts", "my-review.work.md"), "utf8")).toContain("context.goal");
+    expect(readdirSync(localDotDir(home, "my-review")).sort()).toEqual(["graph.dot", "review.md", "work.md"]);
+    expect(readFileSync(join(localDotDir(home, "my-review"), "work.md"), "utf8")).toContain("context.goal");
 
     expect((await get("to-save")).body.saved).toEqual({ name: "my-review", edited: false });
     const again = await save("to-save", "another-name");
     expect(again.status).toBe(409);
     expect(((await again.json()) as { error: string }).error).toBe("This draft is already saved as `my-review`.");
     expect(existsSync(localGraphPath(home, "another-name"))).toBe(false);
+    expect(existsSync(localDotDir(home, "another-name"))).toBe(false);
   });
 
   test("a draft that is not ready cannot be saved", async () => {
@@ -198,7 +201,7 @@ describe("the builder PUT's provenance (decision 2)", () => {
     });
     expect(r.status).toBe(201);
     expect((await savedSpec("forged")).drafted).toBeUndefined();
-    expect(graphFile("forged")).not.toContain('"drafted"');
+    expect(graphFile("forged")).not.toContain("drafted");
   });
 
   test("fromRun on a run with no ready draft is refused with its reason", async () => {
@@ -206,6 +209,7 @@ describe("the builder PUT's provenance (decision 2)", () => {
     expect(r.status).toBe(409);
     expect(((await r.json()) as { error: string }).error).toBe("Howdah is still drafting this graph.");
     expect(existsSync(localGraphPath(home, "never"))).toBe(false);
+    expect(existsSync(localDotDir(home, "never"))).toBe(false);
   });
 });
 

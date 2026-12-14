@@ -81,8 +81,8 @@ import { AttentionCenter, notifierStatus } from "../engine/attention";
 import { writePresence } from "../engine/viewer-presence";
 import { inboxItems } from "../engine/attention-inbox";
 import { graphCatalog, GRAPHS } from "../graphs/index";
-import { catalogOf, loadRegistry, type Registry } from "../graphs/registry";
-import { deleteLocalGraph, isLocalDotGraph, LOCAL_NAME, loadLocalGraph, loadLocalGraphs, localDotDir, localGraphPath, readLocalSource, saveLocalSource } from "../graphs/local";
+import { builderCanOpen, catalogOf, loadRegistry, type Registry } from "../graphs/registry";
+import { deleteLocalGraph, deleteStandardDotGraph, isLocalDotGraph, LOCAL_NAME, loadDotGraph, loadLocalGraph, loadLocalGraphs, localDotDir, localGraphPath, readLocalSource, saveLocalSource } from "../graphs/local";
 import { DOT_GRAPH_FILE } from "../core/graph-dot";
 import { builderProvenance, builtinTaken, discardRunDraft, DRAFT_STATUS, readRunDraft, readyDrafts, redraftRunDraft, saveRunDraft } from "./draft";
 import { typecheckLocalGraph } from "../graphs/typecheck";
@@ -110,7 +110,7 @@ import {
 } from "../prompts/library";
 import { acceptProposal, EvalGateError, listProposals, proposalsDir, rejectProposal, viewProposal } from "../prompts/proposals";
 import { evidenceSource, loadFeedback } from "../reviser/revise";
-import { isPartialId } from "../core/template";
+import { isPartialId, splitFrontMatter } from "../core/template";
 import { normalizeRunName } from "../core/run-name";
 import { newRunId } from "../core/run-id";
 import { launchArgs, type LaunchRequest } from "../core/launch-args";
@@ -556,8 +556,10 @@ export function createHowdahServer(opts: ServerOpts) {
         const provenance = builderProvenance({
           name,
           fromRun: typeof fromRun === "string" ? await runDraft(fromRun) : null,
-          existing: intent === "update" && existsSync(localGraphPath(home, name))
-            ? await loadLocalGraph(home, name, root).then(specOf).catch(() => null)
+          // HOW-135: the graph being updated may be a `.ts` module or a graph directory
+          existing: intent !== "update" ? null
+            : existsSync(localGraphPath(home, name)) ? await loadLocalGraph(home, name, root).then(specOf).catch(() => null)
+            : isLocalDotGraph(home, name) ? (() => { try { return specOf(loadDotGraph(home, name, root).graph); } catch { return null; } })()
             : null,
         });
         if (!provenance.ok) return json({ error: provenance.error }, provenance.status);
@@ -571,12 +573,17 @@ export function createHowdahServer(opts: ServerOpts) {
       /**
        * HOW-22: the instructions a builder step owns. Only $HOWDAH_HOME/prompts is read —
        * the id is a file name, so it must look like one and can carry no path.
+       * HOW-135: a graph directory's instructions are its own step files, not in that
+       * directory, so they are answered first, from what the loader read (`<graph>.<step>`: a
+       * graph name has no dot in it). Front matter and trailing whitespace are stripped, as
+       * readLocalPrompt strips them.
        */
       const lpm = url.pathname.match(/^\/api\/local-prompts\/([^/]+)$/);
       if (lpm) {
         const id = decodeURIComponent(lpm[1]!);
         if (!SPEC_PROMPT_ID.test(id)) return json({ error: `"${id}" is not a prompt id` }, 400);
-        const promptBody = readLocalPrompt(home, id);
+        const stepFile = (await registry()).prompts?.[id.split(".")[0]!]?.[id];
+        const promptBody = stepFile !== undefined ? splitFrontMatter(stepFile).body.replace(/\s*$/, "") : readLocalPrompt(home, id);
         return promptBody === null ? json({ error: "no such local prompt", id }, 404) : json({ id, body: promptBody });
       }
 
@@ -612,8 +619,11 @@ export function createHowdahServer(opts: ServerOpts) {
         const name = gm[1]!;
         if (!gm[2] && req.method === "DELETE") {
           // HOW-133: Howdah does not delete an operator's directory of files
-          if (LOCAL_NAME.test(name) && !existsSync(localGraphPath(home, name)) && isLocalDotGraph(home, name))
+          // HOW-135: except the files Howdah itself wrote — a directory in the builder's layout
+          if (LOCAL_NAME.test(name) && !existsSync(localGraphPath(home, name)) && isLocalDotGraph(home, name)) {
+            if (deleteStandardDotGraph(home, name, root)) return json({ ok: true });
             return json({ error: `"${name}" is a DOT graph — remove its directory yourself: ${localDotDir(home, name)}` }, 400);
+          }
           if (!LOCAL_NAME.test(name) || !existsSync(localGraphPath(home, name)))
             return json({ error: "only a local graph can be deleted" }, 400);
           deleteLocalGraph(home, name);
@@ -668,7 +678,10 @@ export function createHowdahServer(opts: ServerOpts) {
           // rather than trusting `def.spec`, so a hand-edited file that no longer holds a
           // readable spec reads as `builder: false` instead of opening half-understood.
           spec: built,
-          builder: (await registry()).source[name] === "local" && built !== null && (await registry()).format?.[name] !== "dot",
+          builder: built !== null && builderCanOpen(await registry(), name),
+          // HOW-135: present for a graph written as a graph directory — the builder's panel
+          // says which files a save writes
+          ...((await registry()).format?.[name] === "dot" ? { format: "dot" as const } : {}),
           // what "inherit" means in the tuner, so it names the operator's default rather than
           // a hard-coded "claude"
           default_harness: defaultHarness(configuredDefaultHarness),

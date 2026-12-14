@@ -140,7 +140,7 @@ const focusFirst = (within: Element | null, selector = FOCUSABLE) => within?.que
  * is written by that: the arrangement becomes part of the spec at the next save.
  */
 async function loadDraft(name: string): Promise<Draft | { unopenable: string }> {
-  const dto = await getJSON<{ spec?: unknown; builder?: boolean }>(`/api/graphs/${name}`);
+  const dto = await getJSON<{ spec?: unknown; builder?: boolean; format?: "dot" }>(`/api/graphs/${name}`);
   const parsed = parseGraphSpec(dto.spec);
   if (!parsed.ok)
     return { unopenable: `${name} was not built here, so the builder cannot open it: ${parsed.error}` };
@@ -155,7 +155,8 @@ async function loadDraft(name: string): Promise<Draft | { unopenable: string }> 
         if (got) prompts[n.prompt] = got.body;
       }),
   );
-  return { spec: autoLayout(parsed.spec), prompts, saved: true };
+  // HOW-135: a graph that is not a graph directory is a `.ts` module, and keeps saving as one
+  return { spec: autoLayout(parsed.spec), prompts, saved: true, ...(dto.format === "dot" ? {} : { format: "ts" as const }) };
 }
 
 /** A draft-graph run's draft → a builder Draft, or why it cannot be opened (HOW-65). */

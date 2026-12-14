@@ -7,11 +7,11 @@
  * accepts. A refused save must change nothing.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHowdahServer } from "./server";
-import { localGraphPath } from "../graphs/local";
+import { localDotDir, localGraphPath } from "../graphs/local";
 import { EventLog } from "../log/write";
 import { withApiToken } from "./test-token";
 
@@ -156,11 +156,19 @@ describe("saving a graph built in the viewer", () => {
     ...over,
   });
   const prompts = (name: string, body = "Write it. Goal: {{ context.goal }}") => ({ [`${name}.draft`]: body });
+  /** HOW-135: a graph the builder creates is a directory — its files by name, or null when there is none */
+  const dirBytes = (name: string): Record<string, string> | null => {
+    const dir = localDotDir(base, name);
+    return existsSync(dir) ? Object.fromEntries(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), "utf8")])) : null;
+  };
 
   test("a built graph is created, listed as local, and says the builder can re-open it", async () => {
     const r = await put("/api/graphs/built-here/builder", { intent: "create", spec: spec("built-here"), prompts: prompts("built-here") });
     expect(r.status).toBe(201);
-    expect(existsSync(localGraphPath(base, "built-here"))).toBe(true);
+    // HOW-135: a new graph is a graph directory, with no module beside it and no prompt file elsewhere
+    expect(Object.keys(dirBytes("built-here")!)).toEqual(["draft.md", "graph.dot"]);
+    expect(existsSync(localGraphPath(base, "built-here"))).toBe(false);
+    expect(existsSync(join(base, "prompts", "built-here.draft.md"))).toBe(false);
 
     const cat = (await (await fetch(url("/api/graphs"))).json()) as { graphs: Array<{ name: string; source: string; kind: string; builder: boolean }> };
     const entry = cat.graphs.find((g) => g.name === "built-here")!;
@@ -226,8 +234,8 @@ describe("saving a graph built in the viewer", () => {
    */
   test("a create naming ANOTHER graph's prompt is refused, and that graph's body survives", async () => {
     await put("/api/graphs/victim/builder", { intent: "create", spec: spec("victim"), prompts: prompts("victim", "ORIGINAL. {{ context.goal }}") });
-    const victimPrompt = join(base, "prompts", "victim.draft.md");
-    const before = readFileSync(victimPrompt, "utf8");
+    const before = dirBytes("victim");
+    expect(before!["draft.md"]).toContain("ORIGINAL.");
 
     const hijack = {
       ...spec("attacker"),
@@ -239,8 +247,9 @@ describe("saving a graph built in the viewer", () => {
     const r = await put("/api/graphs/attacker/builder", { intent: "create", spec: hijack, prompts: { "victim.draft": "PWNED. {{ context.goal }}" } });
     expect(r.status).toBe(422);
     expect((await r.json() as { error: string }).error).toContain("another graph");
-    expect(readFileSync(victimPrompt, "utf8")).toBe(before);
+    expect(dirBytes("victim")).toEqual(before);
     expect(existsSync(localGraphPath(base, "attacker"))).toBe(false);
+    expect(dirBytes("attacker")).toBeNull();
   });
 
   test("a spec the server cannot vouch for is refused, not written", async () => {
@@ -256,6 +265,7 @@ describe("saving a graph built in the viewer", () => {
     const mismatch = await put("/api/graphs/one-name/builder", { intent: "create", spec: spec("another-name"), prompts: {} });
     expect(mismatch.status).toBe(400);
     expect(existsSync(localGraphPath(base, "one-name"))).toBe(false);
+    for (const name of ["nope", "one-name", "another-name"]) expect(dirBytes(name)).toBeNull();
   });
 
   test("HOW-63: a copy body is typed through — malformed is a 400, an unknown prompt a 422, and neither writes", async () => {
@@ -269,14 +279,14 @@ describe("saving a graph built in the viewer", () => {
     for (const name of ["copy-shape", "copy-unknown"]) {
       expect(existsSync(localGraphPath(base, name))).toBe(false);
       expect(existsSync(join(base, "prompts", `${name}.draft.md`))).toBe(false);
+      expect(dirBytes(name)).toBeNull();
     }
   });
 
   test("a save that fails the gate leaves the graph AND its prompts at the last good version", async () => {
     await put("/api/graphs/kept/builder", { intent: "create", spec: spec("kept"), prompts: prompts("kept") });
-    const graphBytes = readFileSync(localGraphPath(base, "kept"), "utf8");
-    const promptPath = join(base, "prompts", "kept.draft.md");
-    const promptBytes = readFileSync(promptPath, "utf8");
+    const bytes = dirBytes("kept");
+    expect(Object.keys(bytes!)).toEqual(["draft.md", "graph.dot"]);
 
     const r = await put("/api/graphs/kept/builder", {
       intent: "update",
@@ -285,8 +295,7 @@ describe("saving a graph built in the viewer", () => {
     });
     expect(r.status).toBe(422);
     expect((await r.json() as { error: string }).error).toMatch(/nowhere|dead end|no outgoing edge/);
-    expect(readFileSync(localGraphPath(base, "kept"), "utf8")).toBe(graphBytes);
-    expect(readFileSync(promptPath, "utf8")).toBe(promptBytes);
+    expect(dirBytes("kept")).toEqual(bytes);
   });
 
   /**
@@ -298,24 +307,80 @@ describe("saving a graph built in the viewer", () => {
   test("a create that lands on an existing graph is refused, and changes not one byte", async () => {
     const first = await put("/api/graphs/mine/builder", { intent: "create", spec: spec("mine"), prompts: prompts("mine", "ORIGINAL instructions. {{ context.goal }}") });
     expect(first.status).toBe(201);
-    const graphPath = localGraphPath(base, "mine");
-    const promptDir = join(base, "prompts");
-    const graphBytes = readFileSync(graphPath, "utf8");
-    const promptBytes = readFileSync(join(promptDir, "mine.draft.md"), "utf8");
-    const listing = readdirSync(promptDir).sort();
+    const bytes = dirBytes("mine");
+    expect(bytes!["draft.md"]).toContain("ORIGINAL instructions");
 
     const again = await put("/api/graphs/mine/builder", { intent: "create", spec: spec("mine", { description: "an unrelated new draft" }), prompts: prompts("mine", "REPLACED instructions. {{ context.goal }}") });
     expect(again.status).toBe(409);
     expect((await again.json() as { error: string }).error).toContain("There is already a graph called");
-    expect(readFileSync(graphPath, "utf8")).toBe(graphBytes);
-    expect(readFileSync(join(promptDir, "mine.draft.md"), "utf8")).toBe(promptBytes);
-    expect(readdirSync(promptDir).sort()).toEqual(listing);
+    expect(dirBytes("mine")).toEqual(bytes);
 
     // and the LEGITIMATE path still works, or the fix would be a regression
     const edit = await put("/api/graphs/mine/builder", { intent: "update", spec: spec("mine"), prompts: prompts("mine", "EDITED instructions. {{ context.goal }}") });
     expect(edit.status).toBe(200);
-    expect(readFileSync(join(promptDir, "mine.draft.md"), "utf8")).toContain("EDITED instructions");
+    expect(dirBytes("mine")!["draft.md"]).toBe("---\nwrites: [summary]\n---\nEDITED instructions. {{ context.goal }}\n");
+    expect(existsSync(localGraphPath(base, "mine"))).toBe(false);
   });
+
+  /**
+   * HOW-135, the whole loop the builder makes: create → the catalog says it can be re-opened →
+   * the spec and each step's instructions come back → save again → the same bytes. And an older
+   * graph, one that is already a `.ts` module, keeps being saved as one.
+   */
+  test("HOW-135: a new graph round-trips through the routes as a graph directory, byte-stable", async () => {
+    const placed = spec("dot-loop", {
+      nodes: [
+        { id: "draft", kind: "agent", title: "Draft it", prompt: "dot-loop.draft", reads: [], writes: ["summary"], position: { x: 40, y: 120.5 } },
+        { id: "done", kind: "terminal", outcome: "success", position: { x: 40, y: 320 } },
+      ],
+    });
+    expect((await put("/api/graphs/dot-loop/builder", { intent: "create", spec: placed, prompts: prompts("dot-loop", "Write it. Goal: {{ context.goal }}\n\n") })).status).toBe(201);
+    const first = dirBytes("dot-loop")!;
+    expect(first["draft.md"]).toBe("---\nwrites: [summary]\n---\nWrite it. Goal: {{ context.goal }}\n");
+    expect(first["graph.dot"]).toContain('draft [prompt="draft.md", label="Draft it", pos="40,120.5"]');
+
+    const cat = (await (await fetch(url("/api/graphs"))).json()) as { graphs: Array<{ name: string; builder: boolean; source: string }>; problems?: unknown[] };
+    expect(cat.graphs.find((g) => g.name === "dot-loop")).toMatchObject({ source: "local", builder: true });
+    const shape = (await (await fetch(url("/api/graphs/dot-loop"))).json()) as { builder: boolean; spec: Record<string, unknown> & { nodes: Array<Record<string, unknown>> } };
+    expect(shape.builder).toBe(true);
+    expect(shape.spec.nodes).toEqual([{ ...placed.nodes[0]!, reads: ["goal"] }, placed.nodes[1]!]);
+    const body = (await (await fetch(url("/api/local-prompts/dot-loop.draft"))).json()) as { body: string };
+    expect(body.body).toBe("Write it. Goal: {{ context.goal }}");
+
+    // what the builder loaded, saved straight back — and again with nothing but the spec
+    expect((await put("/api/graphs/dot-loop/builder", { intent: "update", spec: shape.spec, prompts: { "dot-loop.draft": body.body } })).status).toBe(200);
+    expect(dirBytes("dot-loop")).toEqual(first);
+    expect((await put("/api/graphs/dot-loop/builder", { intent: "update", spec: shape.spec, prompts: {} })).status).toBe(200);
+    expect(dirBytes("dot-loop")).toEqual(first);
+    expect(existsSync(localGraphPath(base, "dot-loop"))).toBe(false);
+
+    // a real edit lands in the same files
+    const moved = { ...shape.spec, nodes: shape.spec.nodes.map((n) => (n.id === "draft" ? { ...n, position: { x: -8, y: 0 } } : n)) };
+    expect((await put("/api/graphs/dot-loop/builder", { intent: "update", spec: moved, prompts: {} })).status).toBe(200);
+    expect(dirBytes("dot-loop")!["graph.dot"]).toContain('pos="-8,0"');
+    expect(dirBytes("dot-loop")!["draft.md"]).toBe(first["draft.md"]!);
+
+    // and the graph can be deleted again: every file in the directory is one Howdah wrote
+    const del = await fetch(url("/api/graphs/dot-loop"), { method: "DELETE", headers: { origin: origin() } });
+    expect(del.status).toBe(200);
+    expect(dirBytes("dot-loop")).toBeNull();
+  });
+
+  test("HOW-135: a graph that is already a .ts module keeps saving as .ts", async () => {
+    const { renderSpecModule } = await import("../graphs/builder");
+    const older = spec("older-ts", { nodes: [{ id: "draft", kind: "agent", title: "Draft it", prompt: "older-ts.draft", reads: ["goal"], writes: ["summary"] }, { id: "done", kind: "terminal", outcome: "success" }] });
+    mkdirSync(join(base, "prompts"), { recursive: true });
+    writeFileSync(join(base, "prompts", "older-ts.draft.md"), "---\nid: older-ts.draft\nversion: 1\n---\nWrite it. Goal: {{ context.goal }}\n");
+    writeFileSync(localGraphPath(base, "older-ts"), renderSpecModule(older as never, ROOT));
+    const shape = (await (await fetch(url("/api/graphs/older-ts"))).json()) as { builder: boolean };
+    expect(shape.builder).toBe(true);
+
+    const r = await put("/api/graphs/older-ts/builder", { intent: "update", spec: { ...older, description: "edited" }, prompts: prompts("older-ts", "EDITED. {{ context.goal }}") });
+    expect(r.status).toBe(200);
+    expect(readFileSync(localGraphPath(base, "older-ts"), "utf8")).toContain('"description": "edited"');
+    expect(readFileSync(join(base, "prompts", "older-ts.draft.md"), "utf8")).toBe("---\nid: older-ts.draft\nversion: 1\n---\nEDITED. {{ context.goal }}\n");
+    expect(dirBytes("older-ts")).toBeNull();
+  }, 30_000);
 
   test("the save has to say which it is; an update of nothing is a 404", async () => {
     for (const body of [
@@ -327,10 +392,12 @@ describe("saving a graph built in the viewer", () => {
       expect((await r.json() as { error: string }).error).toContain('"create"');
     }
     expect(existsSync(localGraphPath(base, "intentless"))).toBe(false);
+    expect(dirBytes("intentless")).toBeNull();
 
     const missing = await put("/api/graphs/absent/builder", { intent: "update", spec: spec("absent"), prompts: prompts("absent") });
     expect(missing.status).toBe(404);
     expect(existsSync(localGraphPath(base, "absent"))).toBe(false);
+    expect(dirBytes("absent")).toBeNull();
   });
 
   test("the builder save never runs tsc — the compiler is not in this loop", async () => {
