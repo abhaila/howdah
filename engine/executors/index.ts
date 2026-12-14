@@ -31,6 +31,7 @@ import type { Notifier } from "../attention";
 import type { StuckThresholds } from "./stuck";
 import type { GraphsCatalogBuiltinOpts } from "./catalog";
 import type { MaterialiseBodies } from "../../core/graph-spec";
+import type { Tracker } from "../../core/tracker";
 import { join } from "node:path";
 
 export function parseDuration(spec: string): number {
@@ -94,6 +95,8 @@ export interface LiveExecutorDeps {
   packageCheckFor?: (repoPath: string) => string | undefined;
   /** HOW-15: the workspace's setup command for a repo path — what the build steps are told to run first */
   setupCommandFor?: (repoPath: string) => string | undefined;
+  /** HOW-143: the workspace's issue tracker for a repo path — what create_worktree publishes as `tracker.*` */
+  trackerFor?: (repoPath: string) => Tracker;
   /** HOW-52: the workspace's preview contract for a repo path — what `evidence:screenshot` starts */
   previewFor?: (repoPath: string) => PreviewContract | undefined;
   /** HOW-55: does the workspace at this path load the operator's user-level settings? */
@@ -172,6 +175,7 @@ export function liveExecutors(deps: LiveExecutorDeps): EngineOpts["executors"] {
       // HOW-15: the environment contract the build steps are told — the preview command under
       // the same command-AND-paths rule as its paths, so the two can never disagree
       ...(deps.setupCommandFor ? { setupCommandFor: deps.setupCommandFor } : {}),
+      ...(deps.trackerFor ? { trackerFor: deps.trackerFor } : {}),
       ...(deps.previewFor ? { previewCommandFor: (repo: string) => { const p = deps.previewFor!(repo); return p?.command?.trim() && p.paths?.length ? p.command.trim() : undefined; } } : {}),
     }),
   };

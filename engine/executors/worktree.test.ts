@@ -96,6 +96,29 @@ describe("worktree executor (real git)", () => {
     expect((await exec(args({ def: { kind: "worktree", action: "create" }, log: new EventLog(join(run3, "run.jsonl")), cwd: repo() }))).writes).toEqual({});
   });
 
+  test("HOW-143: create publishes the workspace's tracker as three keys, exactly one non-empty — linear with no lookup", async () => {
+    const sticky = { scope: "sticky" as const };
+    const declared = { kind: "worktree" as const, action: "create" as const, writes: { "tracker.linear": sticky, "tracker.github": sticky, "tracker.none": sticky } };
+    const published = async (trackerFor?: () => "linear" | "github" | "none", def: typeof declared | { kind: "worktree"; action: "create"; writes: Record<string, typeof sticky> } = declared) => {
+      const runDir = mkdtempSync(join(tmpdir(), "howdah-wt-run-"));
+      const exec = worktreeExecutor({ reposDir: join(runDir, "repos"), ...(trackerFor ? { trackerFor } : {}) });
+      const log = new EventLog(join(runDir, "run.jsonl"));
+      const repoDir = repo();
+      const first = (await exec(args({ def, log, cwd: repoDir }))).writes;
+      // the idempotent re-visit publishes them too
+      expect((await exec(args({ def, log, cwd: repoDir }))).writes).toEqual(first);
+      return first;
+    };
+    expect(await published(() => "none")).toEqual({ "tracker.linear": "", "tracker.github": "", "tracker.none": "none" });
+    expect(await published(() => "github")).toEqual({ "tracker.linear": "", "tracker.github": "github", "tracker.none": "" });
+    expect(await published(() => "linear")).toEqual({ "tracker.linear": "linear", "tracker.github": "", "tracker.none": "" });
+    // no lookup wired (every older caller): linear, what the prompts said before the setting
+    expect(await published()).toEqual({ "tracker.linear": "linear", "tracker.github": "", "tracker.none": "" });
+    // a step publishes only the keys it declares
+    expect(await published(() => "none", { kind: "worktree", action: "create", writes: { "tracker.github": sticky, "tracker.none": sticky } }))
+      .toEqual({ "tracker.github": "", "tracker.none": "none" });
+  });
+
   test("create → work lands in an isolated branch; remove refuses while dirty; clean remove succeeds", async () => {
     const repoDir = repo();
     const runDir = mkdtempSync(join(tmpdir(), "howdah-wt-run-"));

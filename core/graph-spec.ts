@@ -58,6 +58,7 @@ import { AUTO_MERGE_BUILTIN, AUTO_MERGE_PRODUCES, AUTO_MERGE_READS } from "./aut
 import { FEATURE_CLAIM_BUILTIN, FEATURE_CLAIM_PRODUCES, FEATURE_CLAIM_READS } from "./feature";
 import { FEATURE_SCENE_BUILTIN, FEATURE_SCENE_PRODUCES, FEATURE_SCENE_READS } from "./copilot";
 import { ACCEPTANCE_KEY } from "./acceptance";
+import { TRACKER_KEYS } from "./tracker";
 import { QA_REPLAY_BUILTIN, QA_REPLAY_PRODUCES, QA_REPLAY_READS } from "./qa";
 
 export const SPEC_VERSION = 1;
@@ -385,6 +386,7 @@ export const WORKTREE_FACTS = ["worktree.clean", "outcome"] as const;
  * HOW-59: and the preview's paths ("" when none), so the criteria step only asks for a
  * screenshot when one will be captured. HOW-15: and the setup and preview commands ("" when
  * none), so the build steps are told how to set up and run the workspace only when a human said.
+ * HOW-143: and which issue tracker the workspace has, as three keys of which one is non-empty.
  */
 export const WORKTREE_CREATE_FACTS = [
   "worktree.verify_command",
@@ -392,6 +394,8 @@ export const WORKTREE_CREATE_FACTS = [
   // HOW-15: the environment contract the build steps are told, from the workspace config
   "worktree.setup_command",
   "worktree.preview_command",
+  // HOW-143: the workspace's issue tracker — exactly one of the three is non-empty (core/tracker.ts)
+  ...TRACKER_KEYS,
 ] as const;
 
 /** The built-in a command step runs, by its first word — `map:drift --since X` is still map:drift. */

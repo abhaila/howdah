@@ -6,18 +6,13 @@
  * web app edits in place (T19).
  */
 import type { PreviewContract } from "../core/evidence";
+import { isTracker, TRACKERS, type Tracker } from "../core/tracker";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
-/**
- * HOW-143: where a repo workspace's tickets live. `linear` and `github` name a tracker the
- * agents read (and plan-feature files into); `none` means there is no tracker — the run's goal
- * is the ticket and nothing is filed.
- */
-export type Tracker = "linear" | "github" | "none";
-export const TRACKERS: readonly Tracker[] = ["linear", "github", "none"];
-export const isTracker = (v: unknown): v is Tracker => typeof v === "string" && (TRACKERS as readonly string[]).includes(v);
+// HOW-143: the tracker's own vocabulary is core's (node-free, shared with the browser bundle)
+export { TRACKERS, isTracker, type Tracker } from "../core/tracker";
 
 export interface RepoWorkspace {
   path: string;

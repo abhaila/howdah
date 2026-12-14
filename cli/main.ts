@@ -92,6 +92,8 @@ function executors() {
         previewFor: (repoPath) => previewFor(loadConfig(base), repoPath),
         // HOW-15: the setup command the build steps are told, read lazily like verify
         setupCommandFor: (repoPath) => setupCommandFor(loadConfig(base), repoPath),
+        // HOW-143: the workspace's issue tracker, published by create_worktree as `tracker.*`
+        trackerFor: (repoPath) => trackerFor(loadConfig(base), repoPath),
         // HOW-55: read per attempt, so an opt-in applies to the next agent, not the next runner
         inheritsUserSettings: (path) => inheritsUserSettings(loadConfig(base), path),
         // HOW-80: read per attempt, like HOW-55's opt-in

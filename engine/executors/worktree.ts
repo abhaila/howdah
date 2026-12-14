@@ -54,6 +54,7 @@ import { featureClaimBuiltinExecutor, isFeatureClaimBuiltin, type FeatureClaimBu
 import { featureSceneBuiltinExecutor, isFeatureSceneBuiltin, type FeatureSceneBuiltinOpts } from "./feature-scene";
 import { isQaReplayBuiltin, qaReplayExecutor } from "./qa";
 import { graphsCatalogBuiltinExecutor, isGraphsCatalogBuiltin, type GraphsCatalogBuiltinOpts } from "./catalog";
+import { TRACKER_KEYS, trackerFacts, type Tracker } from "../../core/tracker";
 
 export { type WorktreeRecord, worktreeRecordPath, readWorktreeRecord, effectiveCwd } from "./worktree-record";
 
@@ -141,6 +142,12 @@ export interface WorktreeExecutorOpts {
   previewPathsFor?: (repoPath: string) => readonly string[] | undefined;
   /** HOW-15: the workspace's setup command (install deps) — published as worktree.setup_command */
   setupCommandFor?: (repoPath: string) => string | undefined;
+  /**
+   * HOW-143: the workspace's issue tracker — published as `tracker.linear` / `tracker.github` /
+   * `tracker.none`, one of them non-empty. With no lookup it is `linear`, what every prompt
+   * assumed before the setting existed.
+   */
+  trackerFor?: (repoPath: string) => Tracker;
   /** HOW-15: the workspace's preview (start-the-app) command — published as worktree.preview_command */
   previewCommandFor?: (repoPath: string) => string | undefined;
   /** HOW-57: config.json `defaultBranch` for a repo path — the branch a new worktree starts from */
@@ -170,6 +177,9 @@ export function worktreeExecutor(opts: WorktreeExecutorOpts): Executor {
         writes["worktree.setup_command"] = (cwd && opts.setupCommandFor?.(cwd)) || "";
       if (def.writes && "worktree.preview_command" in def.writes)
         writes["worktree.preview_command"] = (cwd && opts.previewCommandFor?.(cwd)) || "";
+      // HOW-143: the workspace's issue tracker, as whichever of the three keys the step declares
+      const tracker = trackerFacts((cwd && opts.trackerFor?.(cwd)) || "linear");
+      for (const k of TRACKER_KEYS) if (def.writes && k in def.writes) writes[k] = tracker[k];
       const existing = readWorktreeRecord(runDir);
       if (existing) return { status: "succeeded", writes }; // idempotent re-visit
       if (!cwd) throw new Error("worktree create needs a repo workspace (run has no cwd)");
