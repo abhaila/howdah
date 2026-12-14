@@ -54,6 +54,14 @@
  *     browsers that omit Origin.
  * The port compared against is the BOUND one (server.port), so port 0 works and a port
  * change cannot lock the UI out of its own writes.
+ *
+ * Two liveness files in $HOWDAH_HOME are this server's — liveness like heartbeat.json, not run
+ * state, so neither is an event and no run log is involved:
+ *   - viewer.json (HOW-68, engine/viewer-presence.ts): an open viewer tab's presence beat,
+ *     written by POST /api/viewer/presence;
+ *   - server.json (HOW-147, web/server-record.ts): `{base, pid, started_at}`, written once
+ *     when the server starts listening. `base` is the address BOUND (so port 0 records the
+ *     real port); a reader ignores the file when its pid is dead.
  */
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -61,6 +69,7 @@ import { homedir, tmpdir } from "node:os";
 import { timingSafeEqual } from "node:crypto";
 import { LogTail, readLog, type RunLogEvents } from "../log/write";
 import { API_TOKEN_HEADER, ensureApiToken } from "./api-token";
+import { writeServerRecord } from "./server-record";
 import { loadRunReport } from "./report";
 import { featureName, featuresDirOf, handleFeatureRoute, type FeatureCtx } from "./feature";
 import { deriveDetail, deriveSummary, deriveTimeline, runDigest, snapshotIndex, sortRuns, type RunSummary, type SnapshotIndex } from "./derive";
@@ -455,7 +464,7 @@ export function createHowdahServer(opts: ServerOpts) {
     const r = reg ?? (await registry());
     return Object.fromEntries(Object.entries(r.graphs).filter(([n]) => r.source[n] === "local"));
   };
-  return Bun.serve({
+  const server = Bun.serve({
     port: opts.port ?? 4711,
     hostname: LOOPBACK,
     idleTimeout: 0,
@@ -1579,6 +1588,9 @@ export function createHowdahServer(opts: ServerOpts) {
       return detailResponse(serialised);
     },
   });
+  // HOW-147: say where this server is, now that it is listening (the BOUND port, not the asked one)
+  writeServerRecord(home, LOOPBACK, server.port ?? opts.port ?? 4711);
+  return server;
 }
 
 /**
