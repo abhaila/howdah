@@ -1,0 +1,12 @@
+// quick-task, written as DOT (HOW-105 spike). Compiles to the same Graph as graphs/quick-task.ts.
+digraph "quick-task" {
+  description = "TODO: one line on what this graph does"
+  permission_mode = auto
+  inputs = "goal"
+
+  start        [shape=Mdiamond]
+  "quick-task.work" [prompt="work.md"]
+  done         [shape=Msquare, outcome=success]
+
+  start -> "quick-task.work" -> done
+}
