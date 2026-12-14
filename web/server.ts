@@ -62,7 +62,8 @@ import { timingSafeEqual } from "node:crypto";
 import { LogTail, readLog, type RunLogEvents } from "../log/write";
 import { API_TOKEN_HEADER, ensureApiToken } from "./api-token";
 import { loadRunReport } from "./report";
-import { featureName, featuresDirOf, handleFeatureRoute, type FeatureCtx } from "./feature";
+import { featureName, featuresDirOf, firstLine, handleFeatureRoute, type FeatureCtx } from "./feature";
+import { endingOf, parseReplayWindow, replayFold } from "./swarm";
 import { deriveDetail, deriveSummary, deriveTimeline, runDigest, snapshotIndex, sortRuns, type RunSummary, type SnapshotIndex } from "./derive";
 import { LiveGitHub, liveTargetOf, type LiveTarget } from "./live-git";
 import { softStop, steer } from "../engine/steer";
@@ -281,7 +282,10 @@ function listRunIds(runsDir: string): string[] {
 function withRunnerLiveness<T extends { status: RunSummary["status"] }>(summary: T, events: RunLogEvents, runDir: string): T {
   if (summary.status !== "running") return summary;
   const hasOpenNode = deriveTimeline(events).some((row) => row.status === "running");
-  return hasOpenNode && !runnerAlive(runDir) ? { ...summary, status: "harness-dead" } : summary;
+  if (!hasOpenNode || runnerAlive(runDir)) return summary;
+  // HOW-146: a summary's ending follows the status this probe corrects (web/swarm.ts endingOf)
+  const ending = "ending" in summary ? { ending: endingOf({ status: "harness-dead", outcome: null, prState: null }) } : {};
+  return { ...summary, status: "harness-dead", ...ending };
 }
 
 export function createHowdahServer(opts: ServerOpts) {
@@ -1010,6 +1014,25 @@ export function createHowdahServer(opts: ServerOpts) {
           cancel() { clearInterval(timer); },
         });
         return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" } });
+      }
+
+      /**
+       * HOW-146: a window's history for the swarm to replay — each run's timestamped changes of
+       * { stage, status, ending }, derived from the logs (web/swarm.ts). Read-only. A run
+       * outside the window is skipped on a stat and its first line; the rest fold through the
+       * board's cache, so only appended bytes are read.
+       */
+      if (url.pathname === "/api/swarm/replay" && req.method === "GET") {
+        const window = parseReplayWindow(url.searchParams, new Date());
+        if ("error" in window) return json({ error: window.error }, 400);
+        const runs = listRunIds(opts.runsDir).map((rid) => ({ id: rid, path: logPath(opts.runsDir, rid) }));
+        return json(replayFold(runs, window, {
+          mtimeMs: (path) => { try { return statSync(path).mtimeMs; } catch { return null; } },
+          firstTs: (path) => {
+            try { const ts = (JSON.parse(firstLine(path) ?? "null") as { ts?: unknown } | null)?.ts; return typeof ts === "string" ? ts : null; } catch { return null; }
+          },
+          events: board.eventsWithoutChunks,
+        }));
       }
 
       if (url.pathname === "/api/runs" && req.method === "POST") {

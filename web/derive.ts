@@ -23,6 +23,7 @@ import { asEvidenceResult, EVIDENCE_KEY, type EvidenceResult } from "../core/evi
 import { evidenceSources, latestAcceptance, unmetCriteria, unprovable, waivedCriteria, type AcceptanceRow } from "../core/acceptance";
 import type { LoggedEvent, RunOutcome } from "../log/events";
 import { featureRunTag } from "../core/feature";
+import { swarmOf, type Ending, type Stage } from "./swarm";
 import { currentProposal, decisionAnswers, decisionKind, findDecision } from "../engine/slice-decision";
 import { replayState } from "../engine/replay";
 import { replyVerdict, type ReplyVerdict } from "../engine/control";
@@ -77,6 +78,16 @@ export interface RunSummary {
   /** paused by the operator (status shows waiting) */
   paused: boolean;
   outcome: "success" | "failed" | "aborted" | null;
+  /**
+   * HOW-146: where the run is — plan | build | review | publish | done — from its current step
+   * (the latest node-started) through web/swarm.ts's table; `done` once it merged or finished.
+   */
+  stage: Stage;
+  /**
+   * HOW-146: how the run ended — merged | finished | closed | failed | aborted — or null while
+   * it is live. Derived (web/swarm.ts endingOf), so a run that leaves a failed status loses it.
+   */
+  ending: Ending | null;
 }
 
 export interface TimelineRow {
@@ -442,6 +453,7 @@ export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
     failure,
     paused,
     outcome,
+    ...swarmOf(events, status, outcome),
   };
 }
 

@@ -179,6 +179,42 @@ describe("server API", () => {
     expect(runs.find((r) => r.id === "run-a").status).toBe("needs-input");
   });
 
+  test("HOW-146: every /api/runs row carries a stage and an ending", async () => {
+    seedParkedRun(runsDir, "swarm-live");
+    const done = seedParkedRun(runsDir, "swarm-finished");
+    done.append({ type: "attention-resolved", node: "doc.review", visit: 1, reply: "go on" });
+    done.append({ type: "run-finished", outcome: "success" });
+    const runs = (await (await fetch(url("/api/runs"))).json()) as any[];
+    for (const r of runs) {
+      expect(["plan", "build", "review", "publish", "done"]).toContain(r.stage);
+      expect(r).toHaveProperty("ending");
+    }
+    expect(runs.find((r) => r.id === "swarm-live")).toMatchObject({ stage: "build", ending: null });
+    expect(runs.find((r) => r.id === "swarm-finished")).toMatchObject({ stage: "done", ending: "finished" });
+    const detail = (await (await fetch(url("/api/runs/swarm-finished"))).json()) as any;
+    expect(detail.summary).toMatchObject({ stage: "done", ending: "finished" });
+  });
+
+  test("HOW-146: GET /api/swarm/replay needs a since it can read, and answers with the window's runs", async () => {
+    for (const bad of ["", "?since=nope", "?since=2026-01-01T00:00:00Z&until=nope"]) {
+      const r = await fetch(url(`/api/swarm/replay${bad}`));
+      expect(r.status).toBe(400);
+      expect(typeof ((await r.json()) as any).error).toBe("string");
+    }
+    seedParkedRun(runsDir, "swarm-replayed"); // fixedClock: its events are in September 2025
+    const r = await fetch(url("/api/swarm/replay?since=2025-01-01T00:00:00Z"));
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.since).toBe("2025-01-01T00:00:00.000Z");
+    expect(Date.parse(body.until)).toBeGreaterThan(Date.now() - 60_000);
+    const run = body.runs.find((x: any) => x.id === "swarm-replayed");
+    expect(run).toMatchObject({ graph: "write-doc", name: null, initial: null });
+    expect(run.changes.map((c: any) => [c.stage, c.status, c.ending])).toEqual([["plan", "running", null], ["build", "running", null], ["build", "needs-input", null]]);
+    // a window that closed before any run started holds nothing
+    const early = (await (await fetch(url("/api/swarm/replay?since=2020-01-01T00:00:00Z&until=2020-01-02T00:00:00Z"))).json()) as any;
+    expect(early.runs).toEqual([]);
+  });
+
   /**
    * The operator cannot log a harness in from inside Howdah — agent nodes run `claude -p`,
    * which has no TTY. This route opens a real terminal instead. What matters is that nothing
@@ -279,6 +315,9 @@ describe("server API", () => {
     expect(d.summary.status).toBe("harness-dead");
     const runs = (await (await fetch(url("/api/runs"))).json()) as any[];
     expect(runs.find((r) => r.id === id).status).toBe("harness-dead");
+    // HOW-146: the ending follows the status the liveness probe corrected
+    expect(d.summary.ending).toBe("failed");
+    expect(runs.find((r) => r.id === id).ending).toBe("failed");
   });
 
   test("reply round-trips: POST resolves the ask in the log AND the attention record", async () => {
