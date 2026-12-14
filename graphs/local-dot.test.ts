@@ -142,6 +142,19 @@ describe("a DOT graph in $HOWDAH_HOME is a local graph", () => {
     const reg = await loadRegistry(h, ROOT);
     for (const [stacked, base] of Object.entries(reg.stackedOf ?? {})) expect(reg.prompts?.[stacked]).toBe(reg.prompts?.[base]);
   });
+
+  test("HOW-138: the registry carries the directory as read, and a derived stacked form carries none", async () => {
+    const h = home();
+    const dir = writeDot(h, "fix-bug");
+    const reg = await loadRegistry(h, ROOT);
+    const onDisk = Object.fromEntries(["graph.dot", ...Object.keys(STEPS)].map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+    expect(reg.dotFiles?.["fix-bug"]).toEqual(onDisk);
+    expect(loadDotGraph(h, "fix-bug", ROOT).files).toEqual(onDisk);
+    // its graph is a transform of the spec, which the base's directory does not compile to
+    for (const stacked of Object.keys(reg.stackedOf ?? {})) expect(reg.dotFiles?.[stacked]).toBeUndefined();
+    // a built-in, or a .ts module, has no directory
+    expect(reg.dotFiles?.["write-doc"]).toBeUndefined();
+  });
 });
 
 describe("loading a DOT graph runs no code", () => {

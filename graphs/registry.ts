@@ -55,10 +55,18 @@ export interface Registry {
   prompts?: Record<string, Record<string, string>>;
   /** HOW-133: the graphs written as DOT (absent = a `.ts` module, or a built-in) */
   format?: Record<string, "dot">;
+  /**
+   * HOW-138: by DOT graph name, the directory it was compiled from (`graph.dot` and its step
+   * files, by file name) — what `Engine` is given as `graphFiles` and pins at run start. A
+   * derived stacked form has NONE: its graph is a transform of the base's spec, so the base's
+   * directory would not compile to it, and it keeps pinning through `graph.json`.
+   */
+  dotFiles?: Record<string, Record<string, string>>;
 }
 
 export async function loadRegistry(home: string, repoRoot: string): Promise<Registry> {
-  const { graphs: local, problems, prompts: localPrompts = {}, format: localFormat = {} } = await loadLocalGraphs(home, repoRoot);
+  const { graphs: local, problems, prompts: localPrompts = {}, format: localFormat = {}, dotFiles: localDotFiles = {} } = await loadLocalGraphs(home, repoRoot);
+  const dotFiles: Record<string, Record<string, string>> = {};
   const prompts: Record<string, Record<string, string>> = {};
   const format: Record<string, "dot"> = {};
   const graphs: Record<string, Graph<any>> = { ...GRAPHS };
@@ -73,6 +81,7 @@ export async function loadRegistry(home: string, repoRoot: string): Promise<Regi
     source[name] = "local";
     if (localPrompts[name]) prompts[name] = localPrompts[name];
     if (localFormat[name]) format[name] = localFormat[name];
+    if (localDotFiles[name]) dotFiles[name] = localDotFiles[name];
   }
 
   // every local graph shaped like implement-ticket also runs stacked, as implement-stacked
@@ -99,7 +108,7 @@ export async function loadRegistry(home: string, repoRoot: string): Promise<Regi
     // the stacked form runs the same steps, so it pins the same step files
     if (prompts[name]) prompts[stackedName] = prompts[name];
   }
-  return { graphs, source, problems, stackedOf, prompts, format };
+  return { graphs, source, problems, stackedOf, prompts, format, dotFiles };
 }
 
 export function catalogOf(reg: Registry): CatalogEntry[] {

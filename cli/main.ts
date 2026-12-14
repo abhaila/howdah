@@ -246,6 +246,7 @@ export async function runCommand(argv: string[]): Promise<string> {
     diagnosticsCommandFor: (repoPath) => diagnosticsCommandFor(loadConfig(base), repoPath), // HOW-39
     promptsDir: promptSearchPath(base, ROOT),
     inlinePrompts: registry.prompts?.[graphName!], // HOW-133: a DOT graph's own step files
+    graphFiles: registry.dotFiles?.[graphName!], // HOW-138: its directory, pinned at start
     tuning: loadTuning(base)[graphName!],
     harnesses: harnessSettings(),
     control: () => readControl(runDir),

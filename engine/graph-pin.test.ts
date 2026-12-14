@@ -5,15 +5,16 @@
  * `graph_hash`) resumes exactly as before.
  */
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
 import { Engine, type AttemptResult } from "./run";
 import {
   GRAPH_HASH_VERSION, chooseGraph, describeShapeChange, expectedGraphHash, graphHash, graphHashVersion, graphShape, migrationProblems,
-  readPinnedShape, resumeGraph,
+  pinGraph, pinnedGraph, readPinnedShape, resumeGraph,
 } from "./graph-pin";
+import { loadDotGraph } from "../graphs/local";
 import { implementTicket } from "../graphs/implement-ticket";
 import { improveCodebase } from "../graphs/improve-codebase";
 import { EventLog, readLog } from "../log/write";
@@ -541,5 +542,224 @@ describe("HOW-139: the hash version", () => {
       expect(parks(dir)).toHaveLength(1);
       expect(readLog(path).filter((e) => e.type === "node-started" && e.node === "v.c")).toHaveLength(1);
     });
+  });
+});
+
+/**
+ * HOW-138: a graph written as DOT plus Markdown is pinned as it was WRITTEN — `graph.dot` and its
+ * step files, copied into the run dir beside `graph.json` — and `resume --graph pinned` rebuilds
+ * from that copy. Driven through the CLI, which is what starts and resumes every run, so the test
+ * holds the behaviour and not the plumbing that carries the files.
+ */
+describe("HOW-138: a DOT graph's directory is pinned at run start", () => {
+  const MAIN = join(import.meta.dir, "..", "cli", "main.ts");
+  const DOT = `digraph "fix-bug" {
+  inputs = "goal"
+  start  [shape=Mdiamond]
+  plan   [prompt="plan.md"]
+  build  [prompt="build.md"]
+  done   [shape=Msquare]
+  start -> plan -> build -> done
+}
+`;
+  const STEPS: Record<string, string> = {
+    "plan.md": "---\nwrites:\n  plan: text\n---\nPlan {{context.goal}}.\n",
+    "build.md": "---\nwrites:\n  summary: text\n---\nBuild {{context.plan}}.\n",
+  };
+  async function cli(home: string, ...args: string[]) {
+    const p = Bun.spawn(["bun", MAIN, ...args], {
+      env: { ...process.env, HOWDAH_HOME: home, HOWDAH_STUB: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out: `${stdout}\n${stderr}` };
+  }
+
+  test("the run dir holds graph.dot and its step files, and --graph pinned rebuilds from them", async () => {
+    const home = mkdtempSync(join(tmpdir(), "howdah-pin-dot-"));
+    const src = join(home, "graphs", "fix-bug");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "graph.dot"), DOT);
+    for (const [f, text] of Object.entries(STEPS)) writeFileSync(join(src, f), text);
+
+    // HOWDAH_STUB: the run starts, pins, and parks on its first agent step
+    expect((await cli(home, "run", "fix-bug", "-i", "goal=x")).code).toBe(0);
+    const runs = readdirSync(join(home, "runs"));
+    expect(runs).toHaveLength(1);
+    const run = runs[0]!;
+    const dir = join(home, "runs", run);
+
+    // bullet 1: the directory, byte for byte, next to graph.json
+    expect(existsSync(join(dir, "graph.json"))).toBe(true);
+    expect(existsSync(join(dir, "graph", "graph.dot"))).toBe(true);
+    expect(readFileSync(join(dir, "graph", "graph.dot"), "utf8")).toBe(DOT);
+    for (const [f, text] of Object.entries(STEPS)) expect(readFileSync(join(dir, "graph", f), "utf8")).toBe(text);
+
+    // the operator edits the graph under the run: a step is renamed
+    writeFileSync(join(src, "graph.dot"), DOT.replaceAll("build", "make"));
+    renameSync(join(src, "build.md"), join(src, "make.md"));
+    expect((await cli(home, "resume", run)).out).toContain('"code":"graph-changed"');
+
+    // bullet 2: with graph.json gone, only the pinned directory can answer --graph pinned
+    rmSync(join(dir, "graph.json"));
+    const pinned = await cli(home, "resume", run, "--graph", "pinned");
+    expect(pinned.out).not.toContain("cannot be rebuilt");
+    expect(pinned.code).toBe(0);
+    const events = readLog(join(dir, "run.jsonl"));
+    const started = events.find((e) => e.type === "run-started") as Extract<(typeof events)[number], { type: "run-started" }>;
+    const chosen = events.filter((e) => e.type === "graph-chosen") as Extract<(typeof events)[number], { type: "graph-chosen" }>[];
+    expect(chosen.map((e) => e.use)).toEqual(["pinned"]);
+    expect(chosen[0]!.hash).toBe(started.graph_hash!); // the graph it started on, not the edited one
+  }, 60_000);
+});
+
+/** HOW-138, at the engine: what the pin holds, when it is believed, and that it never reaches the hash. */
+describe("HOW-138: the pinned DOT directory", () => {
+  const ROOT = join(import.meta.dir, "..");
+  const DOT = `digraph "fix-bug" {
+  inputs = "goal"
+  start  [shape=Mdiamond]
+  plan   [prompt="plan.md"]
+  build  [prompt="build.md"]
+  done   [shape=Msquare]
+  start -> plan -> build -> done
+}
+`;
+  const STEPS: Record<string, string> = {
+    "plan.md": "---\nwrites:\n  plan: text\n---\nPlan {{context.goal}}.\n",
+    "build.md": "---\nwrites:\n  summary: text\n---\nBuild {{context.plan}} for {{context.goal}}.\n",
+  };
+  /** the same graph declared by hand — `build` lists its reads in the order a person would, not sorted */
+  const byHand = (): GraphSpec => ({
+    version: 1,
+    name: "fix-bug",
+    description: "written by hand",
+    entry: "plan",
+    inputs: ["goal"],
+    fields: [
+      { key: "goal", kind: "text", scope: "sticky" },
+      { key: "plan", kind: "text", scope: "sticky" },
+      { key: "summary", kind: "text", scope: "sticky" },
+    ],
+    nodes: [
+      { id: "plan", kind: "agent", prompt: "fix-bug.plan", reads: ["goal"], writes: ["plan"] },
+      { id: "build", kind: "agent", prompt: "fix-bug.build", reads: ["plan", "goal"], writes: ["summary"] },
+      { id: "done", kind: "terminal", outcome: "success" },
+    ],
+    edges: [{ from: "plan", to: "build" }, { from: "build", to: "done" }],
+  });
+  function writeSource(): { home: string; src: string } {
+    const home = mkdtempSync(join(tmpdir(), "howdah-pin-dot-"));
+    const src = join(home, "graphs", "fix-bug");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "graph.dot"), DOT);
+    for (const [f, text] of Object.entries(STEPS)) writeFileSync(join(src, f), text);
+    return { home, src };
+  }
+  const DOT_WRITES: Record<string, Record<string, unknown>> = { plan: { plan: "p" }, build: { summary: "s" }, make: { summary: "s" } };
+  type Loaded = ReturnType<typeof loadDotGraph>;
+  const engine = (loaded: Loaded, dir: string, opts: { failAt?: string; graph?: Loaded["graph"]; files?: boolean } = {}) =>
+    new Engine(opts.graph ?? loaded.graph, {
+      dir,
+      promptsDir: mkdtempSync(join(tmpdir(), "howdah-pin-noprompts-")),
+      inlinePrompts: loaded.prompts,
+      ...(opts.files === false ? {} : { graphFiles: loaded.files }),
+      executors: { agent: async ({ nodeId }) => (nodeId === opts.failAt ? { status: "failed", writes: {} } : ok(DOT_WRITES[nodeId] ?? {})) },
+    });
+  const startedOf = (dir: string) => {
+    const e = readLog(join(dir, "run.jsonl")).find((x) => x.type === "run-started");
+    if (e?.type !== "run-started") throw new Error("no run-started");
+    return e;
+  };
+  /** a run parked at `build`, then the source edited under it: the step is renamed */
+  async function parkedThenEdited() {
+    const { home, src } = writeSource();
+    const loaded = loadDotGraph(home, "fix-bug", ROOT);
+    const dir = mkdtempSync(join(tmpdir(), "howdah-pin-run-"));
+    expect(await engine(loaded, dir, { failAt: "build" }).start({ goal: "g" })).toMatchObject({ state: "parked", node: "build" });
+    writeFileSync(join(src, "graph.dot"), DOT.replaceAll("build", "make"));
+    renameSync(join(src, "build.md"), join(src, "make.md"));
+    return { dir, loaded, edited: loadDotGraph(home, "fix-bug", ROOT) };
+  }
+
+  test("start copies graph.dot and every step file, byte for byte, beside graph.json", async () => {
+    const { home } = writeSource();
+    const loaded = loadDotGraph(home, "fix-bug", ROOT);
+    const dir = mkdtempSync(join(tmpdir(), "howdah-pin-run-"));
+    expect(await engine(loaded, dir).start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
+    expect(readdirSync(join(dir, "graph")).sort()).toEqual(["build.md", "graph.dot", "plan.md"]);
+    expect(readFileSync(join(dir, "graph", "graph.dot"), "utf8")).toBe(DOT);
+    for (const [f, text] of Object.entries(STEPS)) expect(readFileSync(join(dir, "graph", f), "utf8")).toBe(text);
+    expect(existsSync(join(dir, "graph.json"))).toBe(true);
+    expect(existsSync(join(dir, "graph-shape.json"))).toBe(true);
+  });
+
+  test("--graph pinned rebuilds from the copy alone and the run finishes on the steps it started with", async () => {
+    const { dir, loaded, edited } = await parkedThenEdited();
+    expect(await engine(edited, dir).resume()).toMatchObject({ code: "graph-changed" });
+    rmSync(join(dir, "graph.json")); // only the DOT copy can answer now
+    expect(chooseGraph(dir, "pinned", edited.graph)).toEqual({ ok: true, appended: true });
+    const path = join(dir, "run.jsonl");
+    const g = resumeGraph(dir, readLog(path), edited.graph);
+    expect(graphHash(g)).toBe(startedOf(dir).graph_hash!);
+    expect(Object.keys(g.def.nodes)).toContain("build");
+    expect(await engine(loaded, dir, { graph: g }).resume()).toEqual({ state: "finished", outcome: "success" });
+    expect(readLog(path).some((e) => e.type === "node-started" && e.node === "make")).toBe(false);
+  });
+
+  test("a copy that no longer matches is not believed: graph.json answers, and with neither the choice is refused", async () => {
+    const { dir, edited } = await parkedThenEdited();
+    const events = readLog(join(dir, "run.jsonl"));
+    // edited to a DIFFERENT valid graph, then to something that does not compile
+    for (const tampered of [DOT.replaceAll("build", "make"), "digraph {"]) {
+      writeFileSync(join(dir, "graph", "graph.dot"), tampered);
+      if (tampered !== "digraph {") renameSync(join(dir, "graph", "build.md"), join(dir, "graph", "make.md"));
+      const g = pinnedGraph(dir, events);
+      expect(g && graphHash(g)).toBe(startedOf(dir).graph_hash!);
+    }
+    rmSync(join(dir, "graph.json"));
+    const r = chooseGraph(dir, "pinned", edited.graph);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.message).toContain("cannot be rebuilt");
+    expect(readLog(join(dir, "run.jsonl")).some((e) => e.type === "graph-chosen")).toBe(false);
+  });
+
+  test("a graph that was not written as DOT gets no graph/ directory", async () => {
+    const { dir } = await parkedRun();
+    expect(existsSync(join(dir, "graph"))).toBe(false);
+    expect(pinnedGraph(dir, readLog(join(dir, "run.jsonl")))).not.toBeNull();
+  });
+
+  test("a re-pin clears what an earlier, dead start left, and only bare file names are written", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-pin-run-"));
+    const g = buildGraph(byHand());
+    pinGraph(dir, g, { "graph.dot": DOT, "old.md": "x" });
+    pinGraph(dir, g, { "graph.dot": DOT, ...STEPS });
+    expect(readdirSync(join(dir, "graph")).sort()).toEqual(["build.md", "graph.dot", "plan.md"]);
+    for (const bad of ["../escape.md", "sub/step.md", ".."]) expect(() => pinGraph(dir, g, { [bad]: "x" })).toThrow(/not a bare file name/);
+    expect(existsSync(join(dir, "..", "escape.md"))).toBe(false);
+  });
+
+  test("graph_hash is the same for the same spec, whichever format it was written in", async () => {
+    const { home } = writeSource();
+    const loaded = loadDotGraph(home, "fix-bug", ROOT);
+    const hand = buildGraph(byHand());
+    expect(GRAPH_HASH_VERSION).toBe(2);
+    expect(graphHash(loaded.graph)).toBe(graphHash(hand));
+
+    // what a run records: the same hash from the DOT graph, with or without its directory pinned, and from the spec
+    const hashes: string[] = [];
+    for (const start of [
+      (dir: string) => engine(loaded, dir),
+      (dir: string) => engine(loaded, dir, { files: false }),
+      (dir: string) => engine(loaded, dir, { graph: hand, files: false }),
+    ]) {
+      const dir = mkdtempSync(join(tmpdir(), "howdah-pin-run-"));
+      expect(await start(dir).start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
+      expect(startedOf(dir).graph_hash_version).toBe(2);
+      hashes.push(startedOf(dir).graph_hash!);
+    }
+    expect(hashes).toEqual([graphHash(hand), graphHash(hand), graphHash(hand)]);
   });
 });

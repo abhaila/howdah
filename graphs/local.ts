@@ -28,7 +28,9 @@
  * and compiled, so loading one runs no code and needs none of the temp-directory dance below.
  * Its step files are not in `$HOWDAH_HOME/prompts`; the loader returns them as raw prompt texts
  * and the engine pins from those (`EngineOpts.inlinePrompts`), never from a copy on disk that
- * could go stale. A name that is both `<name>.ts` and a DOT directory keeps loading the `.ts`
+ * could go stale. HOW-138: the loader also returns the directory's files AS READ (`dotFiles`),
+ * so a run can pin the exact bytes its graph was compiled from (engine/graph-pin.ts) without
+ * anything reading `$HOWDAH_HOME` a second time. A name that is both `<name>.ts` and a DOT directory keeps loading the `.ts`
  * and the directory is refused with a reason, as a local graph named like a built-in is.
  */
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -122,6 +124,8 @@ export interface LoadedLocal {
   prompts?: Record<string, Record<string, string>>;
   /** HOW-133: the graphs that were loaded from a DOT directory */
   format?: Record<string, "dot">;
+  /** HOW-138: by DOT graph name, the directory as it was read — `graph.dot` and its step files by file name */
+  dotFiles?: Record<string, Record<string, string>>;
 }
 
 /**
@@ -208,7 +212,11 @@ const dotFileShown = (name: string, file: string) => `graphs/${name}/${file}`;
  * `prompts` is each step's instructions as the prompt FILE a run pins — the front matter
  * `graphs/builder.ts` writes (`id`, `version`) over the body byte for byte.
  */
-export function loadDotGraph(home: string, name: string, repoRoot: string): { graph: Graph<any>; prompts: Record<string, string> } {
+export function loadDotGraph(
+  home: string,
+  name: string,
+  repoRoot: string,
+): { graph: Graph<any>; prompts: Record<string, string>; files: Record<string, string> } {
   const dir = localDotDir(home, name);
   if (!isLocalDotGraph(home, name)) throw new Error(`no local DOT graph "${name}"`);
   const files: Record<string, string> = {};
@@ -226,7 +234,7 @@ export function loadDotGraph(home: string, name: string, repoRoot: string): { gr
   const prompts = Object.fromEntries(
     Object.entries(bodies).map(([id, body]) => [id, `---\nid: ${id}\nversion: ${promptFiles[id]?.version ?? 1}\n---\n${body}`]),
   );
-  return { graph, prompts };
+  return { graph, prompts, files };
 }
 
 /** every local graph that loads, plus a reason for each that does not — never throws */
@@ -235,6 +243,7 @@ export async function loadLocalGraphs(home: string, repoRoot: string): Promise<L
   const problems: LocalGraphProblem[] = [];
   const prompts: Record<string, Record<string, string>> = {};
   const format: Record<string, "dot"> = {};
+  const dotFiles: Record<string, Record<string, string>> = {};
   const ts = listLocalTsNames(home);
   for (const name of ts) {
     try {
@@ -257,11 +266,12 @@ export async function loadLocalGraphs(home: string, repoRoot: string): Promise<L
       graphs[name] = loaded.graph;
       prompts[name] = loaded.prompts;
       format[name] = "dot";
+      dotFiles[name] = loaded.files;
     } catch (err) {
       problems.push({ name, error: err instanceof Error ? err.message : String(err) });
     }
   }
-  return { graphs, problems, prompts, format };
+  return { graphs, problems, prompts, format, dotFiles };
 }
 
 /**

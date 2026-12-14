@@ -185,7 +185,8 @@ export type RunEvent =
       /**
        * HOW-90: `proposalHash` of the graph's engine-observable shape at start
        * (engine/graph-pin.ts graphHash); the shape and, for a spec graph, the spec itself are
-       * pinned in the run dir. Absent = a log written before HOW-90 — never checked on resume.
+       * pinned in the run dir (HOW-138: and, for a graph written as DOT, its directory, under
+       * `graph/`). Absent = a log written before HOW-90 — never checked on resume.
        */
       graph_hash?: string;
       /**
