@@ -189,6 +189,13 @@ export interface EngineOpts {
    * engine knowing which graphs are local.
    */
   promptsDir?: string | string[];
+  /**
+   * HOW-133: raw prompt-file texts by id, consulted BEFORE `promptsDir` at pin time. A local
+   * graph written as DOT keeps each step's instructions in its own directory, under the step
+   * file's name rather than `<id>.md`, so the loader hands them over as data. Pinning, hashing
+   * and reconstruction are unchanged: the run dir still gets `<id>.md`, and renders only from it.
+   */
+  inlinePrompts?: Readonly<Record<string, string>>;
   /** resolve an ambiguous side effect on resume: did it actually happen? */
   probe?: (node: string, effect: string, attemptId: string) => Promise<ProbeVerdict>;
   /** loop guard — perpetual graphs park here instead of spinning forever */
@@ -1472,7 +1479,9 @@ export class Engine {
     const dirs = this.opts.promptsDir === undefined
       ? [join(import.meta.dir, "..", "prompts")]
       : Array.isArray(this.opts.promptsDir) ? this.opts.promptsDir : [this.opts.promptsDir];
-    const rawOf = promptReader(dirs);
+    const fromDirs = promptReader(dirs);
+    const inline = this.opts.inlinePrompts ?? {};
+    const rawOf = (id: string) => (Object.hasOwn(inline, id) ? inline[id]! : fromDirs(id));
     const plans: Array<{ id: PromptId; pinned: string; version: number; includes: Record<string, number> }> = [];
     for (const node of Object.values(this.graph.def.nodes)) {
       if (node.kind !== "agent" || plans.some((p) => p.id === node.prompt)) continue;

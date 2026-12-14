@@ -1,5 +1,5 @@
 /**
- * HOW-105 spike: a hand-written tokenizer and parser for the STRICT DOT subset a Howdah graph
+ * HOW-105 spike, promoted to core/ by HOW-133: a hand-written tokenizer and parser for the STRICT DOT subset a Howdah graph
  * is written in. No dependency (CLAUDE.md: a library is admitted only when it is expensive to
  * own and cheap to borrow, and ~200 lines of DOT is neither).
  *
@@ -16,7 +16,8 @@
  * on lines above it, which a reviewer of a diff cannot see), and HTML labels (`<…>`).
  *
  * This file knows nothing about Howdah: it produces an AST with a line on every item, and
- * compile.ts gives the attributes their meaning.
+ * graph-dot.ts gives the attributes their meaning. Node-free and import-free, so the browser
+ * can parse a graph too.
  */
 
 export class DotSyntaxError extends Error {

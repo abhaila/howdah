@@ -20,12 +20,24 @@
  * source. Keeping them out means `git pull` on Howdah never conflicts with them, and it means
  * `graphs/index.ts` is never machine-edited — the scaffolder used to string-replace anchors
  * in it and fail with "anchors moved" when they drifted.
+ *
+ * HOW-133: a local graph may also be a DIRECTORY, `graphs/<name>/graph.dot` plus one Markdown
+ * file per agent step (core/graph-dot.ts). It is the same graph by the time it is loaded — a
+ * `GraphSpec` through `buildGraph` — and it is gated the same way (the builder's `specProblems`
+ * over spec and bodies, then `validate()`), but nothing is imported: the files are read as text
+ * and compiled, so loading one runs no code and needs none of the temp-directory dance below.
+ * Its step files are not in `$HOWDAH_HOME/prompts`; the loader returns them as raw prompt texts
+ * and the engine pins from those (`EngineOpts.inlinePrompts`), never from a copy on disk that
+ * could go stale. A name that is both `<name>.ts` and a DOT directory keeps loading the `.ts`
+ * and the directory is refused with a reason, as a local graph named like a built-in is.
  */
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Graph } from "../core/graph";
+import { compileGraphDot, DOT_GRAPH_FILE } from "../core/graph-dot";
+import { buildGraph } from "../core/graph-spec";
 import { templateFilterProblems } from "../core/template-refs";
 
 /** kebab-case, and nothing that could escape the graphs dir */
@@ -44,13 +56,35 @@ export function ensureLocalDirs(home: string): void {
   mkdirSync(localPromptsDir(home), { recursive: true });
 }
 
-export function listLocalGraphNames(home: string): string[] {
+/** the directory of a graph written as DOT plus Markdown (HOW-133) */
+export function localDotDir(home: string, name: string): string {
+  if (!LOCAL_NAME.test(name)) throw new Error(`graph name must be kebab-case: "${name}"`);
+  return join(localGraphsDir(home), name);
+}
+
+/** is `name` a DOT graph directory — one that holds a `graph.dot`? */
+export const isLocalDotGraph = (home: string, name: string): boolean =>
+  LOCAL_NAME.test(name) && existsSync(join(localDotDir(home, name), DOT_GRAPH_FILE));
+
+function listLocalTsNames(home: string): string[] {
   const dir = localGraphsDir(home);
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith(".ts") && LOCAL_NAME.test(f.slice(0, -3)))
     .map((f) => f.slice(0, -3))
     .sort();
+}
+
+/** the DOT graph directories: kebab-case, holding a `graph.dot`. Any other directory is not a graph. */
+export function listLocalDotNames(home: string): string[] {
+  const dir = localGraphsDir(home);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => isLocalDotGraph(home, f)).sort();
+}
+
+/** every local graph name, whichever way it is written */
+export function listLocalGraphNames(home: string): string[] {
+  return [...new Set([...listLocalTsNames(home), ...listLocalDotNames(home)])].sort();
 }
 
 export function readLocalSource(home: string, name: string): string | null {
@@ -84,6 +118,10 @@ export interface LocalGraphProblem {
 export interface LoadedLocal {
   graphs: Record<string, Graph<any>>;
   problems: LocalGraphProblem[];
+  /** HOW-133: by DOT graph name, its raw prompt files by prompt id (what a run pins) */
+  prompts?: Record<string, Record<string, string>>;
+  /** HOW-133: the graphs that were loaded from a DOT directory */
+  format?: Record<string, "dot">;
 }
 
 /**
@@ -157,18 +195,73 @@ export async function loadLocalGraph(home: string, name: string, repoRoot: strin
   return graph;
 }
 
+/** how a file of a DOT graph is named in a problem: relative to `$HOWDAH_HOME` */
+const dotFileShown = (name: string, file: string) => `graphs/${name}/${file}`;
+
+/**
+ * Load one graph written as DOT plus Markdown (HOW-133) and prove it is runnable. Synchronous
+ * and import-free: `graph.dot` and the directory's top-level `.md` files are read as text and
+ * compiled (core/graph-dot.ts, no library — inline bodies only), which runs the builder's
+ * blocking verdict over the spec AND the bodies; then the same `validateOrThrow()` a `.ts`
+ * graph passes. Every refusal reads `graphs/<name>/<file>:<line>: …`.
+ *
+ * `prompts` is each step's instructions as the prompt FILE a run pins — the front matter
+ * `graphs/builder.ts` writes (`id`, `version`) over the body byte for byte.
+ */
+export function loadDotGraph(home: string, name: string, repoRoot: string): { graph: Graph<any>; prompts: Record<string, string> } {
+  const dir = localDotDir(home, name);
+  if (!isLocalDotGraph(home, name)) throw new Error(`no local DOT graph "${name}"`);
+  const files: Record<string, string> = {};
+  for (const f of readdirSync(dir))
+    if ((f === DOT_GRAPH_FILE || f.endsWith(".md")) && statSync(join(dir, f)).isFile()) files[f] = readFileSync(join(dir, f), "utf8");
+
+  const { spec, bodies, promptFiles } = compileGraphDot(files, { name, show: (f) => dotFileShown(name, f) });
+  // a local prompt may not shadow one of Howdah's own — the builder's rule, in its sentence
+  for (const [id, from] of Object.entries(promptFiles))
+    if (existsSync(join(repoRoot, "prompts", `${id}.md`)))
+      throw new Error(`${from.file}:1: "${id}" is one of Howdah's own prompts — a local one would shadow it everywhere. Rename the step.`);
+
+  const graph = buildGraph(spec);
+  graph.validateOrThrow();
+  const prompts = Object.fromEntries(
+    Object.entries(bodies).map(([id, body]) => [id, `---\nid: ${id}\nversion: ${promptFiles[id]?.version ?? 1}\n---\n${body}`]),
+  );
+  return { graph, prompts };
+}
+
 /** every local graph that loads, plus a reason for each that does not — never throws */
 export async function loadLocalGraphs(home: string, repoRoot: string): Promise<LoadedLocal> {
   const graphs: Record<string, Graph<any>> = {};
   const problems: LocalGraphProblem[] = [];
-  for (const name of listLocalGraphNames(home)) {
+  const prompts: Record<string, Record<string, string>> = {};
+  const format: Record<string, "dot"> = {};
+  const ts = listLocalTsNames(home);
+  for (const name of ts) {
     try {
       graphs[name] = await loadLocalGraph(home, name, repoRoot);
     } catch (err) {
       problems.push({ name, error: err instanceof Error ? err.message : String(err) });
     }
   }
-  return { graphs, problems };
+  for (const name of listLocalDotNames(home)) {
+    // one name, one graph: the module keeps loading (runs of it are live), the directory is refused
+    if (ts.includes(name)) {
+      problems.push({
+        name,
+        error: `${dotFileShown(name, DOT_GRAPH_FILE)}:1: a graph called "${name}" already exists as graphs/${name}.ts — remove one of the two`,
+      });
+      continue;
+    }
+    try {
+      const loaded = loadDotGraph(home, name, repoRoot);
+      graphs[name] = loaded.graph;
+      prompts[name] = loaded.prompts;
+      format[name] = "dot";
+    } catch (err) {
+      problems.push({ name, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { graphs, problems, prompts, format };
 }
 
 /**

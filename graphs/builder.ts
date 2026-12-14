@@ -57,7 +57,7 @@ import { join } from "node:path";
 import { derivedReads, isBlocking, nameTakenProblem, promptIdFor, specProblems, SPEC_PROMPT_ID, unknownCopyProblem, type DraftBody, type GraphSpec, type NodeSpec, type SpecProblem } from "../core/graph-spec";
 import { frontMatterField, IncludeError, splitFrontMatter } from "../core/template";
 import { pinnableText, promptReader } from "../prompts/pin";
-import { ensureLocalDirs, findPromptFile, LOCAL_NAME, loadLocalGraph, localGraphPath, localPromptsDir, promptSearchPath } from "./local";
+import { ensureLocalDirs, findPromptFile, isLocalDotGraph, LOCAL_NAME, loadLocalGraph, localGraphPath, localPromptsDir, promptSearchPath } from "./local";
 import type { Graph } from "../core/graph";
 
 // promptIdFor lives in core/graph-spec.ts (the builder needs it in the browser too) and is
@@ -243,9 +243,15 @@ export async function saveBuilderGraph(opts: {
   // BEFORE ensureLocalDirs, so a refusal touches nothing at all. The list holds one name
   // because the only name whose existence matters to this save is its own.
   const existing = existsSync(localGraphPath(home, opts.spec.name));
+  // HOW-133: a graph written as DOT holds the name too, and the builder does not write that
+  // format yet (HOW-135) — a save here would put a `.ts` beside the directory, the duplicate
+  // the loader refuses
+  const asDot = isLocalDotGraph(home, opts.spec.name);
   if (opts.intent === "create") {
-    const taken = nameTakenProblem(opts.spec.name, existing ? [opts.spec.name] : []);
+    const taken = nameTakenProblem(opts.spec.name, existing || asDot ? [opts.spec.name] : []);
     if (taken) return { ok: false, error: taken.message, code: "exists" };
+  } else if (!existing && asDot) {
+    return { ok: false, error: `"${opts.spec.name}" is written as DOT — edit it in its directory, graphs/${opts.spec.name}/ (the builder cannot save that format yet)` };
   } else if (!existing) {
     return { ok: false, error: `there is no graph called "${opts.spec.name}" to update`, code: "missing" };
   }

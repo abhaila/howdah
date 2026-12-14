@@ -245,6 +245,7 @@ export async function runCommand(argv: string[]): Promise<string> {
     dir: runDir, executors: executors(), cwd, folderKind, name, parent, overrides,
     diagnosticsCommandFor: (repoPath) => diagnosticsCommandFor(loadConfig(base), repoPath), // HOW-39
     promptsDir: promptSearchPath(base, ROOT),
+    inlinePrompts: registry.prompts?.[graphName!], // HOW-133: a DOT graph's own step files
     tuning: loadTuning(base)[graphName!],
     harnesses: harnessSettings(),
     control: () => readControl(runDir),
@@ -309,6 +310,7 @@ async function runResume(
     dir: runDir,
     executors: executors(),
     promptsDir: promptSearchPath(base, ROOT),
+    inlinePrompts: registry.prompts?.[started.graph], // HOW-133; a resume pins only what is not pinned yet
     cwd: started.cwd,
     folderKind: started.folder_kind,
     diagnosticsCommandFor: (repoPath) => diagnosticsCommandFor(loadConfig(base), repoPath), // HOW-39
