@@ -16,9 +16,22 @@ one keeps. Every licence here permits use in an MIT-licensed project.
 
 ### shadcn/ui
 
-- Files: `web/app/vendor/shadcn-tailwind.css` (unchanged below its header),
-  `web/app/components/ui/message-scroller.tsx` and `web/app/components/ui/questionnaire.tsx`
-  (each with the changes its header describes)
+- Copied, with the changes each file's header describes:
+  `web/app/vendor/shadcn-tailwind.css` (unchanged below its header),
+  `web/app/components/ui/message-scroller.tsx`, `web/app/components/ui/questionnaire.tsx`
+- Vendored from the shadcn registry and restyled onto Howdah's tokens:
+  `web/app/components/ui/button.tsx`, `web/app/components/ui/card.tsx`,
+  `web/app/components/ui/table.tsx`
+- Adapted from a shadcn registry component: `web/app/components/ui/badge.tsx`,
+  `web/app/components/ui/input.tsx`, `web/app/components/ui/label.tsx`,
+  `web/app/components/ui/separator.tsx`, `web/app/components/ui/skeleton.tsx`,
+  `web/app/components/ui/tabs.tsx`, `web/app/components/ui/textarea.tsx`,
+  `web/app/components/ui/tooltip.tsx`, and `web/app/lib/utils.ts` (the `cn` helper)
+
+The other files under `web/app/components/ui/` are Howdah's own. `checkbox.tsx`, `chip.tsx`,
+`dialog.tsx`, `empty-state.tsx`, `select.tsx` and `toast.tsx` name shadcn in their headers only
+to say they are not its component.
+
 - Source: https://github.com/shadcn-ui/ui
 - Licence: MIT
 
