@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildReflection, evidenceSource, includedPrompts, loadPrompt, proposalFile } from "./revise";
+import { buildReflection, evidenceSource, includedPrompts, loadPrompt, loadRejections, MAX_REJECTIONS, proposalFile, proposalStem } from "./revise";
 import { loadProposal } from "../prompts/proposals";
 
 function root(): string {
@@ -130,5 +130,59 @@ describe("behavioural evidence (HOW-35)", () => {
     expect(prompt).toContain("BEHAVIOURAL EVIDENCE");
     expect(prompt).toContain("In 1 of 1 visit this prompt's node ran verification 3+ times after its last edit.");
     expect(prompt).toContain("too slow");
+  });
+});
+
+describe("HOW-99: rejected proposals are negative examples, and a decision is never overwritten", () => {
+  const put = (dir: string, file: string, id: string, status: string, extra = "") =>
+    writeFileSync(join(dir, file), `---\nid: ${id}\nbase_version: 1\nproposed_version: 2\nstatus: ${status}\n${extra}---\nbody\n`);
+
+  test("only this prompt's REJECTED proposals are read, newest first, with diff and reason", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-rej-"));
+    put(dir, "work.v2.proposal.md", "work", "rejected", "rejected_at: 2026-12-01T00:00:00Z\nrejection_reason: drops the audience line\n");
+    writeFileSync(join(dir, "work.v2.diff"), "-Write for the operator.\n+Write tersely.\n");
+    put(dir, "work.v2.r2.proposal.md", "work", "rejected", "rejected_at: 2026-12-05T00:00:00Z\nrejection_reason: too long\n");
+    put(dir, "work.v3.proposal.md", "work", "pending");
+    put(dir, "work.v4.proposal.md", "work", "accepted");
+    put(dir, "other.v2.proposal.md", "other", "rejected", "rejected_at: 2026-12-09T00:00:00Z\nrejection_reason: not about work\n");
+    writeFileSync(join(dir, "junk.proposal.md"), "no front-matter at all");
+    const rej = loadRejections("work", dir);
+    expect(rej.map((r) => [r.file, r.reason])).toEqual([["work.v2.r2.proposal.md", "too long"], ["work.v2.proposal.md", "drops the audience line"]]);
+    expect(rej[0]!.diff).toBe("(no diff recorded)");
+
+    const prompt = buildReflection("work", 1, "Write for the operator.\n", [{ run: "r", node: "n", visit: 1, verdict: "reject", note: "n" }], { rejected: rej });
+    expect(prompt).toContain("PREVIOUSLY REJECTED REVISIONS");
+    expect(prompt).toContain("(reason: drops the audience line)");
+    expect(prompt).toContain("+Write tersely.");
+    expect(prompt).toContain("Do not repeat a change a human already rejected");
+    expect(prompt).not.toContain("not about work");
+  });
+
+  test("with no rejections the reflection is byte-identical to before", () => {
+    const fb = [{ run: "r", node: "n", visit: 1, verdict: "reject", note: "n" }];
+    expect(buildReflection("work", 1, "b\n", fb, { rejected: [] })).toBe(buildReflection("work", 1, "b\n", fb));
+    expect(buildReflection("work", 1, "b\n", fb)).not.toContain("REJECTED");
+  });
+
+  test("at most MAX_REJECTIONS, and a long diff is cut", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-rej-cap-"));
+    for (let i = 0; i < MAX_REJECTIONS + 2; i++) put(dir, `work.v2.r${i + 2}.proposal.md`, "work", "rejected", `rejected_at: 2026-12-0${i + 1}T00:00:00Z\nrejection_reason: r${i}\n`);
+    writeFileSync(join(dir, "work.v2.r8.diff"), "x".repeat(10_000));
+    const rej = loadRejections("work", dir);
+    expect(rej).toHaveLength(MAX_REJECTIONS);
+    expect(rej[0]!.reason).toBe(`r${MAX_REJECTIONS + 1}`);
+    expect(rej[0]!.diff).toContain("diff cut at");
+    expect(rej[0]!.diff.length).toBeLessThan(6100);
+  });
+
+  test("proposalStem keeps a decided proposal and replaces only a pending one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-stem-"));
+    expect(proposalStem("work", 2, dir)).toBe("work.v2");
+    put(dir, "work.v2.proposal.md", "work", "pending");
+    expect(proposalStem("work", 2, dir)).toBe("work.v2");
+    put(dir, "work.v2.proposal.md", "work", "rejected");
+    expect(proposalStem("work", 2, dir)).toBe("work.v2.r2");
+    put(dir, "work.v2.r2.proposal.md", "work", "accepted");
+    expect(proposalStem("work", 2, dir)).toBe("work.v2.r3");
   });
 });

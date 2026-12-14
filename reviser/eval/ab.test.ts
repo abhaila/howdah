@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildReport, classify, formatReport, judgeReview, loadCases, parseVariant, prepareHome, runAB, stampLine,
+  buildReport, classify, formatReport, judgeReview, loadCases, parseVariant, prepareHome, runAB, stampLine, gateOf,
   type ArmRun, type CaseResult, type EvalCase, type ReviewOracle, type Runner, type Variant,
 } from "./ab";
 import type { LoggedEvent, RunEvent } from "../../log/events";
@@ -185,6 +185,15 @@ describe("buckets and verdicts (injected runner)", () => {
     const res: CaseResult = { case: "c", arm: "A", variant: "A", repeat: 1, outcome: "pass", oracle: null, fell_back: false, harnesses: ["claude"], usage: emptyRollup(), turns: 0, profiles: [], run_dir: "" };
     const report = buildReport(["c"], 1, [{ arm: "A", label: "A" }, { arm: "B", label: "B" }], [res, { ...res, arm: "B", outcome: "fail" }], false);
     expect(report.comparisons![0]!.table).toEqual({ both: 0, a_only: 1, b_only: 0, neither: 0 });
+  });
+
+  test("HOW-99: gateOf is the first B arm against A by judged cases, and says whether it was a dry run", () => {
+    const res: CaseResult = { case: "c", arm: "A", variant: "A", repeat: 1, outcome: "pass", oracle: null, fell_back: false, harnesses: ["claude"], usage: emptyRollup(), turns: 0, profiles: [], run_dir: "" };
+    const report = buildReport(["c"], 1, [{ arm: "A", label: "A" }, { arm: "B", label: "B" }], [res, { ...res, arm: "B", outcome: "fail" }], false);
+    expect(gateOf(report, { dryRun: false })).toEqual({ dry_run: false, a: { pass: 1, judged: 1 }, b: { pass: 0, judged: 1 } });
+    expect(gateOf(report, { dryRun: true })!.dry_run).toBe(true);
+    const aOnly = buildReport(["c"], 1, [{ arm: "A", label: "A" }], [res], false);
+    expect(gateOf(aOnly, { dryRun: false })).toBeUndefined();
   });
 });
 

@@ -65,7 +65,7 @@ import { readWorktreeRecord } from "../../engine/executors/worktree-record";
 import { runShell } from "../../engine/executors/shell";
 import { ensureHowdahHome, saveConfig } from "../../config/config";
 import { ensureLocalDirs, localGraphPath, localPromptsDir } from "../../graphs/local";
-import { stampEval } from "../../prompts/proposals";
+import { stampEval, type EvalGate } from "../../prompts/proposals";
 import { benjaminiHochberg, enoughDiscordant, mcnemarExact, median, MIN_DISCORDANT } from "./stats";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
@@ -638,6 +638,18 @@ export function stampLine(r: ABReport, opts: { dryRun?: boolean } = {}): { score
   return opts.dryRun ? { score: `DRY RUN (HOWDAH_STUB, no agent ran) — ${score}`, verdict: `dry run only; run the real A/B before deciding — ${verdict}` } : { score, verdict };
 }
 
+/**
+ * HOW-99: the machine-readable result the accept gate reads (`evalGateProblem`) — the first B
+ * arm against A, by judged cases (pass + fail; unjudged, parked and errored runs prove nothing
+ * either way). Undefined with no B arm: there is nothing to compare.
+ */
+export function gateOf(r: ABReport, opts: { dryRun: boolean }): EvalGate | undefined {
+  const a = r.arms[0];
+  const b = r.arms[1];
+  if (!a || !b) return undefined;
+  return { dry_run: opts.dryRun, a: { pass: a.pass, judged: a.pass + a.fail }, b: { pass: b.pass, judged: b.pass + b.fail } };
+}
+
 // ---- CLI ---------------------------------------------------------------------------------------
 
 function parseArgs(argv: string[]) {
@@ -685,8 +697,9 @@ if (import.meta.main) {
   if (args.stamp) {
     const reportPath = args.out ?? args.stamp.replace(/\.proposal\.md$/, "") + ".ab-report.json";
     if (!args.out) writeFileSync(reportPath, json + "\n");
-    const { score, verdict } = stampLine(report, { dryRun: !!process.env.HOWDAH_STUB });
-    stampEval(args.stamp, score, verdict, reportPath);
+    const dryRun = !!process.env.HOWDAH_STUB;
+    const { score, verdict } = stampLine(report, { dryRun });
+    stampEval(args.stamp, score, verdict, reportPath, gateOf(report, { dryRun }));
     console.error(`stamped ${args.stamp} (report: ${reportPath})`);
   }
   console.log(args.json ? json : formatReport(report));

@@ -672,6 +672,9 @@ async function fullPass(theme) {
       if (!pending) { failures.push("no pending proposal in the copy — reject dialog not captured"); return; }
       await go(`/proposals/${encodeURIComponent(pending)}`); await snap("proposals-pending-selected", { audit: true, wait: 900 });
       await dialog("proposal-reject", async () => { await page.getByRole("button", { name: "Reject", exact: true }).click(); });
+      // HOW-99: the seeded pending proposal carries a checklist score but no A/B gate, so its
+      // accept is held by the eval and the override (with its required reason) is the way in
+      await dialog("proposal-accept-over-eval", async () => { await page.getByRole("button", { name: "Accept over the eval…", exact: true }).click(); });
     });
     await step("settings", async () => { await go("/settings"); await snap("settings", aud); });
     await step("settings-bottom", async () => { await go("/settings"); await page.evaluate(() => { for (const e of document.querySelectorAll("*")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4) e.scrollTop = e.scrollHeight; window.scrollTo(0, document.body.scrollHeight); }); await snap("settings-scrolled-bottom"); });

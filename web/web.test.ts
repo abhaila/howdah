@@ -947,11 +947,14 @@ function fixtureRepo(): string {
   return root;
 }
 
-function seedProposalFile(root: string, opts: { id: string; base: number; body: string; status?: string }) {
+// HOW-99: a real A/B with B no worse than A, so the accept tests below still test the store's
+// guards (stale base, OV-3) rather than the eval gate; `extra` replaces it for the gate tests
+const PASSING_GATE = `eval_gate: {"dry_run":false,"a":{"pass":1,"judged":2},"b":{"pass":2,"judged":2}}\n`;
+function seedProposalFile(root: string, opts: { id: string; base: number; body: string; status?: string; extra?: string }) {
   const file = `${opts.id}.v${opts.base + 1}.proposal.md`;
   writeFileSync(
     join(root, "reviser", "proposals", file),
-    `---\nid: ${opts.id}\nbase_version: ${opts.base}\nproposed_version: ${opts.base + 1}\nstatus: ${opts.status ?? "pending"}\ncreated: 2026-09-15T00:00:00Z\n---\n${opts.body}`,
+    `---\nid: ${opts.id}\nbase_version: ${opts.base}\nproposed_version: ${opts.base + 1}\nstatus: ${opts.status ?? "pending"}\ncreated: 2026-09-15T00:00:00Z\n${opts.extra ?? PASSING_GATE}---\n${opts.body}`,
   );
   return file;
 }
@@ -1079,6 +1082,45 @@ describe("proposal review API (T21)", () => {
       expect(list[0]).toMatchObject({ id: "doc.outline", status: "accepted", current_version: 2 });
       // accepting twice is refused — the lifecycle is one-way
       expect((await fetch(url(`/api/proposals/${file}/accept`), { method: "POST" })).status).toBe(409);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("HOW-99: a DRY RUN-stamped proposal is held by the eval until accepted over it with a reason", async () => {
+    const root = fixtureRepo();
+    const file = seedProposalFile(root, {
+      id: "doc.outline",
+      base: 1,
+      body: "Outline {{ context.goal }} for {{ context.work }}, tightly.\n",
+      extra: `eval_score: DRY RUN (HOWDAH_STUB, no agent ran) — A 0/0 vs B 0/0 passed\neval_gate: {"dry_run":true,"a":{"pass":0,"judged":0},"b":{"pass":0,"judged":0}}\n`,
+    });
+    const { server, url } = serve(root);
+    const accept = (body?: unknown) =>
+      fetch(url(`/api/proposals/${file}/accept`), { method: "POST", ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+    try {
+      const listed = ((await (await fetch(url("/api/proposals"))).json()) as any[])[0];
+      expect(listed.eval).toMatchObject({ gate_problem: expect.stringMatching(/DRY RUN/), override_reason: null });
+
+      const held = await accept();
+      expect(held.status).toBe(409);
+      expect(await held.json()).toMatchObject({ code: "eval-gate", error: expect.stringMatching(/held by the eval[\s\S]*DRY RUN/) });
+      expect(readFileSync(join(root, "prompts", "doc.outline.md"), "utf8")).toContain("version: 1");
+
+      for (const bad of [{ override_eval: "" }, { override_eval: "   " }, { override_eval: 3 }]) {
+        const res = await accept(bad);
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as any).error).toMatch(/needs a reason/);
+      }
+      expect(readFileSync(join(root, "prompts", "doc.outline.md"), "utf8")).toContain("version: 1");
+
+      const ok = await accept({ override_eval: "read the diff; the A/B case does not cover this prompt" });
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ ok: true, version: 2 });
+      const after = ((await (await fetch(url("/api/proposals"))).json()) as any[])[0];
+      expect(after).toMatchObject({ status: "accepted" });
+      expect(after.eval).toMatchObject({ gate_problem: null, override_reason: "read the diff; the A/B case does not cover this prompt" });
+      expect(readFileSync(join(root, "prompts", "doc.outline.md"), "utf8")).toContain("eval overridden: read the diff");
     } finally {
       server.stop(true);
     }
