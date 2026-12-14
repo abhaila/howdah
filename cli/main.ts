@@ -11,6 +11,7 @@
  *   howdah reply <run-id>                       (HOW-28: no text, on a terminal: pick an AskUserQuestion's answer interactively)
  *   howdah resolve-effect <run-id> <effect> happened|not-happened [--node <node>]
  *   howdah graphs --json
+ *   howdah graph export <name>                  (HOW-137: a local .ts spec graph, written again as a graph directory; the .ts stays)
  *
  * Approval verbs (system-map 1a) — the same engine/control.ts functions the web routes call:
  *   howdah approve <run-id> [--proposal <id>]                        approve the current proposal round
@@ -1063,8 +1064,23 @@ if (import.meta.main) {
       const path = await newGraph(rest[0] ?? "", kind, base);
       console.log(`scaffolded ${path} — edit it, then: howdah run ${rest[0]}`);
     }
+    else if (verb === "graph") {
+      // HOW-137: `graph export <name>` — a local .ts spec graph, written again as a graph directory
+      const name = rest[1] ?? "";
+      if (rest[0] !== "export" || !name || rest.length > 2) throw new Error("usage: howdah graph export <name>");
+      const { exportLocalGraph } = await import("../graphs/export");
+      const r = await exportLocalGraph({ home: base, repoRoot: ROOT, name });
+      if (!r.ok) throw new Error(r.error);
+      console.log(`exported ${name} to ${r.dir}`);
+      for (const f of Object.keys(r.files)) console.log(`  ${f}`);
+      console.log(`graphs/${name}.ts is still the graph that runs: "${name}" is now both a file and a directory, and Howdah reports the directory until you remove one of the two.`);
+      console.log(`  to switch to the directory, delete:`);
+      for (const p of [r.tsPath, ...r.promptPaths]) console.log(`    ${p}`);
+      console.log(`  to stay on the .ts, delete:`);
+      console.log(`    ${r.dir}`);
+    }
     else {
-      console.error("usage: howdah setup|run|resume|pause|stop|abort|jump|steer|waive|reply|resolve-effect|approve|comment|send-feedback|redesign|map|metrics|runs|graphs|new-graph|workspace|feature|up|doctor");
+      console.error("usage: howdah setup|run|resume|pause|stop|abort|jump|steer|waive|reply|resolve-effect|approve|comment|send-feedback|redesign|map|metrics|runs|graphs|new-graph|graph|workspace|feature|up|doctor");
       process.exit(1);
     }
   } catch (err) {

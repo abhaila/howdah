@@ -152,6 +152,8 @@ bun cli/main.ts workspace add|add-github|remove|list|verify|setup|preview|user-s
                                              # package-check <name> "<cmd>": exits 0 once this repo's package is out (HOW-57)
                                              # user-settings <name> on|off: agents load YOUR hooks/plugins/CLAUDE.md (HOW-55)
 bun cli/main.ts new-graph <name> --kind doc|research|code|custom   # writes to $HOWDAH_HOME/graphs
+bun cli/main.ts graph export <name>          # HOW-137: write a local .ts spec graph again as graphs/<name>/ (graph.dot + step
+                                             # files, the builder's layout); the .ts and its prompts stay, so remove one of the two
 bun cli/main.ts resume <run-id> --force      # break a runner lock whose holder is NOT this run's runner
 bun cli/main.ts approve|send-feedback <run-id> [--proposal <id>]      # decide the current slice round
 bun cli/main.ts comment <run-id> [--proposal <id>] <entity-id> <text> # pin a comment on a ghost
@@ -245,7 +247,10 @@ Break one of these and the design stops working, so check them before changing t
   (`EngineOpts.inlinePrompts`, consulted before `promptsDir`). A name that is both `<name>.ts`
   and a DOT directory keeps the `.ts` and reports the directory.
   HOW-135: THE BUILDER SAVES A NEW GRAPH AS THAT DIRECTORY, IN ONE STANDARD LAYOUT, and a graph
-  that already exists as `<name>.ts` keeps saving as `.ts`. `core/graph-dot-write.ts` is the
+  that already exists as `<name>.ts` keeps saving as `.ts`. HOW-137: `graph export <name>`
+  (`graphs/export.ts`) writes such a `.ts` again as the directory, through the same writer, only
+  when the result compiles to the same `shapeOf()`; a hand-written `defineGraph` graph is refused
+  (no spec is guessed), and the `.ts` is left in place for the operator to remove. `core/graph-dot-write.ts` is the
   writer (node-free, beside the parser, sharing its attribute tables): graph attributes in a
   fixed order, the fields as `"field:<key>" [shape=note, …]` lines in spec order, the start
   marker, the steps in spec order with `pos` last, one edge per line; a step file holds `id:`
