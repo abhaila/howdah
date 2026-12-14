@@ -22,7 +22,8 @@
  *   exceed   an `error` notification + `turn/completed { status: "failed" }`, both carrying
  *            codexErrorInfo "contextWindowExceeded"
  * FAKE_CODEX_FAIL=1 completes the turn with status "failed" and an ordinary error — the case
- * that used to be reported as an output contract violation.
+ * that used to be reported as an output contract violation. FAKE_CODEX_FAIL_MESSAGE=<text>
+ * replaces that error's message (HOW-76: a 401 from a codex that is not logged in).
  * Server→client REQUESTS, raised on the first turn and held until the executor answers on the
  * id, which is the shape of the live ten-hour hang (adapter/fixtures/codex-elicitation.jsonl):
  *   FAKE_CODEX_ELICIT=1           an mcpToolCall item, then `mcpServer/elicitation/request`
@@ -137,7 +138,7 @@ for await (const chunk of Bun.stdin.stream()) {
         }
         if (process.env.FAKE_CODEX_CONTEXT === "exceed" || exceedOnce || process.env.FAKE_CODEX_FAIL === "1") {
           const error = process.env.FAKE_CODEX_FAIL === "1" && !exceedOnce
-            ? { message: "stream disconnected before completion", codexErrorInfo: "responseStreamDisconnected" }
+            ? { message: process.env.FAKE_CODEX_FAIL_MESSAGE ?? "stream disconnected before completion", codexErrorInfo: "responseStreamDisconnected" }
             : { message: "Codex ran out of room in the model's context window.", codexErrorInfo: "contextWindowExceeded" };
           if (process.env.FAKE_CODEX_CONTEXT === "exceed" || exceedOnce) out({ jsonrpc: "2.0", method: "error", params: { error, willRetry: false, threadId: "fake-thread-1", turnId } });
           out({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "fake-thread-1", turn: { id: turnId, status: "failed", error } } });

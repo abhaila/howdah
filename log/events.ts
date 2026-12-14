@@ -406,6 +406,19 @@ export type RunEvent =
     }
   | {
       /**
+       * HOW-76: the allowance fallback passed over `harness` while retrying `node@visit` off
+       * `from`, because it is not set up on this machine (`not-ready`: its own auth probe did
+       * not say logged in — readyHarnesses). A fact for the operator; nothing routes on it.
+       */
+      type: "fallback-skipped";
+      node: string;
+      visit: number;
+      from: string;
+      harness: string;
+      reason: "not-ready";
+    }
+  | {
+      /**
        * HOW-38: the agent has called one tool with identical arguments `count` times in a row
        * (`failing` of them failed, consecutively) — logged once per streak at the warn
        * threshold. A fact, not a park: the turn carries on, and `reminded` says whether the

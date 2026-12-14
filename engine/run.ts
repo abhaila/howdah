@@ -73,7 +73,7 @@ import { basename } from "node:path";
 import { ContextStore } from "../core/context";
 import { INPUTS_NODE, contextDeclarations, describeShapeChange, expectedGraphHash, graphHash, graphShape, pinGraph, pinnedGraph, readPinnedShape, startedGraphHash } from "./graph-pin";
 import { DEFAULT_CONTEXT_CAP, RENDER_VERSION, SUFFIX_VERSION, assemblePrompt, renderTemplate, renderedHash, skillsForHarness, splitFrontMatter } from "../core/template";
-import { defaultHarness, fallbackChain, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
+import { defaultHarness, fallbackWalk, harnessNames, harnessSpec, isHarness, type HarnessName } from "../core/harnesses";
 import { EventLog } from "../log/write";
 import type { LoggedEvent, ParkCode, RunEvent, RunOutcome } from "../log/events";
 import { ACCEPTANCE_KEY, asAcceptance, disclosesAcceptance, evidenceSources, notProven, unmetCriteria, unprovable, type AcceptanceRow } from "../core/acceptance";
@@ -89,12 +89,27 @@ import { effectiveCwd } from "./executors/worktree-record";
 import { pinnableText, promptReader } from "../prompts/pin";
 import { currentProposal, findDecision, isApproved, nextSeq, pendingRedesigns, readBase } from "./slice-decision";
 import { claimRunner, releaseRunner, type RunnerHolder } from "./control";
-import { RATE_LIMIT_TEXT } from "./executors/harness-failure";
+import { noUsableFallbackReason, rateLimitEvidence } from "./executors/harness-failure";
 import { ForgeUnreachableError } from "./executors/git";
 import { deriveHandoff } from "./handoff";
 
 /** thread chunks the engine writes itself sort after an attempt's own output */
 const ENGINE_NOTE_INDEX = 9998;
+
+/** HOW-76: how long a readiness verdict (which harnesses are logged in) is trusted */
+const READY_TTL_MS = 60_000;
+
+/**
+ * HOW-76: the reason a failed attempt ended with, as the engine wrote it into the attempt's own
+ * note (`\n[failed: <reason>]` at ENGINE_NOTE_INDEX) — the executor's verdict, never the agent's
+ * transcript. Read from the log, so a resume in a fresh process sees what this one saw.
+ */
+function attemptFailureReason(events: readonly LoggedEvent[], node: string, visit: number): string | undefined {
+  const note = events.filter((e) => e.type === "chunk" && e.node === node && e.visit === visit && e.index === ENGINE_NOTE_INDEX).at(-1);
+  if (note?.type !== "chunk") return undefined;
+  const m = note.content.match(/^\n?\[failed: ([\s\S]*)\]$/);
+  return m?.[1];
+}
 const ENGINE_FAILURE_INDEX = 9999;
 
 export interface EffectsHandle {
@@ -909,6 +924,12 @@ export class Engine {
       // overflow. Park instead; the retry gets the re-entry briefing.
       // HOW-38: nor is a stuck call or a hung turn — another harness would not unstick it
       const hop = def.kind === "agent" && !NO_HOP_CODES.has(result.code ?? "attempt-failed") ? this.nextFallbackHarness(current, visit) : undefined;
+      // HOW-76: every harness left in the chain is not set up here — say so, and park on both
+      // facts rather than starting an attempt that can only fail on a login
+      for (const harness of hop?.skipped ?? [])
+        this.log.append({ type: "fallback-skipped", node: current, visit, from: hop!.from, harness, reason: "not-ready" });
+      if (hop && hop.to === undefined)
+        return park(current, visit, "harness-unauthenticated", noUsableFallbackReason(hop.from, hop.evidence, hop.skipped));
       if (hop) {
         this.hoppedAwayFrom.add(hop.from);
         this.pendingFallbackNodes.add(current);
@@ -1473,16 +1494,28 @@ export class Engine {
     return command ? { ...resolved, diagnosticsCommand: command } : resolved;
   }
 
-  private readyHarnesses?: readonly HarnessName[];
+  private readyCache?: { at: number; value: readonly HarnessName[] };
+
+  /**
+   * HOW-86/HOW-76: the harnesses set up on this machine, asked through the injected probe at
+   * most once a minute — a runner lives for hours, and a harness logged in meanwhile should
+   * become usable without a restart. Undefined when nothing was injected (HOWDAH_STUB, tests).
+   */
+  private readyNow(): readonly HarnessName[] | undefined {
+    const ready = this.opts.harnesses?.ready;
+    if (!ready) return undefined;
+    const now = Date.now();
+    if (!this.readyCache || now - this.readyCache.at > READY_TTL_MS) this.readyCache = { at: now, value: ready() };
+    return this.readyCache.value;
+  }
 
   /** HOW-86: the reviewer-independence layer, or undefined when it is off or nothing is set up */
   private reviewerIndependence(): ReviewerIndependence | undefined {
     const h = this.opts.harnesses;
     if (!h?.ready || h.independentReviewers === false) return undefined;
-    const ready = h.ready;
     return {
       enabled: true,
-      ready: () => (this.readyHarnesses ??= ready()),
+      ready: () => this.readyNow() ?? [],
       spent: this.spentHarnesses(this.log.read()),
       ...(h.fallbackChain ? { chain: h.fallbackChain } : {}),
     };
@@ -1504,7 +1537,22 @@ export class Engine {
 
   /** the first harness in the chain that this run has not already spent */
   private hopFrom(from: Harness, spent: ReadonlySet<Harness>): Harness | undefined {
-    return fallbackChain({ from, tried: [...spent], exhausted: (h) => spent.has(h), configured: this.opts.harnesses?.fallbackChain });
+    return this.walkFrom(from, spent).to;
+  }
+
+  /**
+   * HOW-76: the chain walk, skipping every harness not set up on this machine (and saying
+   * which). With no readiness probe injected every harness counts as usable, as before.
+   */
+  private walkFrom(from: Harness, spent: ReadonlySet<Harness>): { to?: Harness; unusable: Harness[] } {
+    const ready = this.readyNow();
+    return fallbackWalk({
+      from,
+      tried: [...spent],
+      exhausted: (h) => spent.has(h),
+      configured: this.opts.harnesses?.fallbackChain,
+      ...(ready ? { usable: (h: Harness) => ready.includes(h) } : {}),
+    });
   }
 
   /**
@@ -1515,16 +1563,27 @@ export class Engine {
    * re-tries a harness it has already spent. The retry stays a fresh visit that is NOT
    * charged to maxVisits, exactly as the codex fallback always was.
    */
-  private nextFallbackHarness(node: string, visit: number): { from: Harness; to: Harness } | undefined {
+  private nextFallbackHarness(
+    node: string,
+    visit: number,
+  ): { from: Harness; to?: Harness; skipped: Harness[]; evidence: { resetsAt?: string; said?: string } } | undefined {
     const events = this.log.read();
     const from = this.renderedHarness(events, node, visit);
     if (!from) return undefined;
-    const limited = this.allowanceSpent(events, from) || this.attemptLooksRateLimited(events, node, visit);
+    // HOW-76: the harness's own allowance signal, or the CLI's own failure text — never the
+    // agent's words (see rateLimitEvidence)
+    const failure = attemptFailureReason(events, node, visit);
+    const limited = this.allowanceSpent(events, from) || rateLimitEvidence(failure);
     if (!limited) return undefined;
     const spent = this.spentHarnesses(events);
     spent.add(from);
-    const to = this.hopFrom(from, spent);
-    return to ? { from, to } : undefined;
+    const { to, unusable } = this.walkFrom(from, spent);
+    if (to) return { from, to, skipped: unusable, evidence: {} };
+    // the chain is genuinely empty (e.g. fallbackChain: ["claude"]): park as the attempt said
+    if (unusable.length === 0) return undefined;
+    const allowance = this.latestAllowance(events, from);
+    const resetsAt = allowance?.state === "exhausted" ? allowance.resets_at : undefined;
+    return { from, skipped: unusable, evidence: resetsAt ? { resetsAt } : failure ? { said: failure } : {} };
   }
 
   /** the harness an attempt actually ran on, per its own prompt-rendered */
@@ -1536,9 +1595,10 @@ export class Engine {
 
   /**
    * Every harness this run has run out on: one it already hopped off, one the log says is
-   * exhausted, and one whose failed attempt READ as rate-limited (the harness may die before
-   * it emits an allowance event, which is why the text is evidence too). Derived from the
-   * log, so it survives a resume in another process.
+   * exhausted, and one whose failed attempt's REASON was the CLI saying it is rate-limited
+   * (the harness may die before it emits an allowance event, which is why its own words are
+   * evidence too — HOW-76: its words, never the agent's). Derived from the log, so it
+   * survives a resume in another process.
    *
    * HOW-96: spent only until the harness's own `resets_at`, when it said one. Once that has
    * passed, neither the in-process hop memo nor an older failed attempt's text keeps it spent,
@@ -1583,14 +1643,6 @@ export class Engine {
     return !Number.isNaN(reset) && reset <= Date.now();
   }
 
-  private attemptLooksRateLimited(events: readonly LoggedEvent[], node: string, visit: number): boolean {
-    const text = events
-      .filter((e) => e.type === "chunk" && e.node === node && e.visit === visit)
-      .map((e) => e.type === "chunk" ? e.content : "")
-      .join("\n");
-    return RATE_LIMIT_TEXT.test(text);
-  }
-
   /**
    * HOW-14: the `node\0visit` of every attempt that parked `context-exhausted`. Such an
    * attempt is never evidence of a spent harness, whatever its transcript says — the agent's
@@ -1626,7 +1678,8 @@ export class Engine {
   }
 
   /**
-   * The harnesses a FAILED attempt of this run read as rate-limited on. This is what carries
+   * The harnesses a FAILED attempt of this run was rate-limited on, by the CLI's own failure
+   * text (HOW-76: `rateLimitEvidence` over the attempt's reason note). This is what carries
    * a hop across a resume: the hop itself is in-memory, but the attempt that caused it is in
    * the log, and a fresh process must reach the same conclusion. (HOW-17 generalised it from
    * hasPriorClaudeLimitFailure — the same read, over every harness rather than claude.)
@@ -1643,7 +1696,7 @@ export class Engine {
       if (e.type !== "prompt-rendered") continue;
       const harness = e.harness ?? defaultHarness(this.opts.harnesses?.default);
       if (out.has(harness) || !failed.has(`${e.node}\0${e.visit}`)) continue;
-      if (this.attemptLooksRateLimited(events, e.node, e.visit)) out.add(harness);
+      if (rateLimitEvidence(attemptFailureReason(events, e.node, e.visit))) out.add(harness);
     }
     return [...out];
   }

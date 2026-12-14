@@ -448,9 +448,12 @@ Break one of these and the design stops working, so check them before changing t
   no executor re-reads error text. It never takes the allowance fallback — another harness
   does not make the window bigger — and that is guarded twice: explicitly in the failure
   branch, and in `priorLimitFailureHarnesses`, because the hop's evidence is a regex
-  (`RATE_LIMIT_TEXT`, `engine/executors/harness-failure.ts`) over the attempt's transcript,
-  and an agent writing rate-limiting code says "rate limit". The wording written for this case
-  is pinned against that same regex. The node's next attempt is rendered with a re-entry
+  (`RATE_LIMIT_TEXT`, `engine/executors/harness-failure.ts`), and an agent writing
+  rate-limiting code says "rate limit". The wording written for this case is pinned against
+  that same regex. HOW-76: the regex now reads only the attempt's failure REASON when the CLI
+  itself wrote it (`rateLimitEvidence`: a `turn error:` or a startup exit quoting stderr),
+  never the transcript, and a hop skips every chain member not set up here (`readyHarnesses`,
+  logged `fallback-skipped`) — with none left it parks `harness-unauthenticated` naming both. The node's next attempt is rendered with a re-entry
   briefing (suffix v4: orient with git, continue rather than restart, commit as you go; v5 adds
   the HOW-36 handoff — files, commands, last intent — derived by `engine/handoff.ts`),
   derived from the log and logged as `reentry_after_visit`, so a resume in a fresh process

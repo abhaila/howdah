@@ -21,8 +21,10 @@
  * "Prompt is too long" result, codex's `contextWindowExceeded`); this file words what the
  * operator is told, beside the auth wording, because both answer "why did this attempt fail
  * when the agent did nothing wrong". The words matter for a second reason: the allowance
- * fallback reads failed attempts' text with RATE_LIMIT_TEXT, so a reason that said
+ * fallback reads failed attempts' reasons with RATE_LIMIT_TEXT, so a reason that said
  * "exhausted" or "limit" would hop harnesses — which does nothing for a full context.
+ * (HOW-76 narrowed that read to the CLI's own words — `rateLimitEvidence` — but the context
+ * wording still keeps clear of the regex, so it never depends on that narrowing.)
  */
 import { harnessNames, harnessSpec, harnessSpecForCommand, isHarness, type HarnessName } from "../../core/harnesses";
 import type { ParkCode } from "../../log/events";
@@ -64,6 +66,67 @@ export function looksUnauthenticated(stderr: string): boolean {
  * below can be tested against the very regex it must not trip.
  */
 export const RATE_LIMIT_TEXT = /\b(rate.?limit|usage limit|session limit|quota|allowance|exhausted)\b/i;
+
+/**
+ * HOW-76: is this failed attempt's REASON real evidence that the harness ran out of
+ * allowance? Only text the harness itself produced counts: a turn error (claude's `result`
+ * error, codex's failed turn or refused request — the executors word those `turn error: …`)
+ * or a CLI that died before speaking, quoting its stderr (`classifyHarnessExit`). Never the
+ * agent's assistant text or tool output, and never an outputs-contract refusal, which may
+ * quote what the agent wrote: an agent writing about fallback and allowance used to hop the
+ * run onto a harness nobody chose. The other evidence, the harness's own `allowance` event,
+ * is read by the engine directly.
+ */
+export function rateLimitEvidence(reason: string | undefined): boolean {
+  if (reason === undefined) return false;
+  const fromCli = reason.startsWith("turn error: ") || /^\S+ exited -?\d+ before producing any output/.test(reason);
+  return fromCli && RATE_LIMIT_TEXT.test(reason);
+}
+
+/**
+ * HOW-76: a harness that started and then reported a turn error. A 401 / invalid API key is
+ * the existing `harness-unauthenticated` (the fix is a login, not a retry); anything else is
+ * `attempt-failed` with exactly the `turn error: …` reason and note the executors always wrote.
+ */
+export function turnErrorFailure(harness: string, message: string): { code: ParkCode; reason: string; note: string } {
+  if (looksUnauthenticated(message)) {
+    const spec = harnessSpecForCommand(harness);
+    const login = spec ? `${spec.binary} ${spec.loginVerb}` : `${harness} auth login`;
+    return {
+      code: "harness-unauthenticated",
+      reason: `${harness} is not logged in: its turn failed with an authentication error. Log in with \`${login}\`, then resume this run.\n\n${harness} said:\n${message}`,
+      note: `\n[turn error: ${message}]`,
+    };
+  }
+  return { code: "attempt-failed", reason: `turn error: ${message}`, note: `\n[turn error: ${message}]` };
+}
+
+/**
+ * HOW-76: the park when a harness is out of allowance and no harness left in the fallback
+ * chain is set up on this machine. Names both facts and both remedies, so the operator does
+ * not have to work out why the run did not simply move on.
+ */
+export function noUsableFallbackReason(
+  from: string,
+  evidence: { resetsAt?: string; said?: string },
+  unusable: readonly HarnessName[],
+): string {
+  const out = evidence.resetsAt
+    ? `${from} reports its allowance is exhausted (resets ${evidence.resetsAt})`
+    : evidence.said
+      ? `${from} reports it is out of allowance — ${from} said: ${evidence.said.length > 200 ? `${evidence.said.slice(0, 200)}…` : evidence.said}`
+      : `${from} reports its allowance is exhausted`;
+  const missing = unusable
+    .map((h) => {
+      const spec = harnessSpec(h);
+      return `${h} is not logged in (or not installed) — run \`${spec.binary} ${spec.loginVerb}\``;
+    })
+    .join("; ");
+  return (
+    `${out}; no fallback harness is set up on this machine: ${missing}. ` +
+    `Log one in and retry this step, or wait for ${from}'s allowance to reset and retry.`
+  );
+}
 
 /**
  * HOW-14: what the operator is told when a turn's context window filled. Deliberately avoids

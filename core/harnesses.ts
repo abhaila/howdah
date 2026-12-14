@@ -359,6 +359,11 @@ export interface FallbackQuery {
   exhausted?: (harness: HarnessName) => boolean;
   /** config.json `fallbackChain`, when the operator set one */
   configured?: readonly string[];
+  /**
+   * HOW-76: can this harness run on this machine (on PATH and logged in)? Absent means every
+   * harness counts as usable — what a dry run or a test that declares nothing gets.
+   */
+  usable?: (harness: HarnessName) => boolean;
 }
 
 /**
@@ -370,7 +375,44 @@ export interface FallbackQuery {
  * back onto a harness it already failed on.
  */
 export function fallbackChain(query: FallbackQuery): HarnessName | undefined {
+  return fallbackWalk(query).to;
+}
+
+/**
+ * HOW-76: the same walk, saying which candidates it passed over because they are not set up.
+ * An unusable harness is skipped like a spent one, never handed a doomed attempt; `unusable`
+ * lists the ones skipped before `to` (or all of them, when nothing usable is left), in chain
+ * order, so the engine can log each skip and park naming them.
+ */
+export function fallbackWalk(query: FallbackQuery): { to?: HarnessName; unusable: HarnessName[] } {
   const spent = new Set<HarnessName>([query.from, ...(query.tried ?? [])]);
   const isExhausted = query.exhausted ?? (() => false);
-  return resolveFallbackChain(query.configured).find((h) => !spent.has(h) && !isExhausted(h));
+  const isUsable = query.usable ?? (() => true);
+  const unusable: HarnessName[] = [];
+  for (const h of resolveFallbackChain(query.configured)) {
+    if (spent.has(h) || isExhausted(h)) continue;
+    if (!isUsable(h)) {
+      unusable.push(h);
+      continue;
+    }
+    return { to: h, unusable };
+  }
+  return { unusable };
+}
+
+/**
+ * HOW-76 (part C): one line for `doctor` — the configured chain in order, each member that
+ * cannot run here marked with what fixes it. `usable` is doctor's own probe verdict.
+ */
+export function describeFallbackChain(configured: readonly string[] | undefined, usable: (harness: HarnessName) => boolean): string {
+  const chain = resolveFallbackChain(configured);
+  const bad = chain.filter((h) => !usable(h));
+  if (bad.length === 0) return `${chain.join(" → ")} — all set up`;
+  return chain
+    .map((h) => {
+      if (usable(h)) return h;
+      const spec = harnessSpec(h);
+      return `${h} (not set up — ${spec.binary} ${spec.loginVerb}, or install ${spec.binary})`;
+    })
+    .join(" → ");
 }

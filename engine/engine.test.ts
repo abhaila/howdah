@@ -367,7 +367,9 @@ describe("engine loop + routing", () => {
               kind: "text",
               content: "[turn error: You've hit your session limit · resets 4:10pm]",
             });
-            return { status: "failed", writes: {} };
+            // HOW-76: the evidence is the executor's reason, built from the CLI's own result
+            // error — what the claude executor returns for this turn — not the transcript
+            return { status: "failed", writes: {}, reason: "turn error: You've hit your session limit · resets 4:10pm" };
           }
           return nodeId === "review" ? ok({ verdict: "pass" }) : ok({ summary: "codex recovered" });
         },
@@ -451,6 +453,100 @@ describe("engine loop + routing", () => {
       expect(result.reason).toContain("exhausted");
       expect(result.reason).toContain("codex");
       expect(result.reason).toContain("codex login");
+      const skipped = engine.log.read().filter((e: any) => e.type === "fallback-skipped");
+      expect(skipped.map((e: any) => [e.from, e.harness, e.reason])).toEqual([
+        ["claude", "codex", "not-ready"],
+        ["claude", "cursor", "not-ready"],
+      ]);
+    });
+
+    test("a resume in a fresh process reaches the same verdict: the agent's words never spend claude", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "howdah-run-"));
+      const seen: Array<string | undefined> = [];
+      const executors = {
+        agent: async ({ nodeId, visit, agentConfig, log }: any) => {
+          seen.push(agentConfig?.harness);
+          if (seen.length === 1) {
+            log.append({ type: "allowance", harness: "claude", state: "ok" });
+            log.append({ type: "chunk", node: nodeId, visit, turn: 1, index: 0, kind: "text", content: "rate limit hit, allowance exhausted" });
+            return { status: "failed" as const, writes: {}, reason: "output contract violation: unterminated outputs object" };
+          }
+          return nodeId === "review" ? ok({ verdict: "pass" }) : ok({ summary: "done" });
+        },
+        command: async () => ok(),
+      };
+      const first = new Engine(pipelineGraph(), { dir, promptsDir: promptFixtures(), executors });
+      expect(await first.start({ goal: "g", summary: "" })).toMatchObject({ state: "parked", code: "attempt-failed" });
+
+      const second = new Engine(pipelineGraph(), { dir, promptsDir: promptFixtures(), executors });
+      expect(await second.resume()).toEqual({ state: "finished", outcome: "success" });
+      expect(seen.every((h) => h === "claude")).toBe(true);
+    });
+
+    test("an unusable harness is skipped in the chain: claude out, codex not set up, cursor is — runs on cursor", async () => {
+      const seen: Array<string | undefined> = [];
+      const engine = new Engine(pipelineGraph(), {
+        dir: mkdtempSync(join(tmpdir(), "howdah-run-")),
+        promptsDir: promptFixtures(),
+        harnesses: { ready: () => ["claude", "cursor"] },
+        executors: {
+          agent: async ({ nodeId, agentConfig, log }) => {
+            seen.push(agentConfig?.harness);
+            if (agentConfig?.harness === "claude") {
+              log.append({ type: "allowance", harness: "claude", state: "exhausted" });
+              return { status: "failed", writes: {}, reason: "turn error: You've hit your session limit" };
+            }
+            return nodeId === "review" ? ok({ verdict: "pass" }) : ok({ summary: "cursor did it" });
+          },
+          command: async () => ok(),
+        },
+      });
+
+      expect(await engine.start({ goal: "g", summary: "" })).toEqual({ state: "finished", outcome: "success" });
+      expect(seen.slice(0, 2)).toEqual(["claude", "cursor"]);
+      expect(seen).not.toContain("codex");
+      const skipped = engine.log.read().filter((e: any) => e.type === "fallback-skipped");
+      expect(skipped.map((e: any) => e.harness)).toEqual(["codex"]);
+    });
+
+    test("with no readiness probe (HOWDAH_STUB, tests that declare none) every harness counts as usable", async () => {
+      const seen: Array<string | undefined> = [];
+      const engine = new Engine(pipelineGraph(), {
+        dir: mkdtempSync(join(tmpdir(), "howdah-run-")),
+        promptsDir: promptFixtures(),
+        executors: {
+          agent: async ({ nodeId, agentConfig, log }) => {
+            seen.push(agentConfig?.harness);
+            if (agentConfig?.harness === "claude") {
+              log.append({ type: "allowance", harness: "claude", state: "exhausted" });
+              return { status: "failed", writes: {} };
+            }
+            return nodeId === "review" ? ok({ verdict: "pass" }) : ok({ summary: "codex did it" });
+          },
+          command: async () => ok(),
+        },
+      });
+
+      expect(await engine.start({ goal: "g", summary: "" })).toEqual({ state: "finished", outcome: "success" });
+      expect(seen.slice(0, 2)).toEqual(["claude", "codex"]);
+    });
+
+    test("a chain with nowhere to go at all parks as the attempt said, not as a login problem", async () => {
+      const engine = new Engine(pipelineGraph(), {
+        dir: mkdtempSync(join(tmpdir(), "howdah-run-")),
+        promptsDir: promptFixtures(),
+        harnesses: { fallbackChain: ["claude"], ready: () => ["claude"] },
+        executors: {
+          agent: async ({ log }) => {
+            log.append({ type: "allowance", harness: "claude", state: "exhausted" });
+            return { status: "failed", writes: {}, reason: "turn error: You've hit your session limit" };
+          },
+          command: async () => ok(),
+        },
+      });
+
+      expect(await engine.start({ goal: "g", summary: "" })).toMatchObject({ state: "parked", code: "attempt-failed" });
+      expect(engine.log.read().some((e: any) => e.type === "fallback-skipped")).toBe(false);
     });
   });
 
@@ -475,7 +571,7 @@ describe("engine loop + routing", () => {
               kind: "text",
               content: "[turn error: You've hit your session limit]",
             });
-            return { status: "failed", writes: {} };
+            return { status: "failed", writes: {}, reason: "turn error: You've hit your session limit" };
           }
           pauseAtReview = true;
           return ok({ summary: "codex did the work" });

@@ -20,7 +20,7 @@ import { Engine } from "../run";
 import { claudeExecutor } from "./claude";
 import { defineGraph } from "../../core/graph";
 import { REPLY_RULES } from "../control";
-import { RATE_LIMIT_TEXT, classifyHarnessExit, compactionNote, contextExhaustedFailure, looksUnauthenticated, probeAuth, stderrTail, type ProbeRun } from "./harness-failure";
+import { RATE_LIMIT_TEXT, classifyHarnessExit, noUsableFallbackReason, rateLimitEvidence, turnErrorFailure, compactionNote, contextExhaustedFailure, looksUnauthenticated, probeAuth, stderrTail, type ProbeRun } from "./harness-failure";
 import { harnessNames, harnessSpec } from "../../core/harnesses";
 
 const exit = (over: Partial<Parameters<typeof classifyHarnessExit>[0]> = {}) =>
@@ -260,5 +260,50 @@ describe("context exhaustion wording (HOW-14)", () => {
 
   test("a context-exhausted park accepts a reply and carries it into the retry", () => {
     expect(REPLY_RULES["context-exhausted"]({ run: "r", node: "n", kind: "agent" } as any)).toMatchObject({ accept: true });
+  });
+});
+
+/**
+ * HOW-76: only the harness's own words are evidence of a spent allowance. The incident: an
+ * agent's reply talked about "rate limit … allowance exhausted", the attempt failed on its
+ * outputs contract, and the run hopped to codex — which was not logged in.
+ */
+describe("HOW-76: rate-limit evidence, a 401 turn error, the no-fallback park", () => {
+  test("a turn error or a CLI that died quoting a quota is evidence", () => {
+    expect(rateLimitEvidence("turn error: You've hit your session limit · resets 4:10pm")).toBe(true);
+    const died = classifyHarnessExit({ harness: "codex", exitCode: 1, stderr: "Error: usage limit reached for your plan", sawOutput: false });
+    expect(died?.code).toBe("attempt-failed");
+    expect(rateLimitEvidence(died!.reason)).toBe(true);
+  });
+
+  test("an outputs-contract refusal, a context exhaustion, a stuck call or a timeout never is", () => {
+    expect(rateLimitEvidence("output contract violation: the agent wrote that the rate limit and allowance were exhausted")).toBe(false);
+    expect(rateLimitEvidence(contextExhaustedFailure("claude").reason)).toBe(false);
+    expect(rateLimitEvidence("stuck: Bash called 8 times with identical arguments while hitting the rate limit")).toBe(false);
+    expect(rateLimitEvidence("turn-timeout: no result after 3600s (quota)")).toBe(false);
+    expect(rateLimitEvidence(undefined)).toBe(false);
+    // a turn error that is not about allowance is not evidence either
+    expect(rateLimitEvidence("turn error: app-server stream ended before turn/completed")).toBe(false);
+  });
+
+  test("a 401 / invalid API key turn error is harness-unauthenticated, naming the login verb; anything else is unchanged", () => {
+    const auth = turnErrorFailure("codex", "401 Unauthorized: Incorrect API key provided: sk-… invalid_api_key");
+    expect(auth.code).toBe("harness-unauthenticated");
+    expect(auth.reason).toContain("`codex login`");
+    expect(auth.reason).toContain("invalid_api_key");
+    expect(turnErrorFailure("claude", "Overloaded")).toEqual({
+      code: "attempt-failed",
+      reason: "turn error: Overloaded",
+      note: "\n[turn error: Overloaded]",
+    });
+  });
+
+  test("the no-fallback park names the spent harness, its reset, and how to set up each skipped one", () => {
+    const withReset = noUsableFallbackReason("claude", { resetsAt: "2026-12-14T04:10:00Z" }, ["codex", "cursor"]);
+    expect(withReset).toContain("claude reports its allowance is exhausted (resets 2026-12-14T04:10:00Z)");
+    expect(withReset).toContain("`codex login`");
+    expect(withReset).toContain(`\`${harnessSpec("cursor").binary} login\``);
+    const fromText = noUsableFallbackReason("claude", { said: "turn error: You've hit your session limit" }, ["codex"]);
+    expect(fromText).toContain("claude said: turn error: You've hit your session limit");
   });
 });

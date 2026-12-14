@@ -12,9 +12,11 @@ import {
   BUILT_IN_DEFAULT_HARNESS,
   DEFAULT_FALLBACK_CHAIN,
   defaultHarness,
+  describeFallbackChain,
   effectiveDeny,
   effortFor,
   fallbackChain,
+  fallbackWalk,
   harnessNames,
   harnessSpec,
   harnessSpecForCommand,
@@ -239,5 +241,25 @@ describe("effectiveDeny", () => {
       const spec = harnessSpec(name);
       if (spec.alwaysDeny?.length) expect(spec.toolFlags).not.toBeNull();
     }
+  });
+});
+
+describe("HOW-76: the chain skips a harness that is not set up", () => {
+  test("an unusable member is passed over in order and reported", () => {
+    expect(fallbackWalk({ from: "claude", usable: (h) => h === "cursor" })).toEqual({ to: "cursor", unusable: ["codex"] });
+    expect(fallbackWalk({ from: "claude", usable: (h) => h === "claude" })).toEqual({ unusable: ["codex", "cursor"] });
+    // a spent member is not "unusable" — it is simply not a candidate
+    expect(fallbackWalk({ from: "claude", tried: ["codex"], usable: () => false })).toEqual({ unusable: ["cursor"] });
+  });
+
+  test("without a readiness verdict the chain behaves exactly as before", () => {
+    expect(fallbackWalk({ from: "claude" })).toEqual({ to: "codex", unusable: [] });
+    expect(fallbackChain({ from: "claude", usable: (h) => h !== "codex" })).toBe("cursor");
+  });
+
+  test("doctor's line marks each member that cannot run, with its fix", () => {
+    expect(describeFallbackChain(undefined, () => true)).toBe("claude → codex → cursor — all set up");
+    const line = describeFallbackChain(["claude", "codex"], (h) => h === "claude");
+    expect(line).toBe("claude → codex (not set up — codex login, or install codex)");
   });
 });

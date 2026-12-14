@@ -820,6 +820,9 @@ export function deriveLogRows(events: LoggedEvent[]): LogRow[] {
       case "forge-retried":
         return { ...base, ...at(e.node, e.visit), kind: "engine", depth: 0,
           summary: `forge unreachable · retrying automatically in ${Math.round(e.delay_ms / 1000)}s (${e.retry} of ${e.budget}) · ${e.reason.slice(0, 160)}` };
+      case "fallback-skipped":
+        return { ...base, ...at(e.node, e.visit), kind: "engine", depth: 0,
+          summary: `fallback skipped ${e.harness} · not set up on this machine (retrying off ${e.from})` };
       case "stuck-warning":
         return { ...base, ...at(e.node, e.visit), kind: "attention", depth: 1,
           summary: `stuck? ${e.tool_name} ×${e.count} with identical arguments${e.failing ? ` · failing ×${e.failing}` : ""}${e.reminded ? " · reminded" : ""} · ${e.input_summary.slice(0, 160)}` };
