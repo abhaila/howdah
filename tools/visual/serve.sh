@@ -20,7 +20,8 @@ echo $! > "$OUT/live.pid"
 # writes proposals/feedback under its repo root, and none of that belongs in the working tree
 cd "$OUT/repo" || exit 1
 # HOW-77: the fake harness CLIs the seed wrote come first on THIS server's PATH (not live.ts's), so the
-# Settings → Harnesses captures show the same machine everywhere: claude in, codex logged out, no cursor
+# Settings → Harnesses captures show the same machine everywhere: claude in, codex logged out, no cursor;
+# and a demo gh, so Settings' repo picker neither blocks the server on the network nor shows real repos
 PATH="$OUT/fakebin:$PATH" nohup bun web/server.ts > "$OUT/server.log" 2>&1 < /dev/null &
 echo $! > "$OUT/server.pid"
 for i in $(seq 1 40); do curl -sf -o /dev/null "http://localhost:$PORT/api/runs" && break; sleep 0.5; done
