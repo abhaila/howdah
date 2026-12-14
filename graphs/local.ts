@@ -267,6 +267,44 @@ export function loadDotGraph(home: string, name: string, repoRoot: string): {
   return { graph, prompts, files, standard, bodies, versions, stepFiles };
 }
 
+/**
+ * HOW-135: the prompt FILE a run pins for `id` when a local graph directory owns it — the same
+ * `prompts[id]` loadDotGraph answers and the registry hands the engine as inline prompts — else
+ * null. A graph the builder creates keeps its instructions in its own directory and writes
+ * nothing to `$HOWDAH_HOME/prompts`, so this is the only place a copy of one of its steps
+ * (`{ copyOf }`, graphs/builder.ts materialiseBodies) can be found.
+ *
+ * The owner is the id's prefix before the first `.`: a graph writes only its own prompt ids, the
+ * gate holds that for a directory as for a module. Null — never a throw — when the name is both
+ * a `.ts` and a directory (the module is the graph, the directory is refused by the registry),
+ * when the directory does not load (a broken local graph is not in the catalog, so its prompts
+ * are not offered), and when the loaded graph has no such id. `cache` keeps one caller from
+ * compiling a directory more than once.
+ */
+export function dotPromptRaw(
+  home: string,
+  repoRoot: string,
+  id: string,
+  cache: Map<string, Record<string, string> | null> = new Map(),
+): string | null {
+  const dot = id.indexOf(".");
+  if (dot <= 0) return null;
+  const name = id.slice(0, dot);
+  let prompts = cache.get(name);
+  if (prompts === undefined) {
+    prompts = null;
+    if (isLocalDotGraph(home, name) && !existsSync(localGraphPath(home, name))) {
+      try {
+        prompts = loadDotGraph(home, name, repoRoot).prompts;
+      } catch {
+        prompts = null;
+      }
+    }
+    cache.set(name, prompts);
+  }
+  return prompts?.[id] ?? null;
+}
+
 /** every local graph that loads, plus a reason for each that does not — never throws */
 export async function loadLocalGraphs(home: string, repoRoot: string): Promise<LoadedLocal> {
   const graphs: Record<string, Graph<any>> = {};

@@ -152,6 +152,45 @@ describe("POST /api/runs/:id/draft/save — Save is the approval", () => {
     expect(existsSync(localDotDir(home, "another-name"))).toBe(false);
   });
 
+  // HOW-135: a graph the builder created is a directory, with no file in a prompts directory.
+  // A draft based on one, copying its step, must still review (base text) and save (copied body).
+  test("a draft copying a step of a builder-created graph reviews against its base text and saves the copy", async () => {
+    const BODY = "Do {{ context.goal }} carefully.\n\nReturn a summary.\n";
+    const made = await send("PUT", "/api/graphs/dot-base/builder", { intent: "create", spec: plainSpec("dot-base"), prompts: { "dot-base.work": BODY } });
+    expect(made.status).toBe(201);
+    expect(existsSync(join(localDotDir(home, "dot-base"), "graph.dot"))).toBe(true);
+    expect(existsSync(join(home, "prompts", "dot-base.work.md"))).toBe(false);
+
+    const base = await savedSpec("dot-base");
+    const draft = {
+      spec: JSON.parse(JSON.stringify(base).replaceAll('"dot-base', '"dot-copy')) as GraphSpec,
+      prompts: { "dot-copy.work": { copyOf: "dot-base.work" } },
+      based_on: "dot-base",
+      notes: "An unchanged copy.",
+    };
+    const catalog = {
+      ...CATALOG,
+      graphs: [...CATALOG.graphs, { name: "dot-base", spec: base, promptIds: ["dot-base.work"] }],
+      takenNames: [...CATALOG.takenNames, "dot-base"],
+    };
+    seedRun("from-dot", { draft, catalog });
+
+    const { status, body } = await get("from-dot");
+    expect([status, body.state, body.reason]).toEqual([200, "ready", undefined]);
+    expect(body.base?.name).toBe("dot-base");
+    expect(body.texts["dot-copy.work"]).toBe(BODY);
+    // the base text was found, or the copy could not be called unchanged from it
+    expect(body.diff.added.map((r) => r.id)).toEqual(["dot-copy.work"]);
+    expect(body.diff.added[0]!.body).toMatchObject({ unchangedFrom: "dot-base.work" });
+
+    const r = await save("from-dot", "dot-copy");
+    expect(r.status).toBe(201);
+    const loaded = loadDotGraph(home, "dot-copy", ROOT);
+    expect(loaded.bodies["dot-copy.work"]).toBe(BODY);
+    expect(specOf(loaded.graph)!.drafted).toEqual({ run: "from-dot", draftHash: body.draftHash });
+    expect(existsSync(join(home, "prompts", "dot-copy.work.md"))).toBe(false);
+  });
+
   test("a draft that is not ready cannot be saved", async () => {
     expect((await save("drafting", "whatever")).status).toBe(409);
     expect((await save("no-such-run", "whatever")).status).toBe(404);

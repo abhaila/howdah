@@ -291,7 +291,8 @@ Break one of these and the design stops working, so check them before changing t
   the checks, their order, the one verdict, and a transactional write — for a directory,
   `graph.dot` and every step file snapshotted before it moves, a dropped step's file removed, a
   directory the save made removed again on failure, files that are not the graph's never
-  touched, and `$HOWDAH_HOME/prompts` neither created nor written. `buildGraph` hangs the spec back on
+  touched, and `$HOWDAH_HOME/prompts` neither created nor written. A `{ copyOf }` of a step of
+  such a graph is read from its directory (`dotPromptRaw`), as a run of it pins it. `buildGraph` hangs the spec back on
   `GraphDef.spec` for an EXACT round trip — the builder never guesses a spec out of
   TypeScript, so a file it cannot re-parse reads as `builder: false` and is offered the
   source editor instead. There is ONE verdict, not two: `graphs/builder.ts` runs the same
@@ -917,7 +918,10 @@ Break one of these and the design stops working, so check them before changing t
   rules plus `nameTakenProblem`, the SAME verdict Save runs — so a published draft is one that
   would save, and a draft refused twice parks quoting every problem. A body may be
   `{ copyOf: <prompt id> }`; it is materialised AT SAVE by `materialiseBodies`, includes
-  expanded exactly as at pin time, so what was reviewed is what a run pins. PROVENANCE IS THE
+  expanded exactly as at pin time, so what was reviewed is what a run pins. HOW-135: the original is
+  found in the graph directory that owns its id first, then on the prompt search path — the
+  engine's own pin order (`graphs/local.ts` `dotPromptRaw`), since a graph saved as a directory
+  has no file in a prompts directory. PROVENANCE IS THE
   SERVER'S: `spec.drafted = { run, draftHash[, edited] }` is written only by `web/draft.ts` —
   the card's Save builds it from the run log, and the builder PUT ignores any `drafted` a client
   sends (it derives one from `fromRun`, keeps the file's own on an update, else strips it);

@@ -7,14 +7,16 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promptIdFor, promptIdsOf, readLocalPrompt, renderSpecModule, saveBuilderGraph, saveVerdict } from "./builder";
+import { materialiseBodies, promptIdFor, promptIdsOf, readLocalPrompt, renderSpecModule, saveBuilderGraph, saveVerdict } from "./builder";
 import { isLocalDotGraph, loadDotGraph, loadLocalGraph, localDotDir, localGraphPath, localPromptsDir, ensureLocalDirs, promptSearchPath } from "./local";
-import { COMMAND_BUILTINS, WORKTREE_FACTS, coerceOperand, isBlocking, keepPath, specAdvice, specOf, specProblems, unknownCopyProblem, type GraphSpec, type NodeSpec } from "../core/graph-spec";
+import { COMMAND_BUILTINS, WORKTREE_FACTS, checkGraphDraft, coerceOperand, isBlocking, keepPath, specAdvice, specOf, specProblems, unknownCopyProblem, type GraphSpec, type NodeSpec } from "../core/graph-spec";
 import { frontMatterField, splitFrontMatter, templateReads } from "../core/template";
 import { defineGraph, type NodeDef } from "../core/graph";
 import { Engine } from "../engine/run";
 import type { PromptId } from "../core/prompt-ids";
 import { GRAPHS } from "./index";
+import { loadRegistry } from "./registry";
+import { computeCatalog } from "../engine/executors/catalog";
 // core/ is node-free and cannot import an executor, so the table REPEATS what the executors
 // know. This file is node-side, so it imports the executors' own constants and pins the repetition.
 import { LAUNCH_BUILTIN, LAUNCH_PRODUCES, LAUNCH_READS } from "../engine/executors/launch";
@@ -1111,7 +1113,7 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
   const WITHOUT_INCLUDE = "implementation.plan";
 
   /** what a run started over the same search path pins for each id, read from its run dir */
-  async function pinnedByEngine(h: string, ids: PromptId[]): Promise<Record<string, string>> {
+  async function pinnedByEngine(h: string, ids: PromptId[], inlinePrompts?: Record<string, string>): Promise<Record<string, string>> {
     const dir = mkdtempSync(join(tmpdir(), "howdah-pin-"));
     // the agent steps are never reached: pinning covers every agent node at start, and the
     // entry command fails, so the run parks before any of them renders
@@ -1120,7 +1122,7 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
     const chain = ["gate", ...ids.map((_, i) => `a${i}`), "done"];
     const edges = chain.slice(1).map((to, i) => ({ from: chain[i]!, to }));
     const engine = new Engine(defineGraph<any>({ name: "pin-probe", entry: "gate", inputs: [], nodes, edges }), {
-      dir, promptsDir: promptSearchPath(h, ROOT),
+      dir, promptsDir: promptSearchPath(h, ROOT), inlinePrompts,
       executors: { command: async () => ({ status: "failed", reason: "pin probe stops here", writes: {} }) },
     });
     await engine.start({});
@@ -1285,5 +1287,105 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
     expect(s.ok).toBe(false);
     if (!s.ok) expect(s.error).toContain("shadow");
     expect(existsSync(join(localPromptsDir(h), `${WITHOUT_INCLUDE}.md`))).toBe(false);
+  });
+
+  /**
+   * HOW-135: a graph the builder creates keeps its instructions in `graphs/<name>/<step>.md` and
+   * writes nothing to `$HOWDAH_HOME/prompts`, so a copy of one of its steps has to be found in
+   * that directory — where a run of that graph pins it from (the registry's inline prompts).
+   */
+  describe("a copy of a step of a graph saved as a directory (HOW-135)", () => {
+    const ALPHA_BODY = "Alpha does {{ context.goal }}.\n\nThen it reports.\n";
+    const oneStep = (name: string): GraphSpec => ({ ...copySpec(name, ["{{ context.goal }}"]), entry: "work", nodes: [
+      { id: "work", kind: "agent", prompt: `${name}.work`, reads: [], writes: [] },
+      { id: "done", kind: "terminal", outcome: "success" },
+    ], edges: [{ from: "work", to: "done" }] });
+    async function alpha(h: string): Promise<void> {
+      const r = await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: oneStep("alpha"), prompts: { "alpha.work": ALPHA_BODY } });
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(isLocalDotGraph(h, "alpha")).toBe(true);
+      expect(existsSync(localPromptsDir(h))).toBe(false);
+    }
+    const copyAlpha = (h: string) =>
+      saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: oneStep("beta"), prompts: { "beta.work": { copyOf: "alpha.work" } } });
+
+    test("the copy saves, and holds the body a run of the original pins", async () => {
+      const h = home();
+      await alpha(h);
+      // what a run of alpha pins: the engine, given the registry's inline prompts for it
+      const registry = await loadRegistry(h, ROOT);
+      expect(registry.prompts?.["alpha"]).toEqual(loadDotGraph(h, "alpha", ROOT).prompts);
+      const pinned = await pinnedByEngine(h, ["alpha.work" as PromptId], registry.prompts?.["alpha"]);
+
+      const r = await copyAlpha(h);
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      const saved = readFileSync(stepFile(h, "beta", "work"), "utf8");
+      // a standard step file: the default id and version 1 are not written, so beta's step file is alpha's, byte for byte
+      expect(saved).toBe(readFileSync(stepFile(h, "alpha", "work"), "utf8"));
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe(ALPHA_BODY);
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe(bodyOfFile(pinned["alpha.work"]!));
+      expect(frontMatterField(splitFrontMatter(savedRaw(h, "beta.work")).frontmatter, "id")).toBe("beta.work");
+      expect(frontMatterField(splitFrontMatter(savedRaw(h, "beta.work")).frontmatter, "version")).toBe("1");
+      expect(existsSync(localPromptsDir(h))).toBe(false);
+      // and the materialiser alone says the same — it is what a draft's check and its review read
+      expect(materialiseBodies(h, ROOT, { "x.y": { copyOf: "alpha.work" } })).toEqual({ ok: true, texts: { "x.y": ALPHA_BODY } });
+    });
+
+    test("a draft copying it passes checkGraphDraft with the real catalog and the real materialiser", async () => {
+      const h = home();
+      await alpha(h);
+      const catalog = computeCatalog(await loadRegistry(h, ROOT), 10_000_000);
+      expect(catalog.graphs.find((g) => g.name === "alpha")?.promptIds).toEqual(["alpha.work"]);
+      const base = specOf(loadDotGraph(h, "alpha", ROOT).graph)!;
+      const draft = {
+        spec: { ...base, name: "beta", nodes: base.nodes.map((n) => (n.kind === "agent" ? { ...n, prompt: "beta.work" } : n)) },
+        prompts: { "beta.work": { copyOf: "alpha.work" } },
+        based_on: "alpha",
+        notes: "An unchanged copy.",
+      };
+      expect(checkGraphDraft(draft, catalog, (b) => materialiseBodies(h, ROOT, b))).toEqual([]);
+    });
+
+    test("the directory wins over a stray file of the same id in the prompts directory — it is what the run pins", async () => {
+      const h = home();
+      await alpha(h);
+      ensureLocalDirs(h);
+      writeFileSync(join(localPromptsDir(h), "alpha.work.md"), "---\nid: alpha.work\nversion: 1\n---\nSTRAY {{ context.goal }}\n");
+      const r = await copyAlpha(h);
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe(ALPHA_BODY);
+    });
+
+    test("a name that is both a .ts and a directory copies from the .ts graph's prompt: the module is the graph", async () => {
+      const h = home();
+      await alpha(h);
+      ensureLocalDirs(h);
+      writeFileSync(localGraphPath(h, "alpha"), renderSpecModule({ ...oneStep("alpha"), nodes: oneStep("alpha").nodes.map((n) => (n.kind === "agent" ? { ...n, reads: ["goal"] } : n)) }, ROOT));
+      writeFileSync(join(localPromptsDir(h), "alpha.work.md"), "---\nid: alpha.work\nversion: 1\n---\nFrom the module {{ context.goal }}\n");
+      const r = await copyAlpha(h);
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe("From the module {{ context.goal }}\n");
+    });
+
+    test("a directory that does not load is not a source: refused in the operator's words, nothing written", async () => {
+      const h = home();
+      await alpha(h);
+      writeFileSync(join(localDotDir(h, "alpha"), "graph.dot"), "digraph alpha { this is not a graph");
+      const before = homeBytes(h);
+      const r = await copyAlpha(h);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toBe(unknownCopyProblem("beta.work", "alpha.work").message);
+      expect(homeBytes(h)).toEqual(before);
+      expect(existsSync(localDotDir(h, "beta"))).toBe(false);
+    });
+
+    test("an update that copies a step onto itself leaves the directory byte-identical", async () => {
+      const h = home();
+      await alpha(h);
+      const before = homeBytes(h);
+      const r = await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec: specOf(loadDotGraph(h, "alpha", ROOT).graph)!, prompts: { "alpha.work": { copyOf: "alpha.work" } } });
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(homeBytes(h)).toEqual(before);
+    });
   });
 });

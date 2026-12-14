@@ -46,7 +46,10 @@
  *   the text a run would PIN for the original — includes expanded by the same `pinnableText`
  *   `Engine.pinPrompts()` runs (prompts/pin.ts) — because a local prompt may not include
  *   (specProblems refuses `{{>`), and because what the operator reviewed must be what a run
- *   pins, not whatever the original says after its next accepted revision. The copy is
+ *   pins, not whatever the original says after its next accepted revision. The original is
+ *   looked for where a run of its graph finds it: the graph DIRECTORY that owns the id first
+ *   (HOW-135 — a graph saved as a directory has no file in a prompts directory), then the
+ *   prompt search path. The copy is
  *   resolved BEFORE the verdict, so `reads` are derived from the copied text and every body
  *   check sees it; a copy of a prompt Howdah does not have is refused before any write. The
  *   copied-FROM id is only ever read: the id that is written is still the key, and still has
@@ -66,7 +69,7 @@ import { graphDotFiles } from "../core/graph-dot-write";
 import { derivedReads, isBlocking, nameTakenProblem, promptIdFor, specOf, specProblems, SPEC_PROMPT_ID, unknownCopyProblem, type DraftBody, type GraphSpec, type NodeSpec, type SpecProblem } from "../core/graph-spec";
 import { frontMatterField, IncludeError, splitFrontMatter } from "../core/template";
 import { pinnableText, promptReader } from "../prompts/pin";
-import { ensureLocalDirs, findPromptFile, isLocalDotGraph, LOCAL_NAME, loadDotGraph, loadLocalGraph, localDotDir, localGraphPath, localPromptsDir, promptSearchPath } from "./local";
+import { dotPromptRaw, ensureLocalDirs, findPromptFile, isLocalDotGraph, LOCAL_NAME, loadDotGraph, loadLocalGraph, localDotDir, localGraphPath, localPromptsDir, promptSearchPath } from "./local";
 import type { Graph } from "../core/graph";
 
 // promptIdFor lives in core/graph-spec.ts (the builder needs it in the browser too) and is
@@ -145,8 +148,11 @@ function restore(files: Snapshot[]): void {
 
 /**
  * Every body as the text that will be written: a string as given, a `{ copyOf }` as the BODY a
- * run would pin for that prompt (prompts/pin.ts), found on the run's own search path — local
- * first, then the repo's. Reads only; a refusal names the first body that cannot be resolved.
+ * run would pin for that prompt (prompts/pin.ts), found where a run of the owning graph finds
+ * it — the local graph DIRECTORY that owns the id first (HOW-135: a graph the builder creates
+ * keeps its instructions there and nowhere else), then the run's search path, local prompts
+ * before the repo's. That is the engine's own pin order (inline prompts, then `promptsDir`).
+ * Reads only; a refusal names the first body that cannot be resolved.
  */
 export function materialiseBodies(
   home: string,
@@ -154,7 +160,10 @@ export function materialiseBodies(
   prompts: Readonly<Record<string, DraftBody>>,
 ): { ok: true; texts: Record<string, string> } | { ok: false; error: string } {
   const dirs = promptSearchPath(home, repoRoot);
-  const rawOf = promptReader(dirs);
+  const fromDirs = promptReader(dirs);
+  const loaded = new Map<string, Record<string, string> | null>();
+  const inline = (id: string) => dotPromptRaw(home, repoRoot, id, loaded);
+  const rawOf = (id: string) => inline(id) ?? fromDirs(id);
   const texts: Record<string, string> = {};
   for (const [id, body] of Object.entries(prompts)) {
     if (typeof body === "string") {
@@ -162,7 +171,7 @@ export function materialiseBodies(
       continue;
     }
     // the id becomes a path: one that is not prompt-shaped is not a prompt Howdah has
-    if (!SPEC_PROMPT_ID.test(body.copyOf) || findPromptFile(body.copyOf, dirs) === null)
+    if (!SPEC_PROMPT_ID.test(body.copyOf) || (inline(body.copyOf) === null && findPromptFile(body.copyOf, dirs) === null))
       return { ok: false, error: unknownCopyProblem(id, body.copyOf).message };
     try {
       texts[id] = splitFrontMatter(pinnableText(body.copyOf, rawOf).pinned).body;
