@@ -2,6 +2,8 @@
 
 Howdah is a local workflow runner for agentic engineering graphs. It creates a durable run log, gives each run a workspace, drives Claude Code or Codex through graph nodes, and exposes a web UI for watching, pausing, resuming, jumping, and replying when a run needs help.
 
+**New here? Start with the [five-minute quickstart](docs/quickstart.md):** install, check your machine, and start a first run.
+
 The current development workflow runs Howdah directly from this repository with Bun.
 
 ## Requirements
