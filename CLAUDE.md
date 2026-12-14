@@ -570,6 +570,9 @@ Break one of these and the design stops working, so check them before changing t
 - **Visit numbers are identity; budgets are floors.** `${node}#${visit}` attempt ids,
   side-effect attempt ids and the viewer's `node@visit` rows rely on visits only climbing.
   A `reset_budgets` operator-jump sets per-node floors; `maxVisits` counts above the floor.
+  HOW-108: entering a graph's `cycleStart` step moves every OTHER step's floor the same way,
+  recorded as `node-started.cycle_start` and replayed from there, so a looping graph's caps
+  count per cycle.
 - **One writer at a time, one runner per run.** Log appends take an O_EXCL lockfile and read
   the tail seq from the file (`log/write.ts`, `log/lockfile.ts`); `runner.pid` is an
   identity lock (`<pid> <start>`), broken only when the holder is provably dead or reused,

@@ -52,10 +52,14 @@
  * on `ticket.acceptance`. Its local review is a reviewer step all the same, and resolves to
  * another family's harness when one is set up (core/graph.ts isReviewerNode).
  *
- * NO `maxVisits`, DELIBERATELY (operator decision 2026-12-13). The engine counts a node's visits
- * over the whole run (engine/run.ts), and only a reset_budgets jump moves that floor. This graph
- * loops forever, so implement-ticket's caps would park a healthy run after a few cycles. Per-cycle
- * budgets are a follow-up ticket.
+ * HOW-108, a behaviour change: budgets are PER CYCLE. `cycleStart: "discover"` makes every visit
+ * of discover restart every other step's maxVisits budget (the reset is logged on discover's
+ * node-started as `cycle_start` and replayed from there, exactly as a reset_budgets jump's floors
+ * are), so this graph now carries implement-ticket's caps — plan_review 3, publish 5,
+ * revise_repairs 3 — counted within one cycle. A healthy run still loops forever; a runaway
+ * repair loop inside one cycle parks max-visits. HOW-84 had left the caps out because the engine
+ * counted visits over the whole run. The shape change is pinned in
+ * `graphs/fixtures/cycle-budget-shapes.json` (`graphs/cycle-budget-additions.ts` lists it).
  */
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
 import type { PrState } from "./implement-ticket";
@@ -99,6 +103,7 @@ export const spec: GraphSpec = {
   // Claude runs in auto mode by default; Codex uses full-access sandboxing in its executor.
   defaults: { permissionMode: "auto" },
   entry: "discover",
+  cycleStart: "discover",
   inputs: ["goal"],
   fields: [
     { key: "goal", kind: "text", scope: "sticky" },
@@ -147,13 +152,13 @@ export const spec: GraphSpec = {
     // HOW-84: the evaluator flips criteria on evidence — and so must be read-only (HOW-53)
     { id: "implementation.local_review", kind: "agent", prompt: "ticket.local_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "verify.result", "evidence.items", "acceptance"], writes: ["review_verdict", "review_findings", "acceptance"], readOnly: true, class: impl },
     // HOW-54: plans, never edits — so a visit that changes no file is not a stalled loop
-    { id: "implementation.plan_review", kind: "agent", prompt: "implementation.plan_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_plan"], changesFiles: false, class: impl },
+    { id: "implementation.plan_review", kind: "agent", prompt: "implementation.plan_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_plan"], maxVisits: 3, changesFiles: false, class: impl },
     { id: "implementation.implement_review", kind: "agent", prompt: "implementation.implement_review", reads: ["goal", "work", "implementation_plan", "implementation_summary", "review_verdict", "review_findings"], writes: ["implementation_summary"], class: impl },
 
     // v2, shared with implement-ticket
     // HOW-84: reads `acceptance`, so it discloses the rows still failing (suffix v11, HOW-72)
     // HOW-113: reads `verify.result` too, so the PR description states the harness's own test run
-    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance", "verify.result"], writes: ["publication_summary"], changesFiles: false, class: deliv },
+    { id: "delivery.publish", kind: "agent", prompt: "delivery.publish", reads: ["goal", "work", "acceptance", "verify.result"], writes: ["publication_summary"], maxVisits: 5, changesFiles: false, class: deliv },
     // HOW-82: the forge's own auto-merge, enabled by rule on a default-branch PR — no agent may merge
     { id: "delivery.auto_merge", kind: "command", run: "pr:auto-merge", reads: ["publication_summary"], writes: [], class: deliv },
     // HOW-70: also publishes the review activity newer than the last address_reviews (core/review-activity.ts)
@@ -164,7 +169,7 @@ export const spec: GraphSpec = {
     // HOW-53: the review nodes are read-only — a reviewer that can edit can pass its own fix
     // it judges the repairs' own diff, not the whole branch again (core/graph.ts reviewsWorkOf)
     { id: "delivery.review_repairs", kind: "agent", prompt: "delivery.review_repairs", reads: ["goal", "work", "publication_summary", "repair_summary", "verify.result"], writes: ["review_verdict", "review_findings"], readOnly: true, reviewsWorkOf: ["delivery.resolve_conflicts", "delivery.fix_ci", "delivery.address_reviews", "delivery.revise_repairs"], class: deliv },
-    { id: "delivery.revise_repairs", kind: "agent", prompt: "delivery.revise_repairs", reads: ["goal", "work", "publication_summary", "repair_summary", "review_verdict", "review_findings"], writes: ["repair_summary"], class: deliv },
+    { id: "delivery.revise_repairs", kind: "agent", prompt: "delivery.revise_repairs", reads: ["goal", "work", "publication_summary", "repair_summary", "review_verdict", "review_findings"], writes: ["repair_summary"], maxVisits: 3, class: deliv },
     // HOW-75: the three repairs above may rightly change nothing (`changesFiles: false`); this
     // says whether they did, and an unchanged repair waits for the PR instead of review + publish
     { id: "delivery.repair_check", kind: "command", run: "repair:changed", reads: ["repair_summary"], writes: ["repair.changed"], class: deliv },

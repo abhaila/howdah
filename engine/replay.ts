@@ -9,6 +9,7 @@
  * the floor, so a jump after a maxVisits park buys a fresh budget without renumbering
  * anything — `${node}#${visit}` attempt ids, side-effect attempt_ids and the viewer's
  * `${node}@${visit}` rows all treat visit numbers as identity, so they only ever climb.
+ * HOW-108: a `node-started` carrying `cycle_start` moves every OTHER node's floor the same way.
  *
  * Reply notes (system-map 0.2): an OPERATOR reply to a park whose code is renderable (a
  * failed or throwing agent attempt) becomes `replyNote`, consumed by the next attempt of
@@ -139,7 +140,7 @@ export interface ReplayedState {
   finished: Extract<LoggedEvent, { type: "run-finished" }> | null;
   /** visits already consumed per node (the last LOGGED visit — a maxVisits park is not one) */
   visits: Record<string, number>;
-  /** per-node maxVisits floor set by the latest reset_budgets jump; absent = 0 */
+  /** per-node maxVisits floor set by the latest reset_budgets jump or cycle start (HOW-108); absent = 0 */
   floors: Record<string, number>;
   /** node-finished events in log order — re-applied through the ContextStore to rebuild scopes */
   finishes: Extract<LoggedEvent, { type: "node-finished" }>[];
@@ -241,6 +242,8 @@ export function replayState(events: LoggedEvent[]): ReplayedState {
         state.finished = e;
         break;
       case "node-started": {
+        // HOW-108: a cycle start restarts every OTHER node's budget (see header)
+        if (e.cycle_start) for (const [node, v] of Object.entries(state.visits)) if (node !== e.node) state.floors[node] = v;
         state.visits[e.node] = Math.max(state.visits[e.node] ?? 0, e.visit);
         // HOW-73: a branch runs INSIDE its parallel step's visit — the run stays there
         if (!e.parallel) state.position = { node: e.node, midFlight: true };

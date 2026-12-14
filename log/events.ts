@@ -221,6 +221,12 @@ export type RunEvent =
        * progress from these (engine/replay.ts parallelProgress), so no sidecar is needed.
        */
       parallel?: { node: string; visit: number };
+      /**
+       * HOW-108: this is a visit of the graph's `cycleStart` step, so every OTHER step's maxVisits
+       * floor moves to its visit count at this moment — a per-cycle `reset_budgets`. Recorded on
+       * the event so replay stays graph-free; absent on every other start and on older logs.
+       */
+      cycle_start?: true;
     }
   | {
       type: "prompt-rendered";

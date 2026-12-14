@@ -290,6 +290,12 @@ export interface GraphSpec {
   optionalInputs?: Record<string, string>;
   defaults?: AgentConfig;
   entry: string;
+  /**
+   * HOW-108: the step each cycle of a looping graph starts at (core/graph.ts
+   * GraphDef.cycleStart) — entering it restarts every other step's maxVisits budget. Omitted
+   * when unset, so a spec without it round-trips byte-for-byte and SPEC_VERSION stays 1.
+   */
+  cycleStart?: string;
   nodes: NodeSpec[];
   edges: EdgeSpec[];
   /**
@@ -588,6 +594,7 @@ export function buildGraph(spec: GraphSpec): Graph<any> {
     entry: spec.entry,
     inputs: [...spec.inputs],
     ...(spec.optionalInputs && Object.keys(spec.optionalInputs).length ? { optionalInputs: { ...spec.optionalInputs } } : {}),
+    ...(spec.cycleStart !== undefined ? { cycleStart: spec.cycleStart } : {}),
     nodes,
     edges: compileEdges(spec),
     spec,
@@ -1532,6 +1539,8 @@ export function parseGraphSpec(value: unknown): ParseResult {
   const provenance = parseDrafted(value.drafted);
   const optionalInputs = parseOptionalInputs(value.optionalInputs);
   if (optionalInputs === null) return { ok: false, error: "optionalInputs must map each field key to a text default" };
+  if (value.cycleStart !== undefined && typeof value.cycleStart !== "string") return { ok: false, error: "cycleStart must be a step id" };
+  const cycleStart = value.cycleStart as string | undefined;
   return {
     ok: true,
     spec: {
@@ -1543,6 +1552,7 @@ export function parseGraphSpec(value: unknown): ParseResult {
       ...(optionalInputs && Object.keys(optionalInputs).length ? { optionalInputs } : {}),
       ...(defaults ? { defaults } : {}),
       entry: str(value.entry) ?? nodes[0]?.id ?? "",
+      ...(cycleStart !== undefined ? { cycleStart } : {}),
       nodes,
       edges,
       ...(provenance ? { drafted: provenance } : {}),
