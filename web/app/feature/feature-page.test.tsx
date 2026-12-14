@@ -601,6 +601,45 @@ describe("the co-pilot's Picture checks (HOW-124)", () => {
     expect(el.querySelector("dialog[open]")).toBeNull();
   });
 
+  /** HOW-130: a co-pilot generation whose one turn rated `api` 2/5 with the operator's words */
+  function ratedCopilot(featureId: string) {
+    const runId = `copilot--${featureId}--g1`;
+    mkdirSync(join(ctx.runsDir, runId), { recursive: true });
+    const question = "What does DB keep?";
+    const lines = [
+      { type: "run-started", graph: "question-feature", inputs: { feature: featureInput(featureId, []), opening_answer: "" } },
+      { type: "node-finished", node: "feature.scene", visit: 1, status: "succeeded", writes: { "feature.scene": { scene_hash: null } } },
+      { type: "node-finished", node: "copilot.turn", visit: 1, status: "succeeded", writes: { "copilot.turn": { question, about: [], kind: "how-we-know", levels: [{ slug: "api", level: 2, quote: "the API checks the token first" }] }, "copilot.question": question } },
+      { type: "attention-raised", node: "copilot.turn", visit: 1, reason: question, code: "awaiting-answer", ask: { kind: "answer", question }, page_scoped: true },
+    ];
+    writeFileSync(join(ctx.runsDir, runId, "run.jsonl"), lines.map((l, i) => JSON.stringify({ seq: i + 1, ts: "2026-12-14T00:00:00Z", ...l })).join("\n") + "\n");
+  }
+
+  test("HOW-130: Your understanding lists every bound box with its level and the words that earned it", async () => {
+    const id = await linked("Understood", true);
+    ratedCopilot(id);
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-slot="copilot-understanding-row"]')];
+    expect(rows.map((r) => [r.dataset.level, r.querySelector('[data-slot="copilot-understanding-quote"]')!.textContent])).toEqual([["2", "“the API checks the token first”"], ["0", "Not explained yet"]]);
+  });
+
+  test("HOW-130: with no gaps but a level recorded, Approve's confirm shows the levels summary — and still approves", async () => {
+    const id = await linked("Rated", true);
+    ratedCopilot(id);
+    const posts = recordPosts();
+    const el = await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);
+    const approveButton = el.querySelector<HTMLButtonElement>('[data-slot="approve"]')!;
+    expect(approveButton.disabled).toBe(false);
+    await act(async () => { approveButton.click(); });
+    const dialog = el.querySelector("dialog")!;
+    expect(dialog.querySelector('[data-slot="approve-gaps"]')).toBeNull();
+    expect(dialog.querySelector('[data-slot="approve-levels"]')!.textContent).toBe("Explained in your own words: 1 of 2 boxesLowest: DB 0/5, API 2/5");
+    expect(dialog.innerHTML).not.toMatch(/attention|amber/);
+    await act(async () => { el.querySelector<HTMLElement>('[data-slot="approve-anyway"]')!.click(); });
+    for (let i = 0; i < 6; i++) await act(async () => { await Bun.sleep(10); });
+    expect(posts.filter((p) => p.endsWith("/approve"))).toHaveLength(1);
+  });
+
   test("P goes to the Picture list, and is listed with the page's shortcuts", async () => {
     const id = await linked("Keys", false);
     await mount(<FeaturePage id={id} Canvas={fakeCanvas().Canvas} />);

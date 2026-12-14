@@ -92,3 +92,54 @@ describe("CopilotPanel (HOW-124)", () => {
     expect(el.innerHTML).not.toMatch(/attention|amber|warn/i);
   });
 });
+
+describe("Your understanding (HOW-130)", () => {
+  const rows = [
+    { slug: "billing", name: "Billing", element_id: "e-1", level: 2, quote: "retries the charge three times, then emails the customer and the finance team so nobody is surprised" },
+    { slug: "email", name: "Email", element_id: "e-2", level: 0, quote: null },
+    { slug: "slack", name: "Slack", element_id: "e-3", level: 5, quote: "pages on-call" },
+  ];
+
+  test("one row per box: its name, a 5-step bar, n/5 and the quote in full — or 'Not explained yet'", () => {
+    const { el } = render({ understanding: rows });
+    const section = el.querySelector('[data-slot="copilot-understanding"]')!;
+    expect(section.querySelector("h3")!.textContent).toBe("Your understanding");
+    expect(section.textContent).toContain("Earned by explaining in your own words.");
+    const items = [...section.querySelectorAll<HTMLElement>('[data-slot="copilot-understanding-row"]')];
+    expect(items.map((i) => i.dataset.level)).toEqual(["2", "0", "5"]);
+    expect(items[0]!.textContent).toContain("Billing");
+    expect(items[0]!.textContent).toContain("2/5");
+    expect(items[0]!.querySelector('[data-slot="copilot-understanding-quote"]')!.textContent).toBe(`“${rows[0]!.quote}”`); // whole, never cut
+    expect(items[0]!.querySelectorAll('[data-slot="copilot-level-bar"] > span')).toHaveLength(5);
+    expect(items[0]!.querySelectorAll('[data-slot="copilot-level-bar"] [data-on]')).toHaveLength(2);
+    expect(items[1]!.textContent).toContain("0/5");
+    expect(items[1]!.textContent).toContain("Not explained yet");
+    expect(items[2]!.querySelectorAll('[data-slot="copilot-level-bar"] [data-on]')).toHaveLength(5);
+    // it sits between Questions and Earlier questions
+    const order = [...el.querySelectorAll("[data-slot]")].map((n) => n.getAttribute("data-slot")).filter((x) => x === "copilot-questions" || x === "copilot-understanding" || x === "copilot-earlier");
+    expect(order).toEqual(["copilot-questions", "copilot-understanding", "copilot-earlier"]);
+  });
+
+  test("one tab stop, moved with Up/Down/Home/End; no attention colour anywhere", async () => {
+    const { el } = render({ understanding: rows });
+    const list = el.querySelector<HTMLElement>('[data-slot="copilot-understanding-list"]')!;
+    const stop = () => [...list.querySelectorAll<HTMLElement>('[tabindex="0"]')].map((n) => n.dataset.level);
+    expect(stop()).toEqual(["2"]);
+    expect(list.querySelectorAll('[tabindex="-1"]')).toHaveLength(2);
+    act(() => list.querySelector<HTMLElement>('[tabindex="0"]')!.focus());
+    await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(stop()).toEqual(["0"]);
+    expect((document.activeElement as HTMLElement).dataset.level).toBe("0");
+    await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+    expect(stop()).toEqual(["5"]);
+    await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    expect(stop()).toEqual(["2"]);
+    expect(list.querySelector<HTMLElement>('[tabindex="0"]')!.getAttribute("aria-label")).toContain("Billing: 2 of 5. Earned by: retries the charge");
+    expect(el.querySelector('[data-slot="copilot-understanding"]')!.innerHTML).not.toContain("attention");
+  });
+
+  test("with no bound box it says how to get one", () => {
+    const { el } = render({ understanding: [] });
+    expect(el.querySelector('[data-slot="copilot-understanding-empty"]')!.textContent).toContain("Bind a box");
+  });
+});

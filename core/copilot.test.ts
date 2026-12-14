@@ -109,9 +109,12 @@ describe("copilotTurnProblem (CP-4)", () => {
     expect(check({ question: "Nothing more to ask", about: [], kind: "complete", levels: [], complete: true })).toBeNull();
   });
 
-  test("levels must be empty until B1c", () => {
-    expect(check({ ...good, levels: [{ box: "slack", level: 2, quote: "x" }] })).toContain("levels must be empty");
-    expect(check({ ...good, levels: undefined })).toContain("levels must be []");
+  test("HOW-130: levels must be a list, and a level fails closed without the reads that check it", () => {
+    expect(check({ ...good, levels: undefined })).toContain("levels must be a list");
+    // no copilot.answer read: there is nothing to quote, so nothing may be rated
+    expect(check({ ...good, levels: [{ slug: "slack", level: 1, quote: "x" }] })).toContain("must be [] on this turn: this turn has no answer to quote");
+    // an answer, but no bound slugs read
+    expect(copilotTurnProblem({ "copilot.turn": { ...good, levels: [{ slug: "slack", level: 1, quote: "pages" }] }, "copilot.question": good.question }, { ...reads, "copilot.answer": { kind: "answer", typed: "it pages", drawn: "" } })).toContain("did not read the feature's bound boxes");
   });
 
   test("the question the run parks on must be the turn's question", () => {
@@ -169,5 +172,66 @@ describe("sceneText (CP-2)", () => {
 
   test("an empty drawing says so", () => {
     expect(sceneText(state, null, resolvePicture(state, null), [])).toContain("Nothing has been drawn yet.");
+  });
+});
+
+describe("HOW-130 reproduction: understanding levels are earned only from the operator's typed words (CP-4, D5, R6b)", () => {
+  const good = { question: "Who finds out when Slack is down?", about: ["box-1"], kind: "failure-owner" };
+  const typed = "Billing retries the charge three times, then emails the customer";
+  const reads = (current: Record<string, { level: number; quote: string }> = {}, answer: unknown = { kind: "answer", typed, drawn: "a note in the drawing" }) => ({
+    "feature.scene": { element_ids: ["box-1", "arrow-1"], slugs: ["billing", "slack"] },
+    "copilot.history": { levels: current, exchanges: [], skipped: [], answered: true, asked_kinds: [] },
+    "copilot.answer": answer,
+  });
+  const check = (levels: unknown, r: Record<string, unknown> = reads()) =>
+    copilotTurnProblem({ "copilot.turn": { ...good, levels }, "copilot.question": good.question }, r);
+
+  test("a level on a bound box, quoted from the typed answer, one step from unrated, is accepted", () => {
+    expect(check([{ slug: "billing", level: 1, quote: "retries the charge three times" }])).toBeNull();
+    expect(check([{ slug: "billing", level: 3, quote: "then emails the customer" }], reads({ billing: { level: 2, quote: "x" } }))).toBeNull();
+  });
+
+  test("the three rules still refuse: a forged quote, a quote from the drawn part, an unbound slug, a two-step move", () => {
+    expect(check([{ slug: "billing", level: 1, quote: "Billing refunds instantly" }])).not.toBeNull();
+    expect(check([{ slug: "billing", level: 1, quote: "a note in the drawing" }])).not.toBeNull();
+    expect(check([{ slug: "ledger", level: 1, quote: "retries the charge" }])).not.toBeNull();
+    expect(check([{ slug: "billing", level: 2, quote: "retries the charge" }])).not.toBeNull();
+  });
+
+  test("asCopilotTurn keeps a turn's levels, and the history folds the latest accepted level per slug across generations", () => {
+    const lv = (visit: number, levels: unknown[]) =>
+      ev({ type: "node-finished", node: "copilot.turn", visit, status: "succeeded", writes: { "copilot.turn": { ...good, levels }, "copilot.question": good.question } });
+    expect(asCopilotTurn({ ...good, levels: [{ slug: "billing", level: 1, quote: "retries" }] })?.levels).toEqual([{ slug: "billing", level: 1, quote: "retries" }]);
+    const h = foldCopilotHistory([
+      gen(1, [started(), lv(1, [{ slug: "billing", level: 1, quote: "retries the charge" }])]),
+      gen(2, [started(), lv(1, [{ slug: "billing", level: 2, quote: "emails the customer" }, { slug: "slack", level: 1, quote: "pages on-call" }])]),
+    ]);
+    expect(h.levels.billing).toMatchObject({ level: 2, quote: "emails the customer" });
+    expect(h.levels.slack).toMatchObject({ level: 1, quote: "pages on-call" });
+  });
+});
+
+describe("HOW-130: levels in the history (D5) and the answer a turn is checked against", () => {
+  const good = { question: "Who finds out when Slack is down?", about: ["box-1"], kind: "failure-owner" };
+  const lv = (visit: number, levels: unknown[], status = "succeeded") =>
+    ev({ type: "node-finished", node: "copilot.turn", visit, status, writes: status === "succeeded" ? { "copilot.turn": { ...good, levels }, "copilot.question": good.question } : {} });
+
+  test("a refused or failed attempt's levels never reach the history; the latest accepted one per slug wins", () => {
+    const h = foldCopilotHistory([gen(1, [
+      started(),
+      lv(1, [{ slug: "billing", level: 1, quote: "retries" }]),
+      lv(2, [{ slug: "billing", level: 3, quote: "forged" }], "failed"),
+      lv(3, [{ slug: "billing", level: 2, quote: "emails" }]),
+    ])]);
+    expect(h.levels).toEqual({ billing: { level: 2, quote: "emails", generation: 1, visit: 3 } });
+  });
+
+  test("R2-5: the first-session rule reads answered exchanges, never levels", () => {
+    // explained nothing, rated nothing — yet answered, so the diagnostic is over
+    const answeredNoLevel = foldCopilotHistory([gen(1, [started(), turn(1, "Q1", "diagnostic"), answer(1, "answer", "I am not sure")])]);
+    expect(answeredNoLevel.levels).toEqual({});
+    expect(answeredNoLevel.answered).toBe(true);
+    // only skips: still the first session
+    expect(foldCopilotHistory([gen(1, [started(), turn(1, "Q1", "diagnostic"), answer(1, "skip")])]).answered).toBe(false);
   });
 });

@@ -17,7 +17,10 @@
  *                            Earlier questions — one function, so the turn and the page cannot see
  *                            different histories.
  *   - `copilotTurnProblem`   CP-4: the outputs check on `copilot.turn` — one question, its kind, the
- *                            elements it is about, and `levels: []` until B1c.
+ *                            elements it is about, and (HOW-130, B1c) its `levels`, each earned
+ *                            from the operator's typed words (core/copilot-levels.ts levelsProblem).
+ *   - `answerForTurn`        HOW-130: the answer a turn is rendered with, published by feature:scene
+ *                            as `copilot.answer` so the quote rule judges exactly what the turn read.
  *
  * TWO WRITES, ONE QUESTION. HOW-125's `awaitsAnswer` parks on the step's ONE text write named
  * `question` or ending in `.question` (core/graph.ts questionKey), and the ticket's contract is the
@@ -26,6 +29,7 @@
  */
 import type { LoggedEvent } from "../log/events";
 import { parseOperatorAnswer, type OperatorAnswer } from "./answer";
+import { applyLevels, asLevels, levelsProblem, type LevelEntry, type LevelRecord } from "./copilot-levels";
 import {
   arrowEnds, BOXABLE, boundText, PICTURE_KINDS, QUESTION_KINDS,
   type FeatureState, type Picture, type PictureGap, type Scene, type UnapprovedChange,
@@ -51,7 +55,9 @@ export const FEATURE_SCENE_BUILTIN = "feature:scene";
 export const FEATURE_SCENE_READS = ["feature"] as const;
 export const FEATURE_SCENE_KEY = "feature.scene";
 export const COPILOT_HISTORY_KEY = "copilot.history";
-export const FEATURE_SCENE_PRODUCES = [FEATURE_SCENE_KEY, COPILOT_HISTORY_KEY] as const;
+/** HOW-130: the operator's answer this turn is rendered with — the evidence a level's quote is checked against */
+export const COPILOT_ANSWER_KEY = "copilot.answer";
+export const FEATURE_SCENE_PRODUCES = [FEATURE_SCENE_KEY, COPILOT_HISTORY_KEY, COPILOT_ANSWER_KEY] as const;
 
 /** how many exchanges a turn sees (CP-6) */
 export const HISTORY_EXCHANGES = 8;
@@ -84,8 +90,8 @@ export interface CopilotTurn {
   kind: string;
   /** B2: a ghost sketch (CP-8) — carried, never drawn yet */
   ghost?: unknown;
-  /** B1c: level changes — always [] until then */
-  levels: unknown[];
+  /** HOW-130 (B1c): understanding levels this turn's answer earned, each with the typed words it quotes */
+  levels: LevelEntry[];
   decision?: string;
   complete?: boolean;
 }
@@ -102,7 +108,7 @@ export function asCopilotTurn(v: unknown): CopilotTurn | null {
     about: Array.isArray(o.about) ? o.about.filter((x): x is string => typeof x === "string") : [],
     kind: typeof o.kind === "string" ? o.kind : "follow-up",
     ...(o.ghost !== undefined && o.ghost !== null ? { ghost: o.ghost } : {}),
-    levels: [],
+    levels: asLevels(o.levels),
     ...(typeof o.decision === "string" && o.decision.trim() ? { decision: o.decision.trim() } : {}),
     ...(o.complete === true ? { complete: true } : {}),
   };
@@ -110,7 +116,9 @@ export function asCopilotTurn(v: unknown): CopilotTurn | null {
 
 /**
  * CP-4's outputs check, for a write of `copilot.turn` (engine/executors/outputs.ts checkWrites).
- * `reads` is what the turn read: `feature.scene` names the element ids `about` may name. Null when
+ * `reads` is what the turn read: `feature.scene` names the element ids `about` may name and the bound
+ * slugs a level may rate, `copilot.answer` is the answer a quote must come from, and
+ * `copilot.history.levels` is where each level moves from (core/copilot-levels.ts). Null when
  * the write may be accepted; otherwise every problem, one per line, for the repair turn.
  */
 export function copilotTurnProblem(writes: Record<string, unknown>, reads: Record<string, unknown> = {}): string | null {
@@ -128,8 +136,11 @@ export function copilotTurnProblem(writes: Record<string, unknown>, reads: Recor
     if (unknown.length) out.push(`${COPILOT_TURN_KEY}.about names ${unknown.map((x) => JSON.stringify(x)).join(", ")}, which ${unknown.length === 1 ? "is" : "are"} not in the drawing — use the ids shown in [brackets] in feature.scene`);
   }
   if (typeof o.kind !== "string" || !COPILOT_KINDS.includes(o.kind)) out.push(`${COPILOT_TURN_KEY}.kind must be one of: ${COPILOT_KINDS.join(", ")}`);
-  if (!Array.isArray(o.levels)) out.push(`${COPILOT_TURN_KEY}.levels must be [] (levels arrive in a later slice)`);
-  else if (o.levels.length > 0) out.push(`${COPILOT_TURN_KEY}.levels must be empty for now — do not rate the operator's understanding yet`);
+  out.push(...levelsProblem(o.levels, {
+    answer: reads[COPILOT_ANSWER_KEY] ?? null,
+    boundSlugs: (reads[FEATURE_SCENE_KEY] as { slugs?: unknown } | null | undefined)?.slugs,
+    current: (reads[COPILOT_HISTORY_KEY] as { levels?: unknown } | null | undefined)?.levels,
+  }, `${COPILOT_TURN_KEY}.levels`));
   if (o.decision !== undefined && typeof o.decision !== "string") out.push(`${COPILOT_TURN_KEY}.decision, when given, must be text`);
   if (o.complete !== undefined && typeof o.complete !== "boolean") out.push(`${COPILOT_TURN_KEY}.complete, when given, must be true or false`);
   if ((o.complete === true) !== (o.kind === "complete")) out.push(`${COPILOT_TURN_KEY}: "complete": true goes with kind "complete", and only with it`);
@@ -160,6 +171,8 @@ export interface FeatureScene {
   picture: string | null;
   /** every live element id — what `about` may name */
   element_ids: string[];
+  /** HOW-130: every slug bound in the feature log — what a level may rate */
+  slugs: string[];
 }
 
 const q = (s: string) => JSON.stringify(s.length > 80 ? `${s.slice(0, 79)}…` : s);
@@ -254,8 +267,12 @@ export interface CopilotExchange {
 }
 
 export interface CopilotHistory {
-  /** B1c: understanding per bound slug — empty until then */
-  levels: Record<string, number>;
+  /**
+   * HOW-130 (B1c): the latest ACCEPTED level per bound slug, with the quote that earned it, across
+   * every generation. Only a succeeded copilot.turn's writes are folded, so a refused rating never
+   * counts. The first-session rule does NOT read this — see `answered` (R2-5).
+   */
+  levels: Record<string, LevelRecord>;
   /** the last HISTORY_EXCHANGES exchanges, oldest first */
   exchanges: CopilotExchange[];
   /** the questions skipped in this session — never asked again in it */
@@ -289,6 +306,7 @@ const asAnswer = (raw: unknown): OperatorAnswer | null => {
  */
 export function foldCopilotHistory(generations: readonly CopilotGeneration[], limit = HISTORY_EXCHANGES): CopilotHistory {
   const all: CopilotExchange[] = [];
+  const levels: Record<string, LevelRecord> = {};
   let sessionStart = 0;
   for (const g of [...generations].sort((a, b) => a.generation - b.generation)) {
     const started = g.events.find((e) => e.type === "run-started");
@@ -306,6 +324,7 @@ export function foldCopilotHistory(generations: readonly CopilotGeneration[], li
         } else if (e.node === COPILOT_TURN_NODE) {
           const t = asCopilotTurn(e.writes?.[COPILOT_TURN_KEY]);
           if (!t) continue;
+          applyLevels(levels, t.levels, { generation: g.generation, visit: e.visit });
           const x: CopilotExchange = { generation: g.generation, visit: e.visit, question: t.question, kind: t.kind, about: t.about, scene_hash: scene, complete: t.complete === true, answer: null };
           mine.push(x);
           all.push(x);
@@ -321,10 +340,20 @@ export function foldCopilotHistory(generations: readonly CopilotGeneration[], li
   const kinds: string[] = [];
   for (const x of all) if (!x.complete && !kinds.includes(x.kind)) kinds.push(x.kind);
   return {
-    levels: {},
+    levels,
     exchanges: all.slice(-limit),
     skipped: all.slice(sessionStart).filter((x) => x.answer?.kind === "skip").map((x) => x.question),
     answered: all.some((x) => x.answer?.kind === "answer"),
     asked_kinds: kinds,
   };
+}
+
+/**
+ * HOW-130: the answer the next turn is rendered with — the newest exchange's answer, or null when
+ * it stands unanswered (or there is none). It is the answer suffix's answer on a resumed visit and
+ * the D7 `opening_answer` on a new generation (the fold attaches both to the last question), so the
+ * quote rule judges the same words the turn was shown.
+ */
+export function answerForTurn(history: Pick<CopilotHistory, "exchanges">): OperatorAnswer | null {
+  return history.exchanges[history.exchanges.length - 1]?.answer ?? null;
 }

@@ -21,7 +21,7 @@ import { resolveReply } from "../engine/control";
 import { reconstructRender } from "../prompts/library";
 import { isPageScoped } from "../core/page-scope";
 import { featureInput, pictureGaps, resolvePicture, foldFeature, unapprovedChanges } from "../core/feature";
-import { copilotRunId, foldCopilotHistory, type CopilotHistory, type FeatureScene } from "../core/copilot";
+import { copilotRunId, copilotTurnProblem, foldCopilotHistory, type CopilotHistory, type FeatureScene } from "../core/copilot";
 import { copilotGenerations, readSceneFile } from "../engine/executors/feature-scene";
 import { approve, bindBox, bindLink, createFeature, readFeatureEvents, saveScene } from "../web/feature";
 import type { LoggedEvent } from "../log/events";
@@ -53,7 +53,7 @@ async function drawnFeature(home: string) {
   return { featuresDir, id: r.id, hash };
 }
 
-interface Turn { question: string; about?: string[]; kind?: string }
+interface Turn { question: string; about?: string[]; kind?: string; levels?: unknown[] }
 
 function copilotRun(home: string, featureId: string, turns: Turn[], generation = 1) {
   const runsDir = join(home, "runs");
@@ -63,7 +63,7 @@ function copilotRun(home: string, featureId: string, turns: Turn[], generation =
   const agent: Executor = async ({ nodeId, visit, renderedPrompt, reads, cwd }) => {
     seen.push({ node: nodeId, visit, prompt: renderedPrompt ?? "", reads, cwd });
     const t = queue.length > 1 ? queue.shift()! : queue[0]!;
-    const turn = { question: t.question, about: t.about ?? [], kind: t.kind ?? "how-we-know", levels: [] };
+    const turn = { question: t.question, about: t.about ?? [], kind: t.kind ?? "how-we-know", levels: t.levels ?? [] };
     return ok({ "copilot.turn": turn, "copilot.question": turn.question });
   };
   const command = commandExecutor({ featureScene: { featuresDir: join(home, "features") } });
@@ -135,6 +135,9 @@ describe("a session through the real engine", () => {
     expect(scene.text).toContain('- billing: "Billing" [e-billing]');
     expect(scene.element_ids).toContain("a-loop");
     expect(run.seen[0]!.reads["copilot.history"]).toEqual({ levels: {}, exchanges: [], skipped: [], answered: false, asked_kinds: [] });
+    // HOW-130: what a level may rate and the answer a quote must come from — none yet
+    expect(scene.slugs).toEqual(["billing", "raise-error"]);
+    expect(run.seen[0]!.reads["copilot.answer"]).toBeNull();
     expect(run.seen[0]!.prompt).toContain('"scene_hash":"' + f.hash);
   });
 
@@ -241,5 +244,34 @@ describe("a session through the real engine", () => {
     const raised = run.events().findLast((e) => e.type === "attention-raised")!;
     expect(isPageScoped(raised as { page_scoped?: boolean })).toBe(false);
     expect(run.seen).toEqual([]);
+  });
+
+  test("HOW-130: a turn's levels round-trip — the next turn reads the answer it is checked against, then the level in its history, and reconstructs VERIFIED", async () => {
+    const home = tmp("howdah-copilot-");
+    const f = await drawnFeature(home);
+    const typed = "Billing charges the card on the first of the month";
+    const level = { slug: "billing", level: 1, quote: "charges the card on the first" };
+    const run = copilotRun(home, f.id, [{ question: "Q1" }, { question: "Q2", levels: [level] }, { question: "Q3" }]);
+    await run.engine().start({ feature: featureInput(f.id, []) });
+    answerWith(run.runDir, { kind: "answer", typed, drawn: "a Card box" });
+    await run.engine().resume();
+    const turn2 = run.seen[1]!;
+    expect(turn2.reads["copilot.answer"]).toEqual({ kind: "answer", typed, drawn: "a Card box" });
+    // the reads the engine gave this turn are exactly enough for the check to judge its levels
+    const writes = (levels: unknown[]) => ({ "copilot.turn": { question: "Q2", about: [], kind: "how-we-know", levels }, "copilot.question": "Q2" });
+    expect(copilotTurnProblem(writes([level]), turn2.reads)).toBeNull();
+    expect(copilotTurnProblem(writes([{ ...level, quote: "a Card box" }]), turn2.reads)).toContain("drawn part");
+    expect(copilotTurnProblem(writes([{ ...level, slug: "card" }]), turn2.reads)).toContain("not a box bound");
+    expect(copilotTurnProblem(writes([{ ...level, level: 2 }]), turn2.reads)).toContain("at most one step");
+
+    answerWith(run.runDir, { kind: "answer", typed: "on-call gets paged" });
+    await run.engine().resume();
+    const turn3 = run.seen[2]!;
+    expect((turn3.reads["copilot.history"] as CopilotHistory).levels).toEqual({ billing: { level: 1, quote: level.quote, generation: 1, visit: 2 } });
+    const last = run.events().filter((e) => e.type === "prompt-rendered").at(-1)!;
+    const rebuilt = reconstructRender(run.runDir, (last as { rendered_hash: string }).rendered_hash);
+    expect(rebuilt?.verified).toBe(true);
+    // the answer reaches the prompt through the answer suffix, not a template reference, so the render is unchanged by the new read
+    expect(rebuilt?.context_read).toHaveProperty(["copilot.history"]);
   });
 });

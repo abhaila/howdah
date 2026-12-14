@@ -83,7 +83,8 @@ export function checkWrites(writes: Record<string, unknown>, reads: Record<strin
   if (GRAPH_DRAFT_KEY in writes) return graphDraftProblem(writes[GRAPH_DRAFT_KEY], reads, deps);
   // HOW-85: the reproduction spec must name a committed test and a command that runs it
   if (REPRO_KEY in writes) return reproProblem(writes[REPRO_KEY]);
-  // HOW-126 (CP-4): the co-pilot's one question, its kind and what it is about; levels stay empty
+  // HOW-126 (CP-4): the co-pilot's one question, its kind and what it is about; HOW-130: levels move
+  // only on the operator's typed words (core/copilot-levels.ts)
   if (COPILOT_TURN_KEY in writes) return copilotTurnProblem(writes, reads);
   if (ACCEPTANCE_KEY in writes) {
     const evidence = asEvidenceResult(reads[EVIDENCE_KEY]);

@@ -1127,17 +1127,22 @@ const bindThree = (id: string) => {
   // rules. "Refund requests" stands on its second question (about API, so the card is pinned beside
   // that box) with the first answered under Earlier questions; "Seat invites" parked on a ringing
   // failure, so its panel shows the park's remedy instead of a card.
+  // HOW-130: the second turn rates Web app 1/5 with words from the typed answer — passed through the
+  // REAL levels check over the reads the engine gave it — so Your understanding is captured with a
+  // rated row and two 0/5 rows.
   {
     const { questionFeature } = await import("../../graphs/question-feature");
     const { GRAPHS } = await import("../../graphs/index");
     const { resolveReply } = await import("../../engine/control");
-    const { copilotRunId } = await import("../../core/copilot");
-    const copilot = (fid: string, turns: Array<{ question: string; about: string[]; kind: string } | { fail: string }>) => {
+    const { copilotRunId, copilotTurnProblem } = await import("../../core/copilot");
+    const copilot = (fid: string, turns: Array<{ question: string; about: string[]; kind: string; levels?: unknown[] } | { fail: string }>) => {
       const dir = join(RUNS, copilotRunId(fid, 1));
-      const agent = scriptedAgent((_node, visit) => {
+      const agent = scriptedAgent((_node, visit, args) => {
         const t = turns[Math.min(visit - 1, turns.length - 1)]!;
         if ("fail" in t) return { steps: [text("Reading the drawing.")], fail: { reason: t.fail } };
-        const turn = { question: t.question, about: t.about, kind: t.kind, levels: [] };
+        const turn = { question: t.question, about: t.about, kind: t.kind, levels: t.levels ?? [] };
+        const refused = copilotTurnProblem({ "copilot.turn": turn, "copilot.question": t.question }, args.reads);
+        if (refused) throw new Error(`seed: the co-pilot turn would be refused: ${refused}`);
         return { steps: [think("Read the drawing and the history; pick the highest-value question.")], say: t.question, writes: { "copilot.turn": turn, "copilot.question": t.question } };
       });
       const engine = () => new Engine(questionFeature, { dir, promptsDir: PROMPTS, name: `Co-pilot · ${fid}`, executors: { agent, command: commandExecutor({ featureScene: { featuresDir: FEATURES } } as any) } });
@@ -1148,7 +1153,7 @@ const bindThree = (id: string) => {
     bindThree(FEAT.copilotAsking);
     const a = copilot(FEAT.copilotAsking, [
       { question: "When a customer asks for a refund, what do they see on the order page while support has not decided yet?", about: [], kind: "diagnostic" },
-      { question: "If the API refuses a refund because the order is too old, who finds out, and how?", about: ["b-api"], kind: "failure-owner" },
+      { question: "If the API refuses a refund because the order is too old, who finds out, and how?", about: ["b-api"], kind: "failure-owner", levels: [{ slug: "web-app", level: 1, quote: "the refund is waiting on support, with the date they asked" }] },
     ]);
     const { featureInput } = await import("../../core/feature");
     await a.engine().start({ feature: featureInput(FEAT.copilotAsking, []) });

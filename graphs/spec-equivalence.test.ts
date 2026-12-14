@@ -131,6 +131,10 @@
  * (improve-codebase), this file (implement-slice). The two earlier checks compare against the
  * graph with the environment additions taken away, so their siblings stay byte-identical. A
  * later change to one of the four moves its entry in environment-shapes.json.
+ *
+ * HOW-130 MOVED `question-feature`'s ENTRY in later-shapes.json: feature.scene publishes `copilot.answer` and copilot.turn reads it (the
+ * levels check's evidence), which is also the declared change that moves an old co-pilot to a new
+ * generation (D7). The pre-spec fixture is untouched.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
