@@ -159,7 +159,7 @@ export function keepPath(path: string | undefined, kind: FieldKind | undefined):
  * that names one stray value still matches the others). `text` beyond the empty case and
  * `json` without a path stay unchecked — a command may write a number into a text field.
  */
-export function unmatchableOperand(p: Predicate, field: FieldSpec | undefined): string | null {
+export function unmatchableOperand(p: Predicate, field: FieldSpec | undefined, wording: Wording = "builder"): string | null {
   // a path the field's kind cannot carry is the one path case that IS decidable, and it was the
   // silent one: re-pointing a json row at a text field carried the path across, the inner-name
   // box stopped rendering so it could not be removed, and the row saved clean and never fired.
@@ -173,11 +173,14 @@ export function unmatchableOperand(p: Predicate, field: FieldSpec | undefined): 
   if (p.op === "one-of" && p.values.length === 0)
     return `has no values to match. Add at least one, or use a different test.`;
   for (const v of operands) {
-    if (v === "") return `compares \`${p.key}\` with nothing. Type a value, or use "has a value" / "is empty".`;
+    if (v === "")
+      return wording === "builder"
+        ? `compares \`${p.key}\` with nothing. Type a value, or use "has a value" / "is empty".`
+        : `compares \`${p.key}\` with nothing. Give it a value to compare with, or test whether the field is empty instead.`;
     if (field?.kind === "boolean" && typeof v !== "boolean")
       return `compares \`${p.key}\` with \`${JSON.stringify(v)}\`, but \`${p.key}\` is a yes/no field — nothing it can hold will ever equal that.`;
     if (field?.kind === "number" && typeof v !== "number")
-      return `compares \`${p.key}\` with \`${JSON.stringify(v)}\` as text, but \`${p.key}\` is a number field. Type a number.`;
+      return `compares \`${p.key}\` with \`${JSON.stringify(v)}\` as text, but \`${p.key}\` is a number field. ${wording === "builder" ? "Type a number" : "Compare it with a number"}.`;
     if (field?.kind === "choice" && field.choices?.length && (p.op === "equals" || p.op === "not-equals") && !(typeof v === "string" && field.choices.includes(v)))
       return `compares \`${p.key}\` with \`${JSON.stringify(v)}\`, which is not one of its choices (${field.choices.map((c) => `\`${c}\``).join(", ")}). Pick one of them, or add \`${String(v)}\` to the field's choices.`;
   }
@@ -642,7 +645,8 @@ export function specFlowEdges(spec: GraphSpec): Array<EdgeSpec & { kind?: "fork"
 // ---- problems, in the operator's words ---------------------------------------------------
 
 /**
- * Which pane of the builder fixes this problem. It is a required field rather than something
+ * Which pane of the builder fixes this problem — DATA for the builder, never part of the sentence
+ * a reader outside it gets (HOW-134, SpecProblem.neutral). It is a required field rather than something
  * the UI sniffs back out of the message, so every site that reports a problem has to say
  * where the operator goes to answer it — and the rail's per-pane counts cannot drift from
  * the wording. A whole-graph problem (the name, the starting step, anything thrown) belongs
@@ -673,7 +677,15 @@ export interface SpecProblem {
   /** the step that owns the problem, so the rail can count it; absent = whole-graph */
   node?: string;
   where: ProblemPane;
+  /** the builder's sentence: it may name the pane or control that fixes the problem */
   message: string;
+  /**
+   * HOW-134: the same problem for a reader who is NOT in the builder (the draft-graph agent,
+   * someone writing a graph file by hand): it names the step, the field or the route, never a
+   * pane or a control. ABSENT means `message` already reads that way — the convention `severity`
+   * uses, so a site whose sentence is neutral says nothing twice. Read it with neutralSentence().
+   */
+  neutral?: string;
   /** absent = `blocking`; see Severity */
   severity?: Severity;
   /** absent = an ordinary problem. `permission`: a draft gives a step a power its base did not
@@ -684,6 +696,13 @@ export interface SpecProblem {
 /** Blocking is the DEFAULT, so an absent severity is one — read here rather than at the five
  *  call sites that ask, since an `=== "blocking"` would silently pass every existing problem. */
 export const isBlocking = (p: SpecProblem): boolean => p.severity !== "advice";
+
+/**
+ * HOW-134: the sentence for a reader outside the builder. Same problem record, same verdict —
+ * only the words differ, and only where the builder's own name a pane or a control. Everything
+ * that is not the builder (checkGraphDraft, a graph-file compiler) reads a problem through this.
+ */
+export const neutralSentence = (p: SpecProblem): string => p.neutral ?? p.message;
 
 /**
  * The one refusal a spec cannot carry the evidence for: whether its NAME is already taken.
@@ -708,17 +727,21 @@ export const stepTitle = (spec: GraphSpec, id: string): string => {
 };
 const titleOf = stepTitle;
 
+/** HOW-134: which reader a sentence tail is for — the builder's (it may name a control), or anyone's. */
+export type Wording = "builder" | "neutral";
+
 /** Why a step cannot publish what it declared, in its own terms — the tail of the sentence
  *  undeliverableWrites() opens. Only reached for the kinds emittableWrites() constrains. */
-function cannotEmit(n: NodeSpec): string {
+function cannotEmit(n: NodeSpec, wording: Wording = "builder"): string {
+  const drop = wording === "builder" ? "Untick it" : "Remove it from the step's writes";
   if (n.kind === "worktree")
     return n.action === "create"
-      ? `making a worktree reports nothing — it either succeeds or the run parks. Untick it, or switch the step to cleaning up.`
-      : `cleaning up a worktree only reports \`${WORKTREE_FACTS.join("` and `")}\`. Untick it.`;
+      ? `making a worktree reports nothing — it either succeeds or the run parks. ${drop}, or ${wording === "builder" ? "switch the step to cleaning up" : "make it a worktree-removing step"}.`
+      : `cleaning up a worktree only reports \`${WORKTREE_FACTS.join("` and `")}\`. ${drop}.`;
   const builtin = n.kind === "command" ? commandBuiltin(n.run) : undefined;
   return builtin
-    ? `\`${builtin.run}\` only reports \`${builtin.produces.join("`, `")}\`. Untick it.`
-    : `its executor cannot report that. Untick it.`;
+    ? `\`${builtin.run}\` only reports \`${builtin.produces.join("`, `")}\`. ${drop}.`
+    : `its executor cannot report that. ${drop}.`;
 }
 
 /** `node "step-two" has …` → `step-two`, so a structural string can be attributed to a step. */
@@ -734,28 +757,28 @@ const violationNode = (v: Violation): string => v.node.split(" ")[0] ?? v.node;
  * through with its step attributed — a message we did not anticipate must still reach the
  * operator, never be swallowed for not matching a pattern.
  */
-function rewriteStructural(spec: GraphSpec, raw: string): SpecProblem {
+export function rewriteStructural(spec: GraphSpec, raw: string): SpecProblem {
   // HOW-73 first: its sentences share words ("has outgoing edges") with the older ones below
   const parallel = parallelProblem(spec, raw);
   if (parallel) return parallel;
   const id = firstQuoted(raw);
   const who = id ? `**${titleOf(spec, id)}**` : "This graph";
   if (/has no outgoing edge/.test(raw))
-    return { node: id, where: "branching", message: `${who} has nowhere to go next. Give it a "go to" in Branching, or make it a Finish step.` };
+    return { node: id, where: "branching", message: `${who} has nowhere to go next. Give it a "go to" in Branching, or make it a Finish step.`, neutral: `${who} has nowhere to go next. Give it a route to another step, or make it a Finish step.` };
   if (/has outgoing edges/.test(raw))
-    return { node: id, where: "branching", message: `${who} is a Finish step, so nothing can follow it. Remove its outgoing rows in Branching.` };
+    return { node: id, where: "branching", message: `${who} is a Finish step, so nothing can follow it. Remove its outgoing rows in Branching.`, neutral: `${who} is a Finish step, so nothing can follow it. Remove the routes that leave it.` };
   if (/unconditional edges \(ambiguous fallback\)/.test(raw))
-    return { node: id, where: "branching", message: `${who} has more than one "Otherwise" — only one is allowed. Keep one and give the others a condition.` };
+    return { node: id, where: "branching", message: `${who} has more than one "Otherwise" — only one is allowed. Keep one and give the others a condition.`, neutral: `${who} has more than one unconditional route — only one is allowed. Keep one and give the others a condition.` };
   if (/redesigns to unknown node/.test(raw))
-    return { node: id, where: "steps", message: `${who} sends "ask for changes" to a step that no longer exists. Pick a step that does.` };
+    return { node: id, where: "steps", message: `${who} sends "ask for changes" to a step that no longer exists. Pick a step that does.`, neutral: `${who} sends a request for changes to a step that does not exist. Name a step that does.` };
   if (/redesigns to terminal node/.test(raw))
-    return { node: id, where: "steps", message: `${who} sends "ask for changes" to a Finish step, which cannot redo anything. Pick a working step.` };
+    return { node: id, where: "steps", message: `${who} sends "ask for changes" to a Finish step, which cannot redo anything. Pick a working step.`, neutral: `${who} sends a request for changes to a Finish step, which cannot redo anything. Name a working step.` };
   if (/which is engine-owned there/.test(raw))
-    return { node: firstQuoted(raw), where: "steps", message: `${who} produces the same field the approval step already hands it. Untick that field on this step — Howdah writes it.` };
+    return { node: firstQuoted(raw), where: "steps", message: `${who} produces the same field the approval step already hands it. Untick that field on this step — Howdah writes it.`, neutral: `${who} produces the same field the approval step already hands it. Remove that field from this step's writes — Howdah writes it.` };
   if (/both decide proposal key/.test(raw))
     return { node: id, where: "steps", message: `Two approval steps decide the same field. Give one of them its own.` };
   if (/requires approval of/.test(raw))
-    return { node: id, where: "steps", message: `${who} waits for an approval step that is not one. Point it at a "Get my approval" step, or clear it.` };
+    return { node: id, where: "steps", message: `${who} waits for an approval step that is not one. Point it at a "Get my approval" step, or clear it.`, neutral: `${who} waits for an approval step that is not one. Point it at an approval step, or clear it.` };
   return { node: id, where: "steps", message: raw };
 }
 
@@ -766,14 +789,16 @@ function rewriteStructural(spec: GraphSpec, raw: string): SpecProblem {
 function parallelProblem(spec: GraphSpec, raw: string): SpecProblem | null {
   const q = [...raw.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
   const t = (id: string | undefined) => `**${id === undefined ? "This step" : titleOf(spec, id)}**`;
-  const step = (node: string | undefined, message: string, where: ProblemPane = "steps"): SpecProblem => ({ ...(node ? { node } : {}), where, message });
+  const step = (node: string | undefined, message: string, where: ProblemPane = "steps", neutral?: string): SpecProblem =>
+    ({ ...(node ? { node } : {}), where, message, ...(neutral !== undefined ? { neutral } : {}) });
   const [a, b, c] = q;
   if (/^parallel node "[^"]+" names \d+ branch/.test(raw))
     return step(a, `${t(a)} runs steps at once, and needs between 2 and 8 of them. ${raw.replace(/^.*names /, "It names ").replace(/ — .*$/, "")}.`);
   if (/names the same branch twice/.test(raw)) return step(a, `${t(a)} lists the same step twice. Each step it runs at once must be different.`);
   if (/has concurrency/.test(raw)) return step(a, `${t(a)} runs ${raw.match(/concurrency (\S+)/)?.[1]} at once, which is not a whole number from 1 to the number of steps it runs. Change how many run at once.`);
   if (/^parallel node "[^"]+" has outgoing edges/.test(raw))
-    return step(a, `${t(a)} has its own "go to" rows, but after running its steps at once it always continues at ${t(b)}. Remove its rows in Branching; branch from ${t(b)} instead.`, "branching");
+    return step(a, `${t(a)} has its own "go to" rows, but after running its steps at once it always continues at ${t(b)}. Remove its rows in Branching; branch from ${t(b)} instead.`, "branching",
+      `${t(a)} has routes of its own, but after running its steps at once it always continues at ${t(b)}. Remove its routes; branch from ${t(b)} instead.`);
   if (/joins to itself/.test(raw)) return step(a, `${t(a)} continues at itself once its steps finish. Pick the step that comes after them.`);
   if (/joins to unknown node/.test(raw)) return step(a, `${t(a)} continues at a step that does not exist ("${b}"). Pick the step that comes after them.`);
   if (/which is one of its own branches/.test(raw)) return step(a, `${t(a)} continues at ${t(b)}, which is one of the steps it runs at once. Pick a step that comes after them.`);
@@ -793,9 +818,11 @@ function parallelProblem(spec: GraphSpec, raw: string): SpecProblem | null {
   if (/^branch "[^"]+" of parallel node "[^"]+" is the entry/.test(raw))
     return { where: "basics", node: a, message: `${t(a)} is the starting step, but it is one of the steps ${t(b)} runs at once. Start at ${t(b)} or before it.` };
   if (/^branch "[^"]+" of parallel node "[^"]+" has outgoing edges/.test(raw))
-    return step(a, `${t(a)} has its own "go to" rows, but it is run at once by ${t(b)} and always continues at ${t(q[2])}. Remove its rows in Branching.`, "branching");
+    return step(a, `${t(a)} has its own "go to" rows, but it is run at once by ${t(b)} and always continues at ${t(q[2])}. Remove its rows in Branching.`, "branching",
+      `${t(a)} has routes of its own, but it is run at once by ${t(b)} and always continues at ${t(q[2])}. Remove its routes.`);
   if (/^branch "[^"]+" of parallel node "[^"]+" has incoming edges/.test(raw))
-    return step(a, `Another step goes to ${t(a)}, but it is run at once by ${t(b)} and can only be reached through it. Point that "go to" at ${t(b)} instead.`, "branching");
+    return step(a, `Another step goes to ${t(a)}, but it is run at once by ${t(b)} and can only be reached through it. Point that "go to" at ${t(b)} instead.`, "branching",
+      `Another step goes to ${t(a)}, but it is run at once by ${t(b)} and can only be reached through it. Point that route at ${t(b)} instead.`);
   if (/both write "/.test(raw))
     return step(b, `${t(a)} and ${t(b)} both produce \`${q[3]}\`, and they run at the same time in ${t(c)}. Give each its own field.`);
   if (/which its sibling "/.test(raw))
@@ -852,6 +879,7 @@ function bodyProblems(
     out.push({
       node: n.id, where: "steps",
       message: `${who}'s instructions include ${named} with \`{{> … }}\`. A graph built here cannot include another prompt — paste the text it needs into the instructions instead.`,
+      neutral: `${who}'s instructions include ${named} with \`{{> … }}\`. This graph cannot include another prompt — put the text it needs in the step's own instructions.`,
     });
   }
   const wanted = derivedReads(n, body);
@@ -867,6 +895,7 @@ function bodyProblems(
     out.push({
       node: n.id, where: "steps",
       message: `${who} does not match its instructions: ${parts.join(", and ")}. Save the instructions again so the step is given what they ask for.`,
+      neutral: `${who} does not match its instructions: ${parts.join(", and ")}. Make the step's reads exactly the fields its instructions use.`,
     });
   }
   return out;
@@ -915,9 +944,9 @@ export function specProblems(
       problems.push({ where: "fields", message: `Two fields are both called \`${f.key}\`. Rename one.` });
   }
   for (const key of spec.inputs)
-    if (!fieldKeys.has(key)) problems.push({ where: "fields", message: `\`${key}\` is asked for at launch but is not a field. Add it in "What it works with".` });
+    if (!fieldKeys.has(key)) problems.push({ where: "fields", message: `\`${key}\` is asked for at launch but is not a field. Add it in "What it works with".`, neutral: `\`${key}\` is asked for at launch but is not a field. Add it to the graph's fields.` });
   for (const key of Object.keys(spec.optionalInputs ?? {}))
-    if (!fieldKeys.has(key)) problems.push({ where: "fields", message: `\`${key}\` may be given at launch but is not a field. Add it in "What it works with".` });
+    if (!fieldKeys.has(key)) problems.push({ where: "fields", message: `\`${key}\` may be given at launch but is not a field. Add it in "What it works with".`, neutral: `\`${key}\` may be given at launch but is not a field. Add it to the graph's fields.` });
 
   const bodies = opts.bodies;
   const knownPrompts = bodies ? new Set(Object.keys(bodies)) : opts.knownPrompts ? new Set(opts.knownPrompts) : null;
@@ -945,23 +974,27 @@ export function specProblems(
     ];
     for (const key of declared)
       if (!fieldKeys.has(key))
-        problems.push({ node: n.id, where: "fields", message: `${who} uses \`${key}\`, which is not a field. Add it in "What it works with", or fix the step.` });
+        problems.push({ node: n.id, where: "fields", message: `${who} uses \`${key}\`, which is not a field. Add it in "What it works with", or fix the step.`, neutral: `${who} uses \`${key}\`, which is not a field. Add it to the graph's fields, or fix the step.` });
 
     // a declared fact the executor cannot publish is not a style question: the key is never
     // written, so a surviving condition on it raises a ContextError at run time — the throw
     // CLAUDE.md says means an engine bug, because the validator proved it cannot happen
     for (const key of undeliverableWrites(n))
-      problems.push({ node: n.id, where: "steps", message: `${who} says it produces \`${key}\`, but ${cannotEmit(n)}` });
+      problems.push({ node: n.id, where: "steps", message: `${who} says it produces \`${key}\`, but ${cannotEmit(n)}`, neutral: `${who} says it produces \`${key}\`, but ${cannotEmit(n, "neutral")}` });
 
     // the same fact from the other side: a built-in that reads context BY NAME refuses a node
     // that does not name it (engine/executors/launch.ts precheck), so a step wired up without
     // it is a run-time park the browser could have said so about while it was being typed
     const missingReads = missingBuiltinReads(n);
-    if (missingReads.length)
+    if (missingReads.length) {
+      const fact = `${who} works from \`${(builtinReads(n) ?? []).join("\` and \`")}\`, but this step does not use ${missingReads.length > 1 ? "them" : `\`${missingReads[0]}\``}.`;
+      const it = missingReads.length > 1 ? "them" : "it";
       problems.push({
         node: n.id, where: "steps",
-        message: `${who} works from \`${(builtinReads(n) ?? []).join("\` and \`")}\`, but this step does not use ${missingReads.length > 1 ? "them" : `\`${missingReads[0]}\``}. Pick the built-in again to set ${missingReads.length > 1 ? "them" : "it"}, or use a script of your own.`,
+        message: `${fact} Pick the built-in again to set ${it}, or use a script of your own.`,
+        neutral: `${fact} Add ${it} to the step's reads, or use a script of your own.`,
       });
+    }
 
     if (n.kind === "agent") {
       // an agent's prompt id is DERIVED from the graph name (`<graph>.<step>`), so an unnamed
@@ -1025,19 +1058,21 @@ export function specProblems(
       message: `**${titleOf(spec, entryNode.id)}** is a Finish step, so a run that starts there ends before it does anything. Pick the step that should do the work.`,
     });
   for (const e of spec.edges) {
-    if (!ids.has(e.from)) problems.push({ where: "branching", message: `A "go to" starts from a step that no longer exists ("${e.from}"). Remove it.` });
+    if (!ids.has(e.from)) problems.push({ where: "branching", message: `A "go to" starts from a step that no longer exists ("${e.from}"). Remove it.`, neutral: `A route starts from a step that does not exist ("${e.from}"). Remove it.` });
     // an UNPICKED target and a target that was REMOVED are different things that happened, and
     // the second sentence read as the first ('points at a step that no longer exists ("")').
     // The row is kept either way: a row IS its edge, so dropping it would take the condition the
     // operator just typed with it (HOW-22 review, finding 1).
     else if (!e.to)
-      problems.push({ node: e.from, where: "branching", message: `**${titleOf(spec, e.from)}** has a "go to" with no step picked. Choose where it goes, or remove the row.` });
+      problems.push({ node: e.from, where: "branching", message: `**${titleOf(spec, e.from)}** has a "go to" with no step picked. Choose where it goes, or remove the row.`, neutral: `**${titleOf(spec, e.from)}** has a route with no destination. Give it one, or remove the route.` });
     else if (!ids.has(e.to)) problems.push({ node: e.from, where: "branching", message: `**${titleOf(spec, e.from)}** points at a step that no longer exists ("${e.to}"). Pick a step that does.` });
     else if (e.when && !fieldKeys.has(e.when.key))
       problems.push({ node: e.from, where: "branching", message: `**${titleOf(spec, e.from)}** branches on \`${e.when.key}\`, which is not a field.` });
     else if (e.when) {
-      const why = unmatchableOperand(e.when, spec.fields.find((f) => f.key === e.when!.key));
-      if (why) problems.push({ node: e.from, where: "branching", message: `**${titleOf(spec, e.from)}** ${why}` });
+      const field = spec.fields.find((f) => f.key === e.when!.key);
+      const why = unmatchableOperand(e.when, field);
+      const plain = unmatchableOperand(e.when, field, "neutral");
+      if (why) problems.push({ node: e.from, where: "branching", message: `**${titleOf(spec, e.from)}** ${why}`, ...(plain && plain !== why ? { neutral: `**${titleOf(spec, e.from)}** ${plain}` } : {}) });
     }
   }
   if (problems.length) return problems;
@@ -1064,6 +1099,10 @@ export function specProblems(
         message:
           `**${titleOf(spec, owner)}** reads \`${v.key}\` and also writes it, and \`${v.key}\` is set to "${label}", ` +
           `so the step's own run ${effect} before it can read it. Set \`${v.key}\` to "${SCOPE_LABELS.sticky}", ` +
+          `or have this step read a different field.`,
+        neutral:
+          `**${titleOf(spec, owner)}** reads \`${v.key}\` and also writes it, and \`${v.key}\` has the \`${v.ownScope}\` scope, ` +
+          `so the step's own run ${effect} before it can read it. Give \`${v.key}\` the \`sticky\` scope, ` +
           `or have this step read a different field.`,
       });
       continue;
@@ -1102,6 +1141,7 @@ export function specProblems(
       problems.push({
         node: n.id, where: "branching",
         message: `**${titleOf(spec, n.id)}** is never reached — no step goes to it. Give some step a "go to" that lands on it, or remove it.`,
+        neutral: `**${titleOf(spec, n.id)}** is never reached — no step goes to it. Give some step a route that lands on it, or remove it.`,
       });
   if (problems.length) return problems;
 
@@ -1236,6 +1276,7 @@ export function specAdvice(spec: GraphSpec): SpecProblem[] {
       advise({
         node: n.id, where: "steps",
         message: `${who(n.id)} is given nothing — its instructions name no field, so the agent will not be told the goal, the work item, or anything an earlier step produced. Insert a field into the instructions.`,
+        neutral: `${who(n.id)} is given nothing — its instructions name no field, so the agent will not be told the goal, the work item, or anything an earlier step produced. Name a field in the instructions as \`{{context.<field>}}\`.`,
       });
 
     // A STEP THAT OVERWRITES A LAUNCH INPUT. Legal, and almost never meant: the value you typed
@@ -1260,6 +1301,7 @@ export function specAdvice(spec: GraphSpec): SpecProblem[] {
       advise({
         node: e.from, where: "branching",
         message: `${who(e.from)} goes this way only when \`${predicateLabel(e.when)}\`, and \`${e.when.key}\` is free text — nothing tells the agent to answer in those words, so the row may never fire. Make \`${e.when.key}\` "one of a few choices" and say the words in the step's instructions.`,
+        neutral: `${who(e.from)} goes this way only when \`${predicateLabel(e.when)}\`, and \`${e.when.key}\` is free text — nothing tells the agent to answer in those words, so the route may never fire. Make \`${e.when.key}\` a choice field and say the words in the step's instructions.`,
       });
 
     // A STEP WHOSE FALLBACK IS ITSELF. An unconditional self-edge is the weight-0 fallback, so
@@ -1269,6 +1311,7 @@ export function specAdvice(spec: GraphSpec): SpecProblem[] {
       advise({
         node: e.from, where: "branching",
         message: `${who(e.from)} has an "Otherwise" that goes back to itself, so whenever no other row matches it runs again with nothing changed, over and over. Send it somewhere else, or put a Wait step in between.`,
+        neutral: `${who(e.from)} has an unconditional route back to itself, so whenever no other route matches it runs again with nothing changed, over and over. Send it somewhere else, or put a Wait step in between.`,
       });
   }
 
@@ -1285,6 +1328,7 @@ export function specAdvice(spec: GraphSpec): SpecProblem[] {
         advise({
           node: n.id, where: "branching",
           message: `${who(n.id)} goes this way only when \`${predicateLabel(b)}\`, but the row above it (\`${predicateLabel(a)}\`) already catches everything that would match, so it never fires. Move it above that row, or remove it.`,
+          neutral: `${who(n.id)} goes this way only when \`${predicateLabel(b)}\`, but an earlier route (\`${predicateLabel(a)}\`) already catches everything that would match, so it never fires. Move it before that route, or remove it.`,
         });
     });
   }
@@ -1818,7 +1862,8 @@ export type MaterialiseBodies = (
 
 /**
  * Every BLOCKING problem with an agent's `graph.draft` — `{ spec, prompts, based_on, notes }` —
- * as the sentences the repair turn and the park quote; empty means publish it. Never throws: the
+ * as the sentences the repair turn and the park quote (HOW-134: each problem's NEUTRAL sentence —
+ * the drafter has no builder pane to open); empty means publish it. Never throws: the
  * value is untrusted model output.
  *
  * Order is deterministic (shape, copies, name, specProblems, draft rules) and EVERY problem is
@@ -1861,19 +1906,19 @@ export function checkGraphDraft(value: unknown, catalog: GraphsCatalog, material
   const known = [...new Set(catalog.graphs.flatMap((g) => g.promptIds))];
   const resolved = resolveDraftBodies(prompts, known);
   let texts: Record<string, string> | undefined;
-  if (!resolved.ok) out.push(...resolved.problems.map((p) => p.message));
+  if (!resolved.ok) out.push(...resolved.problems.map(neutralSentence));
   else {
     const m = materialise(resolved.bodies);
     if (m.ok) texts = m.texts;
     else out.push(m.error);
   }
   const taken = nameTakenProblem(spec.name, catalog.takenNames);
-  if (taken) out.push(taken.message);
+  if (taken) out.push(neutralSentence(taken));
   const structural = texts
     ? specProblems(spec, { bodies: texts, copiedReads: resolved.ok ? copiedReadsOf(resolved.bodies, base) : {} })
     : specProblems(spec, { knownPrompts: Object.keys(prompts) });
-  out.push(...structural.filter(isBlocking).map((p) => p.message));
-  out.push(...draftRuleProblems(spec, base, resolved.ok ? { bodies: resolved.bodies } : {}).filter(isBlocking).map((p) => p.message));
+  out.push(...structural.filter(isBlocking).map(neutralSentence));
+  out.push(...draftRuleProblems(spec, base, resolved.ok ? { bodies: resolved.bodies } : {}).filter(isBlocking).map(neutralSentence));
   return out;
 }
 

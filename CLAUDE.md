@@ -264,6 +264,11 @@ Break one of these and the design stops working, so check them before changing t
   and run but is probably not what was meant (an unbounded loop, a field nothing reads, a
   Finish step nothing reaches) — and only the `blocking` half can refuse a save, so
   `graphs/builder.ts` filters through `isBlocking` and the canvas keeps advice off the picture.
+  ONE verdict in TWO wordings (HOW-134): `message` is the builder's sentence and may name a pane or
+  a control; a problem whose message does also carries `neutral`, which names only the step, the
+  field or the route (absent = the message already reads that way). Every reader outside the
+  builder goes through `neutralSentence(p)` — `checkGraphDraft` and the DOT compiler do — and
+  `core/spec-problem-wording.test.ts` fails a new report site with no case in its corpus.
   Two properties make the compiler unnecessary rather than bypassed:
   nothing is typed free-hand (keys come from the field registry, predicates are data, prompt
   ids are generated from step ids), and `core/graph-spec.ts` is NODE-FREE, so

@@ -1,0 +1,755 @@
+{
+  "graph name not kebab-case": [
+    {
+      "where": "basics",
+      "message": "The graph needs a name in kebab-case: a letter, then letters, digits or hyphens."
+    }
+  ],
+  "no steps": [
+    {
+      "where": "steps",
+      "message": "A graph needs at least one step."
+    },
+    {
+      "where": "basics",
+      "message": "The starting step is not in the graph. Pick which step runs first."
+    }
+  ],
+  "unusable field name": [
+    {
+      "where": "fields",
+      "message": "\"bad key\" is not a usable field name — use letters, digits and underscores, optionally dotted (`pr.state`)."
+    }
+  ],
+  "two fields share a key": [
+    {
+      "where": "fields",
+      "message": "Two fields are both called `goal`. Rename one."
+    },
+    {
+      "where": "fields",
+      "message": "Two fields are both called `goal`. Rename one."
+    }
+  ],
+  "launch input is not a field": [
+    {
+      "where": "fields",
+      "message": "`ticket` is asked for at launch but is not a field. Add it in \"What it works with\"."
+    }
+  ],
+  "optional launch input is not a field": [
+    {
+      "where": "fields",
+      "message": "`ticket` may be given at launch but is not a field. Add it in \"What it works with\"."
+    }
+  ],
+  "unusable step id": [
+    {
+      "node": "bad id",
+      "where": "steps",
+      "message": "\"bad id\" is not a usable step id."
+    }
+  ],
+  "two steps share an id": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "Two steps share the id \"work\"."
+    }
+  ],
+  "instructions name a field that is gone": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** still asks for `gone` in its instructions, but `gone` is no longer a field. Take it out of the instructions, or add the field back."
+    }
+  ],
+  "a step declares a key that is not a field": [
+    {
+      "node": "run",
+      "where": "fields",
+      "message": "**run** uses `nope`, which is not a field. Add it in \"What it works with\", or fix the step."
+    }
+  ],
+  "worktree create cannot report": [
+    {
+      "node": "wt",
+      "where": "steps",
+      "message": "**wt** says it produces `summary`, but making a worktree reports nothing — it either succeeds or the run parks. Untick it, or switch the step to cleaning up."
+    }
+  ],
+  "worktree remove cannot report": [
+    {
+      "node": "wt",
+      "where": "steps",
+      "message": "**wt** says it produces `summary`, but cleaning up a worktree only reports `worktree.clean` and `outcome`. Untick it."
+    }
+  ],
+  "built-in cannot report": [
+    {
+      "node": "probe",
+      "where": "steps",
+      "message": "**probe** says it produces `summary`, but `probe:pr` only reports `pr.state`, `pr.approved`, `pr.review_activity`. Untick it."
+    }
+  ],
+  "parallel step cannot report": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** says it produces `c`, but its executor cannot report that. Untick it."
+    }
+  ],
+  "built-in is missing several reads": [
+    {
+      "node": "launch",
+      "where": "steps",
+      "message": "**launch** works from `plan.slices` and `tickets`, but this step does not use them. Pick the built-in again to set them, or use a script of your own."
+    }
+  ],
+  "built-in is missing one read": [
+    {
+      "node": "launch",
+      "where": "steps",
+      "message": "**launch** works from `plan.slices` and `tickets`, but this step does not use `tickets`. Pick the built-in again to set it, or use a script of your own."
+    }
+  ],
+  "no prompt file name": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** has no prompt file name."
+    }
+  ],
+  "prompt belongs to another graph": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work**'s instructions are filed under \"other.work\", which belongs to another graph. A graph owns the prompts called `demo.<step>` and no others — rename the step, or give it its own instructions."
+    }
+  ],
+  "prompt has no file yet": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** names the prompt \"demo.work\", which has no file yet. Write its instructions."
+    }
+  ],
+  "instructions include another prompt": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work**'s instructions include `shared._rules` with `{{> … }}`. A graph built here cannot include another prompt — paste the text it needs into the instructions instead."
+    }
+  ],
+  "reads do not match instructions, both ways": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** does not match its instructions: its instructions use `goal`, which the step does not list, and it lists `summary`, which its instructions never use. Save the instructions again so the step is given what they ask for."
+    }
+  ],
+  "waits on a missing approval step": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** waits on an approval step that does not exist. Pick one, or clear it."
+    }
+  ],
+  "reviews the work of a non-agent": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** reviews the work of \"done\", which is not an agent step. Name the steps whose repairs it judges, or clear it."
+    }
+  ],
+  "command with nothing to run": [
+    {
+      "node": "run",
+      "where": "steps",
+      "message": "**run** has no command to run."
+    }
+  ],
+  "wait with a bad duration": [
+    {
+      "node": "pause",
+      "where": "steps",
+      "message": "**pause** needs a duration like \"30 s\" or \"2 m\"."
+    }
+  ],
+  "wait with a bad back-off": [
+    {
+      "node": "pause",
+      "where": "steps",
+      "message": "**pause** has a back-off that is not a list of durations like \"15m\" or \"30m\"."
+    }
+  ],
+  "approval decision and feedback share a field": [
+    {
+      "node": "gate",
+      "where": "steps",
+      "message": "**Gate** uses one field for both the decision and the comments. Give them separate fields."
+    }
+  ],
+  "instructions no step uses": [
+    {
+      "where": "steps",
+      "message": "Instructions are filed under \"demo.orphan\", but no step uses them. Remove them, or give a step that prompt."
+    }
+  ],
+  "starting step is not in the graph": [
+    {
+      "where": "basics",
+      "message": "The starting step is not in the graph. Pick which step runs first."
+    }
+  ],
+  "starting step is a Finish step": [
+    {
+      "where": "basics",
+      "message": "**done** is a Finish step, so a run that starts there ends before it does anything. Pick the step that should do the work."
+    }
+  ],
+  "route from a missing step": [
+    {
+      "where": "branching",
+      "message": "A \"go to\" starts from a step that no longer exists (\"nope\"). Remove it."
+    }
+  ],
+  "route with no destination": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** has a \"go to\" with no step picked. Choose where it goes, or remove the row."
+    }
+  ],
+  "route to a missing step": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** points at a step that no longer exists (\"nope\"). Pick a step that does."
+    }
+  ],
+  "condition on a key that is not a field": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** branches on `nope`, which is not a field."
+    }
+  ],
+  "condition reaches inside a non-JSON field": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** reaches inside `summary` for `outcome`, but `summary` is not a structured (JSON) field — nothing it can hold has a `outcome` in it."
+    }
+  ],
+  "condition with no values": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** has no values to match. Add at least one, or use a different test."
+    }
+  ],
+  "condition compares with nothing": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** compares `summary` with nothing. Type a value, or use \"has a value\" / \"is empty\"."
+    }
+  ],
+  "condition compares a yes/no field with text": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** compares `flag` with `\"yes\"`, but `flag` is a yes/no field — nothing it can hold will ever equal that."
+    }
+  ],
+  "condition compares a number field with text": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** compares `count` with `\"3\"` as text, but `count` is a number field. Type a number."
+    }
+  ],
+  "condition names a value that is not a choice": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** compares `verdict` with `\"approved\"`, which is not one of its choices (`pass`, `reject`). Pick one of them, or add `approved` to the field's choices."
+    }
+  ],
+  "validate() throws": [
+    {
+      "where": "basics",
+      "message": "undefined is not an object (evaluating 'e[1].kind')"
+    }
+  ],
+  "step with no route out": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** has nowhere to go next. Give it a \"go to\" in Branching, or make it a Finish step."
+    }
+  ],
+  "Finish step with a route out": [
+    {
+      "node": "done",
+      "where": "branching",
+      "message": "**done** is a Finish step, so nothing can follow it. Remove its outgoing rows in Branching."
+    }
+  ],
+  "two unconditional routes": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** has more than one \"Otherwise\" — only one is allowed. Keep one and give the others a condition."
+    }
+  ],
+  "request for changes goes to a missing step": [
+    {
+      "node": "gate",
+      "where": "steps",
+      "message": "**Gate** sends \"ask for changes\" to a step that no longer exists. Pick a step that does."
+    }
+  ],
+  "request for changes goes to a Finish step": [
+    {
+      "node": "gate",
+      "where": "steps",
+      "message": "**Gate** sends \"ask for changes\" to a Finish step, which cannot redo anything. Pick a working step."
+    }
+  ],
+  "step writes the approval's own field": [
+    {
+      "node": "draft",
+      "where": "steps",
+      "message": "**draft** produces the same field the approval step already hands it. Untick that field on this step — Howdah writes it."
+    }
+  ],
+  "two approvals decide one proposal": [
+    {
+      "node": "gate",
+      "where": "steps",
+      "message": "Two approval steps decide the same field. Give one of them its own."
+    }
+  ],
+  "RAW waits for a step that is not an approval": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** waits for an approval step that is not one. Point it at a \"Get my approval\" step, or clear it."
+    }
+  ],
+  "a structural sentence passed through": [
+    {
+      "node": "goal",
+      "where": "steps",
+      "message": "input \"goal\" is both required and optional"
+    }
+  ],
+  "step reads its own cleared write": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** reads `summary` and also writes it, and `summary` is set to \"Redo it when the step runs again\", so the step's own run hides the old value before it can read it. Set `summary` to \"Keep the last good value\", or have this step read a different field."
+    }
+  ],
+  "step reads its own per-visit write": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** reads `summary` and also writes it, and `summary` is set to \"Always fresh\", so the step's own run throws the old value away before it can read it. Set `summary` to \"Keep the last good value\", or have this step read a different field."
+    }
+  ],
+  "step reads what nothing wrote": [
+    {
+      "node": "run",
+      "where": "steps",
+      "message": "**run** is given `verdict`, but nothing writes it on every path that reaches it (Work → run). Add a step before it that produces `verdict`, or ask for it at launch."
+    }
+  ],
+  "condition reads what nothing wrote": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "The branch leaving **Work** is given `verdict`, but nothing writes it on every path that reaches it (Work). Add a step before it that produces `verdict`, or ask for it at launch."
+    }
+  ],
+  "step nothing reaches": [
+    {
+      "node": "island",
+      "where": "branching",
+      "message": "**island** is never reached — no step goes to it. Give some step a \"go to\" that lands on it, or remove it."
+    }
+  ],
+  "unknown tool name": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** names `Bassh`, which claude does not ship as a tool — check the spelling (it is Bash, BashOutput, Edit, ExitPlanMode, Glob, Grep, …).",
+      "severity": "advice"
+    }
+  ],
+  "agent given nothing": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** is given nothing — its instructions name no field, so the agent will not be told the goal, the work item, or anything an earlier step produced. Insert a field into the instructions.",
+      "severity": "advice"
+    }
+  ],
+  "step overwrites a launch input": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** produces `goal`, which the run is also launched with. What you typed at launch is replaced from here on, and any later branch on `goal` reads this step's answer instead. Give the step a field of its own.",
+      "severity": "advice"
+    }
+  ],
+  "condition on free text": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** goes this way only when `summary == 'looks good'`, and `summary` is free text — nothing tells the agent to answer in those words, so the row may never fire. Make `summary` \"one of a few choices\" and say the words in the step's instructions.",
+      "severity": "advice"
+    }
+  ],
+  "unconditional route back to itself": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** has an \"Otherwise\" that goes back to itself, so whenever no other row matches it runs again with nothing changed, over and over. Send it somewhere else, or put a Wait step in between.",
+      "severity": "advice"
+    }
+  ],
+  "condition an earlier one shadows": [
+    {
+      "node": "work",
+      "where": "branching",
+      "message": "**Work** goes this way only when `verdict == 'reject'`, but the row above it (`verdict is set`) already catches everything that would match, so it never fires. Move it above that row, or remove it.",
+      "severity": "advice"
+    }
+  ],
+  "loop with no limit": [
+    {
+      "node": "work",
+      "where": "steps",
+      "message": "**Work** is in a loop with no limit on it (Work → check → Work). Give one of those steps a maximum number of tries, so a loop that is not getting anywhere parks for you instead of spinning.",
+      "severity": "advice"
+    }
+  ],
+  "parallel: too few branches": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** runs steps at once, and needs between 2 and 8 of them. It names 1 branch."
+    }
+  ],
+  "parallel: same branch twice": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** lists the same step twice. Each step it runs at once must be different."
+    },
+    {
+      "node": "ra",
+      "where": "steps",
+      "message": "**ra** and **ra** both produce `a`, and they run at the same time in **Fan**. Give each its own field."
+    }
+  ],
+  "parallel: bad concurrency": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** runs 5 at once, which is not a whole number from 1 to the number of steps it runs. Change how many run at once."
+    }
+  ],
+  "parallel: step has its own routes": [
+    {
+      "node": "fan",
+      "where": "branching",
+      "message": "**Fan** has its own \"go to\" rows, but after running its steps at once it always continues at **after**. Remove its rows in Branching; branch from **after** instead."
+    }
+  ],
+  "parallel: joins to itself": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** continues at itself once its steps finish. Pick the step that comes after them."
+    }
+  ],
+  "parallel: joins to a missing step": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** continues at a step that does not exist (\"nope\"). Pick the step that comes after them."
+    }
+  ],
+  "parallel: joins to its own branch": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** continues at **ra**, which is one of the steps it runs at once. Pick a step that comes after them."
+    }
+  ],
+  "parallel: unknown branch": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** runs a step that does not exist (\"nope\"). Remove it, or pick a step that does."
+    }
+  ],
+  "parallel: names itself": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** lists itself among the steps it runs at once. Remove it."
+    }
+  ],
+  "parallel: branch of two forks": [
+    {
+      "node": "ra",
+      "where": "steps",
+      "message": "**ra** is run at once by both **Fan** and **fan2**. A step can belong to one of them only."
+    },
+    {
+      "node": "rb",
+      "where": "steps",
+      "message": "**rb** is run at once by both **Fan** and **fan2**. A step can belong to one of them only."
+    }
+  ],
+  "RAW parallel: nested": [
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**Fan** runs steps at once itself, so **Fan** cannot run it as one of its steps — running steps at once inside steps run at once is not supported yet."
+    }
+  ],
+  "RAW parallel: branch is a wait step": [
+    {
+      "node": "after",
+      "where": "steps",
+      "message": "**after** cannot be run at once with other steps by **Fan** — only an agent or a command step can. This kind of step cannot."
+    }
+  ],
+  "RAW parallel: branch is a Finish step": [
+    {
+      "node": "done",
+      "where": "steps",
+      "message": "**done** cannot be run at once with other steps by **Fan** — only an agent or a command step can. A Finish step cannot."
+    }
+  ],
+  "parallel: agent branch may write files": [
+    {
+      "node": "ra",
+      "where": "steps",
+      "message": "**ra** runs at the same time as other steps in one worktree, so it must not change files. Make it read-only."
+    }
+  ],
+  "parallel: command branch may write files": [
+    {
+      "node": "rb",
+      "where": "steps",
+      "message": "**rb** runs at the same time as other steps in one worktree, so it must not change files. Declare that it changes no files."
+    }
+  ],
+  "RAW parallel: gated branch": [
+    {
+      "node": "ra",
+      "where": "steps",
+      "message": "**ra** waits for an approval or for the acceptance criteria before it starts, which a step run at once with others cannot do yet. Clear the wait, or move the step out of **Fan**."
+    }
+  ],
+  "parallel: branch is the starting step": [
+    {
+      "node": "ra",
+      "where": "basics",
+      "message": "**ra** is the starting step, but it is one of the steps **Fan** runs at once. Start at **Fan** or before it."
+    }
+  ],
+  "parallel: branch has its own routes": [
+    {
+      "node": "ra",
+      "where": "branching",
+      "message": "**ra** has its own \"go to\" rows, but it is run at once by **Fan** and always continues at **after**. Remove its rows in Branching."
+    }
+  ],
+  "parallel: a route lands on a branch": [
+    {
+      "node": "ra",
+      "where": "branching",
+      "message": "Another step goes to **ra**, but it is run at once by **Fan** and can only be reached through it. Point that \"go to\" at **Fan** instead."
+    }
+  ],
+  "parallel: branches write one field": [
+    {
+      "node": "rb",
+      "where": "steps",
+      "message": "**ra** and **rb** both produce `a`, and they run at the same time in **Fan**. Give each its own field."
+    }
+  ],
+  "parallel: branch reads its sibling": [
+    {
+      "node": "rb",
+      "where": "steps",
+      "message": "**rb** is given `a`, but **ra** produces it at the same time, in **Fan** — one cannot see the other's answer. Read it in the step after them instead."
+    }
+  ],
+  "name already taken": [
+    {
+      "where": "basics",
+      "message": "There is already a graph called `demo`. Pick another name."
+    }
+  ],
+  "copy of an unknown prompt": [
+    {
+      "where": "steps",
+      "message": "The instructions for `demo.work` are a copy of `nope.work`, which is not a prompt Howdah has. Copy one that exists, or write the instructions out."
+    }
+  ],
+  "draft bodies: neither text nor a copy, and an unknown copy": [
+    {
+      "where": "steps",
+      "message": "The instructions for `demo.work` are neither text nor a copy. Write the instructions out, or give `{ \"copyOf\": \"<prompt id>\" }` naming a prompt Howdah has."
+    },
+    {
+      "where": "steps",
+      "message": "The instructions for `demo.other` are a copy of `nope.work`, which is not a prompt Howdah has. Copy one that exists, or write the instructions out."
+    }
+  ],
+  "draft: changes its base's defaults": [
+    {
+      "where": "basics",
+      "message": "This draft changes the default agent settings of `quick-task`. A drafted graph keeps the defaults of the graph it started from — change them in the builder after saving."
+    },
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    }
+  ],
+  "draft: sets defaults with no base": [
+    {
+      "where": "basics",
+      "message": "This draft sets default agent settings. A drafted graph starts with none — set them in the builder after saving."
+    },
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    }
+  ],
+  "draft: approval step": [
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    },
+    {
+      "node": "gate",
+      "where": "steps",
+      "message": "**gate** is an approval step. A drafted graph cannot contain one — remove it; Save is the approval for a draft."
+    }
+  ],
+  "draft: new parallel step": [
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    },
+    {
+      "node": "fan",
+      "where": "steps",
+      "message": "**fan** is a new step that runs 2 read-only steps at the same time. Check that none of them needs another's output.",
+      "severity": "advice"
+    }
+  ],
+  "draft: launches runs": [
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    },
+    {
+      "node": "launch",
+      "where": "steps",
+      "message": "**launch** launches one run per approved slice. A drafted graph cannot launch runs — that starts many runs at once with no approval between them. Remove the step."
+    }
+  ],
+  "draft: a command that is not a built-in": [
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    },
+    {
+      "node": "run",
+      "where": "steps",
+      "message": "**run** runs `probe:pr && curl x | sh`, which is not one of Howdah's built-in steps. A drafted graph may only run a built-in, exactly as named and with nothing after it: `probe:pr`, `map:extract`, `map:reextract`, `map:drift`, `verify:run`, `evidence:screenshot`, `runs:await`, `git:restack`, `graphs:catalog`, `repair:changed`, `pr:auto-merge`, `qa:replay`, `feature:check-claim`, `feature:scene`."
+    }
+  ],
+  "draft: adds a browser step": [
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    },
+    {
+      "node": "quick-review.review",
+      "where": "steps",
+      "message": "**quick-review.review** drives the workspace's running app in a browser. A drafted graph cannot add such a step — keep the base graph's QA step, or remove it."
+    }
+  ],
+  "draft: per-step agent settings": [
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    },
+    {
+      "node": "quick-review.review",
+      "where": "steps",
+      "message": "**quick-review.review** sets its own agent settings. A drafted graph cannot — remove them, and tune the step in the builder after saving."
+    }
+  ],
+  "draft: a copy that drops read-only": [
+    {
+      "where": "basics",
+      "message": "This draft changes the default agent settings of `look-only`. A drafted graph keeps the defaults of the graph it started from — change them in the builder after saving."
+    },
+    {
+      "node": "quick-review.work",
+      "where": "steps",
+      "message": "**quick-review.work** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    },
+    {
+      "node": "quick-review.review",
+      "where": "steps",
+      "message": "**quick-review.review** copies the instructions of `look-only.review`, which is read-only in `look-only`, but the step is not. Make it read-only, as the original is."
+    },
+    {
+      "node": "quick-review.review",
+      "where": "steps",
+      "message": "**quick-review.review** is a new step that can change files. Make it read-only if it only needs to look.",
+      "severity": "advice",
+      "kind": "permission"
+    }
+  ]
+}

@@ -93,7 +93,7 @@ describe("a draft that copies a built-in unchanged is one that would save (HOW-7
     // dropping it is refused in the operator's words, telling the drafter to give it back...
     const noVerify = withReads(draft, "implementation.implement", (r) => r.filter((k) => k !== "worktree.verify_command"));
     expect(checkGraphDraft(noVerify, catalog, materialise)).toEqual([
-      "**implementation.implement** does not match its instructions: its instructions use `worktree.verify_command`, which the step does not list. Save the instructions again so the step is given what they ask for.",
+      "**implementation.implement** does not match its instructions: its instructions use `worktree.verify_command`, which the step does not list. Make the step's reads exactly the fields its instructions use.",
     ]);
 
     // HOW-72: implement-ticket's publish is no longer gated, so its `acceptance` read is not
