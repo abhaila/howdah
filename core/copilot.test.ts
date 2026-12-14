@@ -235,3 +235,63 @@ describe("HOW-130: levels in the history (D5) and the answer a turn is checked a
     expect(foldCopilotHistory([gen(1, [started(), turn(1, "Q1", "diagnostic"), answer(1, "skip")])]).answered).toBe(false);
   });
 });
+
+describe("HOW-131 (B2): a sketch only after Show me, a decision on the answer it settles, and a drawing that earns nothing", () => {
+  const good = { question: "Does this sketch say what you meant?", about: ["box-1"], kind: "follow-up", levels: [] };
+  const ghost = { boxes: [{ id: "g1", label: "Retry queue" }], arrows: [{ from: "box-1", to: "g1" }] };
+  const reads = (answer: unknown) => ({
+    "feature.scene": { element_ids: ["box-1", "arrow-1"], slugs: ["billing"] },
+    "copilot.history": { levels: {}, exchanges: [], skipped: [], answered: true, asked_kinds: [] },
+    "copilot.answer": answer,
+  });
+  const check = (t: Record<string, unknown>, answer: unknown) => copilotTurnProblem({ "copilot.turn": { ...good, ...t }, "copilot.question": good.question }, reads(answer));
+
+  test("CP-8: a ghost is accepted on the turn that answers Show me, and refused on any other", () => {
+    expect(check({ ghost }, { kind: "show-me", typed: "", drawn: "" })).toBeNull();
+    expect(check({ ghost }, { kind: "answer", typed: "show me", drawn: "" })).toContain("only when the operator's last reply was Show me");
+    expect(check({ ghost }, { kind: "skip", typed: "", drawn: "" })).toContain("only when");
+    expect(check({ ghost }, null)).toContain("only when");
+    expect(check({ ghost: { boxes: [{ id: "g1", label: "x" }], arrows: [{ from: "box-9", to: "g1" }] } }, { kind: "show-me", typed: "", drawn: "" })).toContain("arrows[0].from must be an element id");
+    // without the reads that check it, a ghost fails closed
+    expect(copilotTurnProblem({ "copilot.turn": { ...good, ghost }, "copilot.question": good.question }, {})).toContain("copilot.turn.ghost");
+  });
+
+  test("asCopilotTurn keeps a well-formed ghost and drops anything else", () => {
+    expect(asCopilotTurn({ ...good, ghost })!.ghost).toEqual(ghost);
+    expect(asCopilotTurn({ ...good, ghost: "a box" })!.ghost).toBeUndefined();
+  });
+
+  test("CP-7: a drawing never earns a level — a quote found only in the drawn part is refused, and nothing typed admits none", () => {
+    const drew = { kind: "answer", typed: "", drawn: "added box Retry queue" };
+    expect(check({ levels: [{ slug: "billing", level: 1, quote: "Retry queue" }] }, drew)).not.toBeNull();
+    expect(check({ levels: [{ slug: "billing", level: 1, quote: "added box" }] }, { kind: "answer", typed: "it retries", drawn: "added box Retry queue" })).not.toBeNull();
+    expect(check({ levels: [] }, drew)).toBeNull();
+    // the typed part of the same answer still earns one
+    expect(check({ levels: [{ slug: "billing", level: 1, quote: "it retries" }] }, { kind: "answer", typed: "it retries", drawn: "added box Retry queue" })).toBeNull();
+  });
+
+  const turnWith = (visit: number, question: string, extra: Record<string, unknown>) =>
+    ev({ type: "node-finished", node: "copilot.turn", visit, status: "succeeded", writes: { "copilot.turn": { question, about: [], kind: "follow-up", levels: [], ...extra }, "copilot.question": question } });
+
+  test("CP-9: a turn's decision lands on the exchange before it, when that one was answered", () => {
+    const h = foldCopilotHistory([gen(1, [
+      started(), scene(1, "a".repeat(64)), turn(1, "Q1"), park(1, "Q1"), answer(1, "answer", "Slack only when urgent"),
+      turnWith(2, "Q2", { decision: "Slack only for urgent items" }), park(2, "Q2"), answer(2, "skip"),
+      turnWith(3, "Q3", { decision: "nothing was said" }), park(3, "Q3"),
+    ])]);
+    expect(h.exchanges.map((x) => x.decision)).toEqual(["Slack only for urgent items", undefined, undefined]);
+  });
+
+  test("CP-9: across a generation opened with the answer, and for an answer that was a drawing", () => {
+    const h = foldCopilotHistory([
+      gen(1, [started(), scene(1, "a".repeat(64)), turn(1, "Q1"), park(1, "Q1")]),
+      gen(2, [started({ opening_answer: JSON.stringify({ kind: "answer", typed: "", drawn: "added box Retry queue" }) }), scene(1, "b".repeat(64)), turnWith(1, "Q2", { decision: "Failed sends are retried" }), park(1, "Q2")]),
+    ]);
+    expect(h.exchanges[0]).toMatchObject({ generation: 1, decision: "Failed sends are retried", answer: { drawn: "added box Retry queue" } });
+  });
+
+  test("CP-8: an exchange carries the sketch its turn drew", () => {
+    const h = foldCopilotHistory([gen(1, [started(), scene(1, "a".repeat(64)), turn(1, "Q1"), park(1, "Q1"), answer(1, "show-me"), turnWith(2, "Q2", { ghost }), park(2, "Q2")])]);
+    expect(h.exchanges.map((x) => x.ghost)).toEqual([undefined, ghost]);
+  });
+});

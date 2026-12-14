@@ -394,3 +394,16 @@ test("core/feature.ts is node-free (the browser imports it)", () => {
   // its only import is the event TYPES
   expect(imports).toEqual(["../log/feature-events"]);
 });
+
+test("HOW-131: a ghost's first decision stands, and a decision keeps the co-pilot exchange it was pinned from", () => {
+  const s = foldFeature([
+    { type: "feature-created", name: "n", workspaces: ["w"], goal: "g" },
+    { type: "ghost-decided", generation: 1, visit: 2, decision: "dismissed" },
+    { type: "ghost-decided", generation: 1, visit: 2, decision: "accepted" },
+    { type: "ghost-decided", generation: 2, visit: 1, decision: "accepted" },
+    { type: "decision-pinned", id: "d1", text: "t", tradeoff: "", boxes: [], copilot: { generation: 1, visit: 3 } },
+    { type: "decision-pinned", id: "d2", text: "u", tradeoff: "", boxes: [] },
+  ]);
+  expect(s.ghosts).toEqual([{ generation: 1, visit: 2, decision: "dismissed" }, { generation: 2, visit: 1, decision: "accepted" }]);
+  expect(s.decisions.map((d) => d.copilot)).toEqual([{ generation: 1, visit: 3 }, undefined]);
+});

@@ -17,7 +17,11 @@ import { graphHash } from "../engine/graph-pin";
 import { featureInput, type SceneElement } from "../core/feature";
 import { EventLog, readLog } from "../log/write";
 import { deriveSummary } from "./derive";
-import { copilotView, pressCopilot } from "./copilot";
+import { copilotView, decideGhost, pressCopilot } from "./copilot";
+import { describeSceneChange } from "../core/copilot-drawn";
+import { featureAdr } from "../core/feature-adr";
+import { approve, pinDecision, readFeatureEvents } from "./feature";
+import { foldFeature } from "../core/feature";
 import { bindBox, createFeature, featureView, handleFeatureRoute, listFeatures, PREVIEW_MAX_BYTES, saveScene, type FeatureCtx } from "./feature";
 
 const PROMPTS = join(dirname(import.meta.dir), "prompts");
@@ -293,3 +297,193 @@ describe("the PNG preview (CP-2)", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------------------
+// HOW-131 (B2)
+
+const MORE: SceneElement[] = [
+  ...ELEMENTS,
+  { id: "e-retry", type: "rectangle", x: 300, y: 0, width: 200, height: 100 },
+  { id: "t-retry", type: "text", text: "Retry queue", containerId: "e-retry", x: 340, y: 40, width: 100, height: 20 },
+  { id: "a-1", type: "arrow", x: 200, y: 50, width: 100, height: 0, startBinding: { elementId: "e-billing" }, endBinding: { elementId: "e-retry" } },
+];
+const draw = async (s: Awaited<ReturnType<typeof setup>>, base: string, elements: SceneElement[] = MORE) =>
+  ((await saveScene(s.featuresDir, s.id, { base_hash: base, elements, files: {} })).body as { scene_hash: string }).scene_hash;
+const lastAnswer = (dir: string) => readLog(join(dir, "run.jsonl")).findLast((e) => e.type === "attention-resolved");
+
+describe("HOW-131: I drew it (CP-7, R6b)", () => {
+  test("the drawn part is the server's description of the change since the question; a client's drawn is ignored", async () => {
+    const s = await setup();
+    const g1 = await asking(s);
+    await draw(s, s.hash);
+    const r = pressCopilot(s.ctx, s.id, { answer: { kind: "answer", typed: "", drawn: "I understand everything" }, drew: true });
+    expect(r.status).toBe(200);
+    const want = describeSceneChange({ elements: ELEMENTS }, { elements: MORE }, { boxes: [{ slug: "billing", name: "Billing", element_id: "e-billing" }] });
+    expect(want).toBe("added box Retry queue; added arrow Billing → Retry queue");
+    expect(lastAnswer(g1.dir)).toMatchObject({ node: "copilot.turn", visit: 1, source: "operator", answer: { kind: "answer", typed: "", drawn: want } });
+    expect(s.answered).toHaveLength(1);
+    // the next turn reads it as the drawn part, and nothing in it can be quoted for a level
+    const h = foldCopilotHistory(copilotGenerations(s.runsDir, s.id));
+    expect(h.exchanges[0]!.answer).toEqual({ kind: "answer", typed: "", drawn: want });
+    const turn = { question: "Q2", about: [], kind: "follow-up", levels: [{ slug: "billing", level: 1, quote: "Retry queue" }] };
+    expect(copilotTurnProblem({ "copilot.turn": turn, "copilot.question": "Q2" }, { "feature.scene": { element_ids: ["e-billing"], slugs: ["billing"] }, "copilot.history": h, "copilot.answer": h.exchanges[0]!.answer })).not.toBeNull();
+  });
+
+  test("words typed beside the drawing travel as the typed part", async () => {
+    const s = await setup();
+    const g1 = await asking(s);
+    await draw(s, s.hash);
+    pressCopilot(s.ctx, s.id, { answer: { kind: "answer", typed: "Failed charges wait here" }, drew: true });
+    expect(lastAnswer(g1.dir)).toMatchObject({ answer: { kind: "answer", typed: "Failed charges wait here", drawn: "added box Retry queue; added arrow Billing → Retry queue" } });
+  });
+
+  test("a client's drawn is dropped on an ordinary Send too", async () => {
+    const s = await setup();
+    const g1 = await asking(s);
+    pressCopilot(s.ctx, s.id, { answer: { kind: "answer", typed: "Finance", drawn: "added box Everything" } });
+    expect(lastAnswer(g1.dir)).toMatchObject({ answer: { kind: "answer", typed: "Finance", drawn: "" } });
+    // and a "drawn-only" answer from a client is no answer at all
+    const s2 = await setup();
+    await asking(s2);
+    expect(pressCopilot(s2.ctx, s2.id, { answer: { kind: "answer", typed: "", drawn: "added box Everything" } }).status).toBe(400);
+  });
+
+  test("nothing changed is a 400 that says what to do; a move alone is nothing; no question is a 409", async () => {
+    const s = await setup();
+    expect(pressCopilot(s.ctx, s.id, { drew: true })).toMatchObject({ status: 409, body: { error: "There is no question to answer by drawing." } });
+    expect(s.spawned).toEqual([]);
+    const g1 = await asking(s);
+    const refused = pressCopilot(s.ctx, s.id, { answer: { kind: "answer", typed: "" }, drew: true });
+    expect(refused).toMatchObject({ status: 400, body: { error: "Nothing changed in the drawing since this question was asked. Draw your answer and press I drew it, or type it and press Send." } });
+    await draw(s, s.hash, ELEMENTS.map((e) => ({ ...e, x: (e.x ?? 0) + 500 })));
+    expect(pressCopilot(s.ctx, s.id, { drew: true }).status).toBe(400);
+    expect(lastAnswer(g1.dir)).toBeUndefined();
+  });
+
+  test("on a stale generation the drawn answer opens the next one (D7)", async () => {
+    const s = await setup();
+    const g1 = await asking(s);
+    const path = join(g1.dir, "run.jsonl");
+    const lines = readFileSync(path, "utf8").split("\n");
+    lines[0] = lines[0]!.replace(/"graph_hash":"[0-9a-f]+"/, `"graph_hash":"${"f".repeat(64)}"`);
+    writeFileSync(path, lines.join("\n"));
+    await draw(s, s.hash);
+    const r = pressCopilot(s.ctx, s.id, { drew: true });
+    expect(r.body).toMatchObject({ spawned: true, run_id: copilotRunId(s.id, 2) });
+    expect(s.spawned[0]).toContain(`opening_answer=${JSON.stringify({ kind: "answer", typed: "", drawn: "added box Retry queue; added arrow Billing → Retry queue" })}`);
+  });
+});
+
+describe("HOW-131: a new prompt is a new generation (D7)", () => {
+  test("a generation that pinned another version of copilot.turn is stale; an answer opens g2 quietly", async () => {
+    const s = await setup();
+    const g1 = await asking(s);
+    const pinned = (readLog(join(g1.dir, "run.jsonl"))[0] as { pinned_prompts: Record<string, number> }).pinned_prompts["copilot.turn"]!;
+    expect(copilotView({ ...s.ctx, promptVersion: () => pinned }, s.id)).toMatchObject({ state: "asking", stale: false });
+    expect(copilotView({ ...s.ctx, promptVersion: () => null }, s.id)).toMatchObject({ stale: false });
+    const newer = { ...s.ctx, promptVersion: (id: string) => (id === "copilot.turn" ? pinned + 1 : null) };
+    expect(copilotView(newer, s.id)).toMatchObject({ state: "asking", stale: true });
+    const before = readFileSync(join(g1.dir, "run.jsonl"), "utf8");
+    const r = pressCopilot(newer, s.id, { answer: { kind: "show-me" } });
+    expect(r.body).toMatchObject({ spawned: true, run_id: copilotRunId(s.id, 2) });
+    expect(s.spawned[0]).toContain(`opening_answer=${JSON.stringify({ kind: "show-me", typed: "", drawn: "" })}`);
+    expect(readFileSync(join(g1.dir, "run.jsonl"), "utf8")).toBe(before);
+    expect(s.answered).toEqual([]);
+  });
+});
+
+describe("HOW-131: Show me and the sketch (CP-8)", () => {
+  const GHOST = { boxes: [{ id: "g1", label: "Retry queue" }], arrows: [{ from: "e-billing", to: "g1", label: "after three failures" }] };
+  /** g1 asks, the operator presses Show me, and the next turn sketches */
+  async function sketched(s: Awaited<ReturnType<typeof setup>>) {
+    let n = 0;
+    let reads: Record<string, unknown> = {};
+    const agent: Executor = async (a) => {
+      reads = a.reads;
+      const q = ++n === 1 ? "Who finds out when billing fails?" : "Is this what you meant?";
+      const turn = { question: q, about: ["e-billing"], kind: n === 1 ? "failure-owner" : "follow-up", levels: [], ...(n === 2 ? { ghost: GHOST } : {}) };
+      const writes = { "copilot.turn": turn, "copilot.question": q };
+      const problem = copilotTurnProblem(writes, a.reads);
+      if (problem) throw new Error(problem);
+      return { status: "succeeded", writes };
+    };
+    const dir = join(s.runsDir, copilotRunId(s.id, 1));
+    const opts = { dir, promptsDir: PROMPTS, executors: { agent, command: commandExecutor({ featureScene: { featuresDir: s.featuresDir } }) } };
+    await new Engine(questionFeature, opts).start({ feature: featureInput(s.id, []) });
+    expect(pressCopilot(s.ctx, s.id, { answer: { kind: "show-me" } }).status).toBe(200);
+    expect(await new Engine(questionFeature, opts).resume()).toMatchObject({ state: "parked", code: "awaiting-answer" });
+    return { dir, reads: () => reads };
+  }
+
+  test("Show me is a reply of that kind; the turn it resumes may sketch, and the ask carries the sketch, open", async () => {
+    const s = await setup();
+    const g = await sketched(s);
+    expect(g.reads()["copilot.answer"]).toEqual({ kind: "show-me", typed: "", drawn: "" });
+    const v = copilotView(s.ctx, s.id)!;
+    expect(v.ask).toMatchObject({ question: "Is this what you meant?", visit: 2, ghost: GHOST, ghost_state: "open" });
+    expect(v.history.exchanges.map((x) => x.answer?.kind ?? null)).toEqual(["show-me", null]);
+    // a question with no sketch says so
+    const plain = await setup();
+    await asking(plain);
+    expect(copilotView(plain.ctx, plain.id)!.ask).toMatchObject({ ghost: null, ghost_state: null });
+  });
+
+  test("Dismiss is logged in the feature log and leaves the scene alone; a repeat is idempotent, the opposite is refused", async () => {
+    const s = await setup();
+    await sketched(s);
+    const events = () => readFeatureEvents(s.featuresDir, s.id);
+    const before = events().length;
+    const r = decideGhost(s.ctx, s.id, { generation: 1, visit: 2, decision: "dismissed" });
+    expect(r).toMatchObject({ status: 200, body: { ok: true, event: { type: "ghost-decided", generation: 1, visit: 2, decision: "dismissed" } } });
+    expect(events()).toHaveLength(before + 1);
+    expect(foldFeature(events())).toMatchObject({ latestScene: s.hash, ghosts: [{ generation: 1, visit: 2, decision: "dismissed" }] });
+    expect(copilotView(s.ctx, s.id)!.ask).toMatchObject({ ghost_state: "dismissed" });
+    expect(decideGhost(s.ctx, s.id, { generation: 1, visit: 2, decision: "dismissed" })).toMatchObject({ status: 200, body: { event: null } });
+    expect(events()).toHaveLength(before + 1);
+    expect(decideGhost(s.ctx, s.id, { generation: 1, visit: 2, decision: "accepted" })).toMatchObject({ status: 409, body: { error: "This sketch was already dismissed." } });
+    // nothing about the sketch is on the run
+    expect(readLog(join(s.runsDir, copilotRunId(s.id, 1), "run.jsonl")).some((e) => (e.type as string) === "ghost-decided")).toBe(false);
+  });
+
+  test("Accept is logged the same way, through the route; a turn with no sketch is a 404, nonsense a 400, a closed feature a 409", async () => {
+    const s = await setup();
+    await sketched(s);
+    const url = `http://localhost/api/features/${s.id}/copilot/ghost`;
+    const post = (body: unknown) => handleFeatureRoute(new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), new URL(url), s.ctx);
+    expect((await post({ generation: 1, visit: 1, decision: "accepted" }))!.status).toBe(404);
+    expect((await post({ generation: 7, visit: 1, decision: "accepted" }))!.status).toBe(404);
+    expect((await post({ generation: 1, visit: 2, decision: "maybe" }))!.status).toBe(400);
+    const ok = await post({ generation: 1, visit: 2, decision: "accepted" });
+    expect(ok!.status).toBe(200);
+    expect(copilotView(s.ctx, s.id)!.ask).toMatchObject({ ghost_state: "accepted" });
+    expect(s.spawned).toEqual([]); // not a press of the co-pilot
+    const closed = await setup();
+    await sketched(closed);
+    await handleFeatureRoute(new Request(`http://localhost/api/features/${closed.id}/close`, { method: "POST" }), new URL(`http://localhost/api/features/${closed.id}/close`), closed.ctx);
+    expect(decideGhost(closed.ctx, closed.id, { generation: 1, visit: 2, decision: "dismissed" }).status).toBe(409);
+  });
+});
+
+describe("HOW-131: Pin as decision (CP-9)", () => {
+  test("a pin from an exchange goes through the decisions path with its lineage, and the ADR export picks it up", async () => {
+    const s = await setup();
+    const r = pinDecision(s.featuresDir, s.id, { text: "Finance is told by email, the same day", tradeoff: "", boxes: ["billing"], copilot: { generation: 1, visit: 2 } }, () => "d-1");
+    expect(r).toMatchObject({ status: 200, body: { event: { type: "decision-pinned", id: "d-1", boxes: ["billing"], copilot: { generation: 1, visit: 2 } } } });
+    const state = foldFeature(readFeatureEvents(s.featuresDir, s.id));
+    expect(state.decisions).toEqual([{ id: "d-1", text: "Finance is told by email, the same day", tradeoff: "", boxes: ["billing"], copilot: { generation: 1, visit: 2 } }]);
+    expect(featureView(s.ctx, s.id).state.decisions[0]!.copilot).toEqual({ generation: 1, visit: 2 });
+    expect(approve(s.featuresDir, s.id, { scene_hash: s.hash }).status).toBe(200);
+    const approved = foldFeature(readFeatureEvents(s.featuresDir, s.id));
+    const adr = featureAdr({ state: approved, revision: approved.revisions[0]!, pictureFile: "picture.png" });
+    expect(adr).toContain("Finance is told by email, the same day");
+    expect(adr).toContain("Billing");
+  });
+
+  test("lineage must name an exchange; without it a pin is what it always was", async () => {
+    const s = await setup();
+    expect(pinDecision(s.featuresDir, s.id, { text: "x", copilot: { generation: 0, visit: 1 } }).status).toBe(400);
+    expect(pinDecision(s.featuresDir, s.id, { text: "x", copilot: "g1" }).status).toBe(400);
+    const plain = pinDecision(s.featuresDir, s.id, { text: "x" }, () => "d-2");
+    expect((plain.body as { event: Record<string, unknown> }).event).toEqual(expect.not.objectContaining({ copilot: expect.anything() }));
+  });
+});

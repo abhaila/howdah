@@ -28,6 +28,12 @@
  *       second plan. `run_id` is deterministic (`feature--<id>--r<revision>`), and plan-feature's
  *       first step (`feature:check-claim`) reads this log for a claim naming its own id.
  *
+ * HOW-131 (co-pilot B2, docs/designs/feature-copilot.md CP-8, CP-9): `ghost-decided` records what
+ * the operator did with a co-pilot turn's sketch — the turn is named by its generation and visit,
+ * the first decision stands, and nothing about a ghost is ever in the scene or on the run.
+ * `decision-pinned.copilot` is lineage only: the exchange a decision was pinned from, so the panel
+ * reads "Pinned" from this log after a reload.
+ *
  * `feature-reopened` is added beside `feature-closed` so FCD-3's Closed row can offer Reopen
  * without editing history.
  */
@@ -46,6 +52,14 @@ export interface LinkRef {
   to: string;
 }
 
+/** a co-pilot turn, by the generation of its run and the copilot.turn visit that asked */
+export interface CopilotTurnRef {
+  generation: number;
+  visit: number;
+}
+
+export type GhostDecision = "accepted" | "dismissed";
+
 export type FeatureEvent =
   | { type: "feature-created"; name: string; workspaces: string[]; goal: string }
   | { type: "scene-saved"; scene_hash: string; base_hash: string | null; files: string[] }
@@ -54,7 +68,7 @@ export type FeatureEvent =
   | { type: "box-unbound"; slug: string }
   | { type: "link-bound"; element_id: string }
   | { type: "link-unbound"; element_id: string }
-  | { type: "decision-pinned"; id: string; text: string; tradeoff: string; boxes: string[] }
+  | { type: "decision-pinned"; id: string; text: string; tradeoff: string; boxes: string[]; copilot?: CopilotTurnRef }
   | { type: "decision-edited"; id: string; text?: string; tradeoff?: string; boxes?: string[] }
   | { type: "decision-removed"; id: string }
   /**
@@ -66,6 +80,7 @@ export type FeatureEvent =
   | { type: "feature-approved"; revision: number; scene_hash: string; boxes: BoxRef[]; links: LinkRef[] }
   | { type: "plan-launch-claimed"; revision: number; run_id: string }
   | { type: "plan-launched"; revision: number; run_id: string }
+  | ({ type: "ghost-decided"; decision: GhostDecision } & CopilotTurnRef)
   | { type: "feature-closed" }
   | { type: "feature-reopened" };
 

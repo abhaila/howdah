@@ -60,7 +60,7 @@ import { currentProposal, findDecision } from "../engine/slice-decision";
 import { parkSummary } from "../core/park-summary";
 import { deriveContextTable, deriveStatus } from "./derive";
 import { COPILOT_GRAPH, parseCopilotRunId } from "../core/copilot";
-import { copilotView, pressCopilot, type CopilotView } from "./copilot";
+import { copilotView, decideGhost, pressCopilot, type CopilotView } from "./copilot";
 import { flowViews, flowWorkspaces, runFlow, saveFlow, type FlowDeps, type FlowView } from "./feature-flows";
 import { QA_FLOW_GRAPH } from "../graphs/qa-flow";
 
@@ -297,7 +297,7 @@ type Decision = FeatureEvent | RouteResult;
 const isEvent = (d: Decision): d is FeatureEvent => "type" in d;
 
 /** Decide a write under the log lock: the closure sees the folded state and the latest scene. */
-function decide(featuresDir: string, id: string, build: (d: Decided) => Decision, opts: { allowClosed?: boolean } = {}): RouteResult {
+export function decide(featuresDir: string, id: string, build: (d: Decided) => Decision, opts: { allowClosed?: boolean } = {}): RouteResult {
   let out: RouteResult | null = null;
   const appended = featureLog(featuresDir, id).appendIf((events) => {
     const state = foldFeature(events);
@@ -381,14 +381,25 @@ const boxList = (v: unknown, state: FeatureState): string[] | RouteResult => {
   return unknown.length > 0 ? refusal(422, { error: `not bound: ${unknown.join(", ")}` }) : [...new Set(v as string[])];
 };
 
-/** POST /decisions {text, tradeoff, boxes}: pin a decision to bound boxes (FC-7) */
-export function pinDecision(featuresDir: string, id: string, body: { text?: unknown; tradeoff?: unknown; boxes?: unknown }, newId: () => string = () => `d-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`): RouteResult {
+/**
+ * POST /decisions {text, tradeoff, boxes, copilot?}: pin a decision to bound boxes (FC-7).
+ * HOW-131 (CP-9): `copilot: {generation, visit}` names the co-pilot exchange it was pinned from —
+ * lineage only, so the panel reads "Pinned" from the log instead of offering a second pin.
+ */
+export function pinDecision(featuresDir: string, id: string, body: { text?: unknown; tradeoff?: unknown; boxes?: unknown; copilot?: unknown }, newId: () => string = () => `d-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`): RouteResult {
   const t = text(body.text);
   if (!t) return refusal(400, { error: "a decision needs its text" });
+  let copilot: { generation: number; visit: number } | null = null;
+  if (body.copilot !== undefined && body.copilot !== null) {
+    const c = body.copilot as { generation?: unknown; visit?: unknown };
+    const positive = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+    if (typeof c !== "object" || !positive(c.generation) || !positive(c.visit)) return refusal(400, { error: "copilot must name an exchange: {generation, visit}" });
+    copilot = { generation: c.generation, visit: c.visit };
+  }
   return decide(featuresDir, id, ({ state }) => {
     const boxes = boxList(body.boxes, state);
     if (!Array.isArray(boxes)) return boxes;
-    return { type: "decision-pinned", id: newId(), text: t, tradeoff: text(body.tradeoff) ?? "", boxes };
+    return { type: "decision-pinned", id: newId(), text: t, tradeoff: text(body.tradeoff) ?? "", boxes, ...(copilot ? { copilot } : {}) };
   });
 }
 
@@ -621,6 +632,12 @@ export interface FeatureCtx {
    * record and wake the run, exactly as the reply route does (web/server.ts `wake`)
    */
   answered?: (runId: string, ask: { node: string; visit: number }) => void;
+  /**
+   * HOW-131 (D7): the current version of a prompt in this installation's prompt store, or null
+   * when it cannot be read. A co-pilot generation that pinned another version is stale. Absent
+   * (tests, older callers) = prompt versions are never judged.
+   */
+  promptVersion?: (id: string) => number | null;
 }
 
 /** HOW-115: a proposed slice as the Feature page draws it — which boxes it names */
@@ -1103,6 +1120,8 @@ export async function handleFeatureRoute(req: Request, url: URL, ctx: FeatureCtx
   // HOW-115: "Launch did not start" → Retry (and the CLI's `feature launch <id> --retry`)
   if (sub === "launch") return respond(claimAndLaunchPlan(launchCtxOf(ctx), id, { retry: b.retry === true }));
   // HOW-126 (D3, D7): Question my drawing, Send and Skip — the one way in to the co-pilot
+  // HOW-131 (CP-8): Accept / Dismiss a sketch — before the co-pilot route, which it is not a press of
+  if (sub === "copilot/ghost") return respond(decideGhost(ctx, id, b));
   if (sub === "copilot") return respond(pressCopilot(ctx, id, b));
   // HOW-117 (FC-8): the Proof lens — save a flow, and check one with a qa-flow run
   if (sub === "flows") return respond(saveFlow(flowDepsOf(ctx, id), b));

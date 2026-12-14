@@ -36,9 +36,9 @@
  *   - `rollupStatus`     FCD-10's "most urgent first", shared by the Build overlay and the
  *                        Features list.
  */
-import type { BoxRef, FeatureEvent, LinkRef, LoggedFeatureEvent } from "../log/feature-events";
+import type { BoxRef, CopilotTurnRef, FeatureEvent, GhostDecision, LinkRef, LoggedFeatureEvent } from "../log/feature-events";
 
-export type { BoxRef, LinkRef } from "../log/feature-events";
+export type { BoxRef, CopilotTurnRef, GhostDecision, LinkRef } from "../log/feature-events";
 
 // ---------------------------------------------------------------------------------------
 // ids and slugs
@@ -78,6 +78,13 @@ export interface Decision {
   text: string;
   tradeoff: string;
   boxes: string[];
+  /** HOW-131 (CP-9): the co-pilot exchange it was pinned from — lineage only */
+  copilot?: CopilotTurnRef;
+}
+
+/** HOW-131 (CP-8): what the operator did with one co-pilot turn's sketch */
+export interface GhostRecord extends CopilotTurnRef {
+  decision: GhostDecision;
 }
 
 export interface Flow {
@@ -119,6 +126,8 @@ export interface FeatureState {
   /** bound arrows' element ids, in binding order */
   links: string[];
   decisions: Decision[];
+  /** HOW-131: every decided ghost sketch; the first decision for a turn stands */
+  ghosts: GhostRecord[];
   flows: Flow[];
   /** every approval, oldest first; the LAST is what everything later judges against (FC-4) */
   revisions: Revision[];
@@ -135,7 +144,7 @@ export interface FeatureState {
 export function emptyFeature(): FeatureState {
   return {
     name: "", goal: "", workspaces: [], created: null, latestScene: null, previousScenes: [],
-    boxes: [], links: [], decisions: [], flows: [], revisions: [], launch: null, closed: false, updated: null,
+    boxes: [], links: [], decisions: [], ghosts: [], flows: [], revisions: [], launch: null, closed: false, updated: null,
   };
 }
 
@@ -172,7 +181,10 @@ export function foldFeature(events: readonly (FeatureEvent & Partial<Pick<Logged
         s.links = s.links.filter((l) => l !== e.element_id);
         break;
       case "decision-pinned":
-        s.decisions = [...s.decisions.filter((d) => d.id !== e.id), { id: e.id, text: e.text, tradeoff: e.tradeoff, boxes: [...e.boxes] }];
+        s.decisions = [...s.decisions.filter((d) => d.id !== e.id), { id: e.id, text: e.text, tradeoff: e.tradeoff, boxes: [...e.boxes], ...(e.copilot ? { copilot: { generation: e.copilot.generation, visit: e.copilot.visit } } : {}) }];
+        break;
+      case "ghost-decided":
+        if (!s.ghosts.some((g) => g.generation === e.generation && g.visit === e.visit)) s.ghosts.push({ generation: e.generation, visit: e.visit, decision: e.decision });
         break;
       case "decision-edited":
         s.decisions = s.decisions.map((d) => d.id !== e.id ? d : {

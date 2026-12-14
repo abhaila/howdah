@@ -390,6 +390,8 @@ export function createHowdahServer(opts: ServerOpts) {
     spawnRun: (argv) => spawnCli(argv),
     // HOW-116 (R16): which workspace a child worked in, so its map proof is grouped per repo
     workspacePaths: () => { const c = loadConfig(home); return Object.fromEntries([...Object.entries(c.repos), ...Object.entries(c.folders)].map(([n, w]) => [n, w.path])); },
+    // HOW-131 (D7): a co-pilot generation pinned to another version of its prompt is stale
+    promptVersion: (pid) => { try { return promptStore.load(pid).version; } catch { return null; } },
     // HOW-126: a co-pilot answer from the Feature page — what the reply route does after resolveReply
     answered: (rid, ask) => {
       new AttentionCenter(opts.attentionDir, []).resolve(`${rid}:${ask.node}:${ask.visit}`);
