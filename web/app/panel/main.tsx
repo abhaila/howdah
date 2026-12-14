@@ -41,6 +41,8 @@ import { ScrollPane } from "@/components/ui/scroll-pane";
 import { ToastProvider } from "@/components/ui/toast";
 import { Truncate } from "@/components/ui/truncate";
 import { StandingAsk } from "../run/ask";
+import { Mark } from "../brand";
+import { SectionLabel } from "@/components/ui/section-label";
 import { STATUS_LABEL, StatusGlyph } from "../status";
 import { DEFAULT_DIALS, type SwarmRun } from "../swarm/engine";
 import { SwarmField } from "../swarm/field";
@@ -53,7 +55,7 @@ const POLL_MS = 5000;
 
 // the pure helpers moved to swarm/runs.ts so the Runs screen can share them; kept importable here
 export { fieldRuns, MAX_ROWS, panelRows, runDuration, shortRunId, type PanelRun } from "../swarm/runs";
-const ROW = "flex min-h-10 items-center gap-3 px-3 text-sm text-foreground no-underline hover:bg-card active:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
+const ROW = "flex min-h-9 items-center gap-3 border-b border-border px-2 py-1.5 text-sm text-foreground no-underline hover:bg-card active:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
 const LINK = "rounded-[var(--radius-sm)] text-sm text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2";
 
 /**
@@ -81,30 +83,35 @@ function ViewerLink({ path, className, children, label }: { path: string; classN
 }
 
 const runName = (r: { id: string; name: string | null }): string => r.name ?? r.id;
+/**
+ * The rows, in the Runs screen's language (screens/runs.tsx): ruled lines under a section
+ * label, never a box per row. The columns are the approved panel's — glyph, name, where it
+ * is, the run's stamp, how long — and the rows are the runs the field above them draws.
+ */
 function RunRows({ runs, total }: { runs: readonly PanelRun[]; total: number }) {
   const now = Date.now();
   return (
-    <nav aria-label="Runs" className="flex flex-col overflow-hidden rounded-[var(--radius-card)] border border-border">
-      <ul className="m-0 flex list-none flex-col divide-y divide-border p-0">
+    <nav aria-label="Runs" className="flex flex-col">
+      <div className="flex items-center justify-between border-b border-border px-2 pb-1">
+        <SectionLabel as="h2" count={total}>Runs</SectionLabel>
+        <ViewerLink path="/" className={`${LINK} inline-flex min-h-6 items-center text-muted-foreground`}>All runs</ViewerLink>
+      </div>
+      <ul className="m-0 flex list-none flex-col p-0">
         {runs.map((r) => {
           const took = runDuration(r, now);
           return (
             <li key={r.id}>
               <ViewerLink path={`/run/${encodeURIComponent(r.id)}`} className={ROW}>
                 <StatusGlyph status={r.status} />
-                <Truncate className="min-w-0 flex-1">{runName(r)}</Truncate>
-                <span className="w-16 shrink-0 text-xs text-muted-foreground">{r.ending === null ? STAGE_WORD[r.stage] : STATUS_LABEL[r.status]}</span>
-                <span className="w-32 shrink-0 text-right font-mono text-xs text-muted-foreground" aria-label={`run ${r.id}`}>{shortRunId(r.id)}</span>
-                {took !== null && <span className="w-14 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{took}</span>}
+                <Truncate className="min-w-0 flex-1 font-medium">{runName(r)}</Truncate>
+                <span className="w-16 shrink-0 text-muted-foreground">{r.ending === null ? STAGE_WORD[r.stage] : STATUS_LABEL[r.status]}</span>
+                <span className="w-32 shrink-0 text-right font-mono text-code text-muted-foreground" aria-label={`run ${r.id}`}>{shortRunId(r.id)}</span>
+                {took !== null && <span className="w-14 shrink-0 text-right text-muted-foreground tabular-nums">{took}</span>}
               </ViewerLink>
             </li>
           );
         })}
       </ul>
-      <ViewerLink path="/" className={`${ROW} border-t border-border text-muted-foreground`}>
-        <span className="flex-1">All runs</span>
-        <span className="text-xs tabular-nums">{total}</span>
-      </ViewerLink>
     </nav>
   );
 }
@@ -216,7 +223,8 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
 
   const all: PanelRun[] | null = replaying ? replay.runs : live.runs;
   const field = useMemo(() => fieldRuns(all ?? [], Date.now()), [all]);
-  const rows = useMemo(() => panelRows(all ?? []), [all]);
+  // the rows are the runs the field draws: a run in the list and missing from the picture reads as a bug
+  const rows = useMemo(() => panelRows(field), [field]);
 
   // ---- acknowledgement: the drawn card's record, while shown, once ----------------------
   const asking = replaying ? null : live.asking;
@@ -277,9 +285,16 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
           data-shown={shown || undefined}
           className={hosted
             ? "flex w-full flex-col gap-3 p-3"
-            : "mx-auto my-[3dvh] flex w-[min(1120px,94vw)] flex-col gap-4 rounded-[var(--radius-card)] border border-border bg-card p-4 shadow-float"}
+            : "mx-auto flex w-[min(1120px,94vw)] flex-col gap-5 py-[3dvh]"}
         >
-          <h1 className="sr-only">Howdah</h1>
+          {hosted ? <h1 className="sr-only">Howdah</h1> : (
+            // in a tab the page says whose it is, as the viewer's rail does; in the app the menu bar does
+            <header className="flex items-center gap-2">
+              <Mark className="size-5 text-foreground" />
+              <h1 className="m-0 flex-1 text-body font-semibold">Howdah</h1>
+              <ViewerLink path="/" className={`${LINK} inline-flex min-h-6 items-center text-muted-foreground`}>Open the viewer</ViewerLink>
+            </header>
+          )}
           {empty && !replaying ? (
             <EmptyState title="No runs yet" actions={<ViewerLink path="/new" className={`${LINK} inline-flex min-h-6 items-center`}>Start a run</ViewerLink>}>
               Runs appear here as they move from plan to done.
