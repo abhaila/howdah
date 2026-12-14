@@ -142,7 +142,10 @@ bun cli/main.ts waive <run-id> <criterion> <reason>   # HOW-51: accept an unmet 
 bun cli/main.ts waive <run-id> --unprovable <reason> # HOW-59: waive every criterion this run cannot prove, at once
 bun cli/main.ts jump <run-id> <node> [msg]   # move a dead run to a node, injecting an instruction
 bun cli/main.ts up                           # supervisor: heartbeat + resume dead runs
-bun cli/main.ts workspace add|add-github|remove|list|verify|setup|preview|user-settings|package-check
+bun cli/main.ts workspace add|add-github|remove|list|verify|setup|preview|user-settings|package-check|tracker
+                                             # add <name> <path> [--verify "<cmd>"] [--tracker linear|github|none]: HOW-143,
+                                             # a NEW workspace has no issue tracker unless told
+                                             # tracker <name> [linear|github|none]: show or change it (doctor checks it)
                                              # setup <name> [<cmd>]: what installs deps in a fresh worktree;
                                              # build steps are TOLD it, Howdah does not run it (HOW-15)
                                              # preview <name> "<cmd>" --paths /,/x [--ready-when "<js>"] (HOW-52)
@@ -1105,6 +1108,23 @@ inline, every block an `{{#if}}`, so a workspace with no contract renders byte-i
 before. It is context, not a suffix: `context_read` carries it and reconstruction stays VERIFIED.
 Howdah does not RUN the setup command. The shape change is declared in
 `graphs/environment-additions.ts` and pinned in `fixtures/environment-shapes.json`.
+
+THE ISSUE TRACKER IS OPTIONAL, AND IT IS CONTEXT TOO (HOW-143). A repo workspace's `tracker` is
+`linear`, `github` (GitHub Issues, through `gh`) or `none`. Every path that registers a workspace
+writes it, `none` unless told (`workspace add --tracker`, `add-github`, POST `/api/workspaces`);
+a workspace with NO setting reads as `linear` (`config/config.ts` `trackerFor`), so nothing an
+operator already had changes. `create_worktree` publishes it as three sticky keys of which exactly
+one is non-empty — `tracker.linear`, `tracker.github`, `tracker.none` (`core/tracker.ts`; three
+because `{{#if}}` has no else) — `linear` when no lookup is wired. The prompts that speak about a
+tracker (`delivery.publish` and its QA copy, `implementation.plan`, `complete_ticket`,
+`plan.tickets`) do so inside `{{#if context.tracker.<name>}}` blocks, and a step declares only the
+keys its prompt names. A LINEAR WORKSPACE RENDERS BYTE-IDENTICALLY to before the setting:
+`graphs/tracker-additive.test.ts` holds every render of the five graphs to
+`fixtures/pre-tracker-renders.json`, captured before the change — never recapture it. The shape
+change is declared in `graphs/tracker-additions.ts` and pinned in `fixtures/tracker-shapes.json`.
+With `none`, `tickets.create` files nothing and returns each slice under its own id with `url: ""`;
+`runs:launch` accepts a ticket with no url ONLY when its step reads a non-empty `tracker.none`.
+`doctor` can check only `github` (`gh` installed and logged in). Plain folders have no tracker.
 
 Routing: highest-weight passing condition wins; an unconditional edge is the weight-0
 fallback; no matching edge parks the run (Orbital semantics), so exhaustive conditional sets
