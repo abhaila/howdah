@@ -1,0 +1,52 @@
+{
+  "name": "pin-v1",
+  "entry": "v.a",
+  "inputs": [
+    "goal",
+    "work"
+  ],
+  "nodes": {
+    "done": {
+      "kind": "terminal",
+      "outcome": "success",
+      "writes": {}
+    },
+    "v.a": {
+      "kind": "agent",
+      "prompt": "v.a",
+      "reads": [
+        "work",
+        "goal"
+      ],
+      "writes": {
+        "summary": {
+          "scope": "sticky"
+        }
+      }
+    },
+    "v.b": {
+      "kind": "agent",
+      "prompt": "v.b",
+      "reads": [
+        "summary",
+        "goal",
+        "work"
+      ],
+      "writes": {
+        "result": {
+          "scope": "sticky"
+        }
+      }
+    }
+  },
+  "edges": [
+    {
+      "from": "v.a",
+      "to": "v.b"
+    },
+    {
+      "from": "v.b",
+      "to": "done"
+    }
+  ]
+}
