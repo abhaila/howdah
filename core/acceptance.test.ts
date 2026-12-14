@@ -94,6 +94,25 @@ describe("a flip (the evaluator)", () => {
       expect(cite(`cd ${CWD} && grep -n other prompts/x.md`)).toMatch(/which you did not run/);
       expect(cite(`cd ${CWD} && ${GREP}`, { ...reviewer, commands: undefined })).toMatch(/cannot be checked/);
     });
+    test("the same path quoted, with a trailing slash, or the prefix on the RAN side is accepted", () => {
+      expect(cite(`cd '${CWD}' && ${GREP}`)).toBeNull();
+      expect(cite(`cd "${CWD}" && ${GREP}`)).toBeNull();
+      expect(cite(`cd ${CWD}/ && ${GREP}`)).toBeNull();
+      expect(cite(GREP, { ...reviewer, commands: [{ command: `cd ${CWD} && ${GREP}`, output: OUT }] })).toBeNull();
+    });
+    test("combined with codex's `zsh -lc` wrapper", () => {
+      expect(cite(`cd ${CWD} && ${GREP}`, { ...reviewer, commands: [{ command: `/bin/zsh -lc '${GREP}'`, output: OUT }] })).toBeNull();
+    });
+    test("only ONE leading prefix is stripped, and the output must still come from the matched command", () => {
+      expect(cite(`cd ${CWD} && cd ${CWD} && ${GREP}`)).toMatch(/which you did not run/);
+      expect(cite(`cd '${CWD}" && ${GREP}`)).toMatch(/which you did not run/);
+      expect(flip({ kind: "command", command: `cd ${CWD} && ${GREP}`, output: "prompts/x.md:1: invented" }, reviewer)).toMatch(/not in what/);
+    });
+    test("a refusal quotes the closest command this step ran, so the repair turn can cite it exactly", () => {
+      const ctx2 = { ...reviewer, commands: [{ command: "ls prompts", output: "a.md" }, { command: GREP, output: OUT }] };
+      expect(cite(`cd /other && ${GREP}`, ctx2)).toContain(`the closest command you ran in this step is "${GREP}"`);
+      expect(cite(`cd /other && ${GREP}`, { ...reviewer, commands: [] })).toMatch(/you ran no shell commands in this step/);
+    });
   });
   test("on an unknown kind of evidence is refused", () => {
     expect(flip({ kind: "vibes" } as never)).toMatch(/unknown kind "vibes"/);

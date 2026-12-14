@@ -29,6 +29,7 @@ import { outputTypeProblem, type OutputTypes } from "../../core/output-types";
  */
 export function buildRepairInstruction(keys: string[], refused?: string): string {
   // HOW-51: the object arrived but a value broke a rule — say WHICH, so the fix is one turn
+  // (HOW-128: a refused command citation names the closest command the step DID run)
   if (refused !== undefined)
     return (
       `Your outputs object was refused, so this step cannot complete: ${refused}\n` +
@@ -59,6 +60,8 @@ export interface CheckDeps {
   materialise?: MaterialiseBodies;
   /** HOW-86: the shell commands this attempt ran, in full — a command row must match one */
   ranCommands?: readonly RanCommand[];
+  /** HOW-128: the attempt's working directory, so a leading `cd <it> &&` is not another command */
+  cwd?: string;
   /** HOW-102: each typed write's kind and choices (core/output-types.ts) — the contract's types */
   types?: OutputTypes;
 }
@@ -89,6 +92,7 @@ export function checkWrites(writes: Record<string, unknown>, reads: Record<strin
       verify: reads[VERIFY_RESULT_KEY],
       evidenceFiles: evidence?.items.map((i) => i.file) ?? [],
       ...(deps.ranCommands ? { commands: deps.ranCommands } : {}),
+      ...(deps.cwd ? { cwd: deps.cwd } : {}),
     });
   }
   return null;
