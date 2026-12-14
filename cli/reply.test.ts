@@ -37,7 +37,7 @@ function reply(home: string, text: string) {
   });
 }
 
-async function outcome(proc: ReturnType<typeof reply>) {
+async function outcome(proc: { exited: Promise<number>; exitCode: number | null; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array> }) {
   await proc.exited;
   return { code: proc.exitCode, stdout: await new Response(proc.stdout).text(), stderr: await new Response(proc.stderr).text() };
 }
@@ -120,5 +120,51 @@ describe("howdah reply (CLI, system-map 0.2)", () => {
     }
     expect(retried).toBeDefined(); // the reply MOVED the run, and the retry rendered under v2
     expect(retried.suffix_version).toBe(SUFFIX_VERSION);
+  }, 15000);
+});
+
+/**
+ * HOW-28: `reply <run>` with no text answers a question park interactively — but ONLY on a
+ * terminal. Spawned with piped stdio (no TTY), both the bare call and `reply <run> <text>`
+ * must stay the pre-HOW-28 text path byte for byte. The expected output and resolution below
+ * were captured from the CLI before the interactive path existed.
+ */
+describe("howdah reply on a question park, piped (HOW-28: stays non-interactive)", () => {
+  function questionRun() {
+    const home = mkdtempSync(join(tmpdir(), "howdah-reply-q-"));
+    const runDir = join(home, "runs", "r1");
+    const log = new EventLog(join(runDir, "run.jsonl"));
+    log.append({ type: "run-started", graph: "write-doc", inputs: { goal: "g", work: "w" }, pinned_prompts: {} });
+    log.append({ type: "node-started", node: "doc.draft", visit: 1, attempt_id: "doc.draft#1" });
+    log.append({ type: "attention-raised", node: "doc.draft", visit: 1, reason: "Which?", ask: {
+      kind: "user-question", request_id: "q1", tool_name: "AskUserQuestion",
+      questions: [{ question: "Which?", header: "Approach", multiSelect: false, options: [{ label: "Option A" }, { label: "Option B" }] }],
+    } } as never);
+    writeFileSync(join(runDir, "runner.pid"), String(process.pid));
+    return { home, path: join(runDir, "run.jsonl") };
+  }
+  const piped = (home: string, args: string[]) => {
+    const proc = Bun.spawn(["bun", MAIN, "reply", ...args], {
+      env: { ...process.env, HOWDAH_HOME: home, HOWDAH_STUB: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    });
+    proc.stdin.end();
+    return proc;
+  };
+  const resolutions = (path: string) =>
+    readLog(path).filter((e) => e.type === "attention-resolved").map(({ ts: _ts, seq: _seq, ...e }: any) => e);
+
+  test('`reply r1 Option B` records the prose with no `answers` field, exactly as before', async () => {
+    const run = questionRun();
+    const r = await outcome(piped(run.home, ["r1", "Option", "B"]));
+    expect(r).toEqual({ code: 0, stdout: "replied\n", stderr: "" });
+    expect(resolutions(run.path)).toEqual([{ type: "attention-resolved", node: "doc.draft", visit: 1, reply: "Option B", source: "operator" }]);
+  }, 15000);
+
+  test("a bare `reply r1` with piped stdin never draws the picker: the old empty reply", async () => {
+    const run = questionRun();
+    const r = await outcome(piped(run.home, ["r1"]));
+    expect(r).toEqual({ code: 0, stdout: "replied\n", stderr: "" });
+    expect(r.stdout).not.toContain("\x1b[");
+    expect(resolutions(run.path)).toEqual([{ type: "attention-resolved", node: "doc.draft", visit: 1, reply: "", source: "operator" }]);
   }, 15000);
 });
