@@ -1034,3 +1034,167 @@ describe("abortRun: the one abort behind the CLI and the viewer (HOW-121)", () =
     expect(engine.log.read().filter((e) => e.type === "run-finished")).toHaveLength(1);
   });
 });
+
+// HOW-108: start → fix ⇄ check, and check passing goes round to start again — a cycle whose
+// start (start) restarts every other step's budget. fix is capped at 2 per cycle.
+interface CycleCtx {
+  goal: string;
+  a: string;
+  b: string;
+  verdict: "pass" | "reject" | "stop";
+}
+const cycleGraph = (opts: { startCap?: number; cycleStart?: boolean } = {}) =>
+  defineGraph<CycleCtx>({
+    name: "ctl-cycle",
+    entry: "start",
+    ...(opts.cycleStart === false ? {} : { cycleStart: "start" }),
+    inputs: ["goal"],
+    nodes: {
+      start: { kind: "agent", prompt: "doc.draft", reads: ["goal"], writes: { a: { scope: "sticky" } }, ...(opts.startCap ? { maxVisits: opts.startCap } : {}) },
+      fix: { kind: "agent", prompt: "doc.draft", reads: ["a"], writes: { b: { scope: "sticky" } }, maxVisits: 2 },
+      check: { kind: "agent", prompt: "doc.draft", reads: ["b"], writes: { verdict: { scope: "cleared" } } },
+      done: { kind: "terminal", outcome: "success" },
+    },
+    edges: [
+      { from: "start", to: "fix" },
+      { from: "fix", to: "check" },
+      { from: "check", to: "fix", condition: { reads: ["verdict"], test: (v) => v.verdict === "reject", label: "reject" }, weight: 3 },
+      { from: "check", to: "start", condition: { reads: ["verdict"], test: (v) => v.verdict === "pass", label: "pass" }, weight: 2 },
+      { from: "check", to: "done", condition: { reads: ["verdict"], test: (v) => v.verdict === "stop", label: "stop" }, weight: 1 },
+    ],
+  });
+
+/** an engine over cycleGraph whose check answers from `verdicts` in order (then "stop") */
+function cycleEngine(dir: string, promptsDir: string, verdicts: Array<"pass" | "reject" | "stop">, graphOpts?: Parameters<typeof cycleGraph>[0]) {
+  return new Engine(cycleGraph(graphOpts), {
+    dir,
+    promptsDir,
+    executors: {
+      agent: async ({ nodeId }: any) => ({
+        status: "succeeded" as const,
+        writes: nodeId === "start" ? { a: "a" } : nodeId === "fix" ? { b: "b" } : { verdict: verdicts.shift() ?? "stop" },
+      }),
+    },
+  });
+}
+
+describe("cycle budget floors (HOW-108)", () => {
+  test("the cycle start is validated: missing, terminal, off a cycle", () => {
+    const base = cycleGraph().def;
+    const problems = (cycleStart: string) => defineGraph<any>({ ...base, cycleStart }).validate().structural.filter((p) => p.includes("cycle start"));
+    expect(problems("start")).toEqual([]);
+    expect(problems("nowhere")[0]).toContain(`node "nowhere"`);
+    expect(problems("done")[0]).toContain("is a terminal");
+    // a straight line: nothing returns to its entry
+    const line = defineGraph<any>({
+      name: "line", entry: "one", inputs: ["goal"], cycleStart: "one",
+      nodes: { one: { kind: "agent", prompt: "doc.draft", reads: ["goal"], writes: {} }, done: { kind: "terminal", outcome: "success" } },
+      edges: [{ from: "one", to: "done" }],
+    });
+    expect(line.validate().structural).toEqual([`node "one" is named as the cycle start but is not on a cycle — nothing ever returns to it`]);
+  });
+
+  test("entering the cycle start floors every OTHER step, live and in replay, and visits keep climbing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ctl-cycle-"));
+    // cycle 1: fix twice (cap 2); cycle 2: fix twice again; cycle 3: fix twice, then stop
+    const engine = cycleEngine(dir, prompts(), ["reject", "pass", "reject", "pass", "reject", "stop"]);
+    expect(await engine.start({ goal: "g" })).toEqual({ state: "finished", outcome: "success" });
+    const events = engine.log.read();
+    expect(startedIds(events)).toEqual([
+      "start@1", "fix@1", "check@1", "fix@2", "check@2",
+      "start@2", "fix@3", "check@3", "fix@4", "check@4",
+      "start@3", "fix@5", "check@5", "fix@6", "check@6",
+    ]);
+    // every start carries the reset; nothing else does
+    expect(events.filter((e: any) => e.type === "node-started" && e.cycle_start).map((e: any) => `${e.node}@${e.visit}`)).toEqual(["start@1", "start@2", "start@3"]);
+    const replayed = replayState(events);
+    expect(replayed.visits).toEqual({ start: 3, fix: 6, check: 6 });
+    // the cycle start keeps its own floor (0): its visit count is the number of cycles
+    expect(replayed.floors).toEqual({ fix: 4, check: 4 });
+  });
+
+  test("a repair loop inside one cycle parks at the cap, naming the reset visit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ctl-cycle-"));
+    const engine = cycleEngine(dir, prompts(), ["reject", "pass", "reject", "reject"]);
+    const result = await engine.start({ goal: "g" });
+    expect(result).toMatchObject({ state: "parked", code: "max-visits", node: "fix" });
+    const park: any = engine.log.read().filter((e) => e.type === "attention-raised").at(-1);
+    expect(park).toMatchObject({ node: "fix", visit: 5 });
+    expect(park.reason).toContain("since the budget reset (operator jump or cycle start) at visit 2");
+  });
+
+  test("a legacy log without cycle_start replays with no floors", () => {
+    const events: any[] = [
+      { seq: 1, type: "node-started", node: "start", visit: 1, attempt_id: "start#1" },
+      { seq: 2, type: "node-finished", node: "start", visit: 1, status: "succeeded", writes: {} },
+      { seq: 3, type: "node-started", node: "fix", visit: 1, attempt_id: "fix#1" },
+      { seq: 4, type: "node-finished", node: "fix", visit: 1, status: "succeeded", writes: {} },
+      { seq: 5, type: "node-started", node: "start", visit: 2, attempt_id: "start#2" },
+    ];
+    expect(replayState(events).floors).toEqual({});
+  });
+
+  test("a cycle start that crashed and is re-attempted takes the same snapshot again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ctl-cycle-"));
+    const promptsDir = prompts();
+    // stop after cycle 1's pass routes to start@2, then fake a runner that died inside start@2
+    const first = new Engine(cycleGraph(), {
+      dir, promptsDir, maxSteps: 3,
+      executors: { agent: async ({ nodeId }: any) => ({ status: "succeeded" as const, writes: nodeId === "start" ? { a: "a" } : nodeId === "fix" ? { b: "b" } : { verdict: nodeId === "check" ? "pass" : "stop" } }) },
+    });
+    await first.start({ goal: "g" });
+    expect(startedIds(first.log.read())).toEqual(["start@1", "fix@1", "check@1"]);
+    first.log.append({ type: "node-started", node: "start", visit: 2, attempt_id: "start#2", cycle_start: true });
+    const before = replayState(first.log.read()).floors;
+    expect(before).toEqual({ fix: 1, check: 1 });
+    // resume re-attempts start@2 — the same visit, the same snapshot
+    const verdicts: Array<"reject" | "stop"> = ["reject", "reject"];
+    const result = await cycleEngine(dir, promptsDir, verdicts).resume();
+    const events = first.log.read();
+    expect(events.filter((e: any) => e.type === "node-started" && e.node === "start" && e.visit === 2)).toHaveLength(2);
+    expect(replayState(events).floors).toEqual({ fix: 1, check: 1 });
+    // and the budget is the cycle's: fix@2, fix@3 run, fix@4 parks
+    expect(result).toMatchObject({ state: "parked", code: "max-visits", node: "fix" });
+    expect(startedIds(events).slice(-5)).toEqual(["start@2", "fix@2", "check@2", "fix@3", "check@3"]);
+  });
+
+  test("a reset_budgets jump and a later cycle start combine: the later snapshot wins", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ctl-cycle-"));
+    const promptsDir = prompts();
+    // cycle 1 rejects forever: fix@3 is refused
+    expect(await cycleEngine(dir, promptsDir, ["reject", "reject"]).start({ goal: "g" })).toMatchObject({ state: "parked", node: "fix" });
+    const log = cycleEngine(dir, promptsDir, []).log;
+    log.append({ type: "operator-jump", to: "fix", reset_budgets: true });
+    expect(replayState(log.read()).floors).toEqual({ start: 1, fix: 2, check: 2 });
+    // after the jump: fix@3 passes → start@2 (cycle start) → fix@4, fix@5, fix@6 refused
+    const result = await cycleEngine(dir, promptsDir, ["pass", "reject", "reject"]).resume();
+    const events = log.read();
+    expect(startedIds(events).slice(-7)).toEqual(["fix@3", "check@3", "start@2", "fix@4", "check@4", "fix@5", "check@5"]);
+    expect(result).toMatchObject({ state: "parked", code: "max-visits", node: "fix" });
+    // the jump's floor for start (1) stands — a cycle start never floors itself
+    expect(replayState(events).floors).toEqual({ start: 1, fix: 3, check: 3 });
+    const park: any = events.filter((e) => e.type === "attention-raised").at(-1);
+    expect(park).toMatchObject({ node: "fix", visit: 6 });
+    expect(park.reason).toContain("at visit 3");
+  });
+
+  test("a cycle start refused before it starts writes no cycle_start and moves no floors", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ctl-cycle-"));
+    // start capped at 1 cycle: the pass back to start@2 is refused by maxVisits
+    const engine = cycleEngine(dir, prompts(), ["reject", "pass"], { startCap: 1 });
+    const result = await engine.start({ goal: "g" });
+    expect(result).toMatchObject({ state: "parked", code: "max-visits", node: "start" });
+    const events = engine.log.read();
+    expect(startedIds(events)).toEqual(["start@1", "fix@1", "check@1", "fix@2", "check@2"]);
+    expect(events.filter((e: any) => e.type === "node-started" && e.cycle_start).map((e: any) => e.visit)).toEqual([1]);
+    expect(replayState(events).floors).toEqual({});
+  });
+
+  test("without cycleStart the same script parks on the whole-run count, as before", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-ctl-cycle-"));
+    const engine = cycleEngine(dir, prompts(), ["reject", "pass", "reject"], { cycleStart: false });
+    expect(await engine.start({ goal: "g" })).toMatchObject({ state: "parked", code: "max-visits", node: "fix" });
+    expect(startedIds(engine.log.read())).toEqual(["start@1", "fix@1", "check@1", "fix@2", "check@2", "start@2"]);
+    expect(engine.log.read().some((e: any) => e.cycle_start)).toBe(false);
+  });
+});

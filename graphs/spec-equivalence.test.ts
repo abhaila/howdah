@@ -103,6 +103,13 @@
  * declared in graphs/feature-additions.ts taken away equals its entry HERE — so a difference the
  * declaration does not name fails. The file's own hash is pinned below so that "untouched" is
  * asserted, not promised. A later change to one of the three moves its SIBLING entry.
+ *
+ * HOW-108 DID NOT TOUCH THIS FIXTURE EITHER, by the same pattern. improve-codebase gained
+ * `cycleStart: "discover"` and implement-ticket's caps counted per cycle (plan_review 3, publish
+ * 5, revise_repairs 3); its current shape is pinned in the sibling
+ * `fixtures/cycle-budget-shapes.json`, and that entry with exactly the additions declared in
+ * graphs/cycle-budget-additions.ts taken away must equal improve-codebase's entry HERE. A later
+ * change to improve-codebase moves its SIBLING entry.
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -112,6 +119,7 @@ import { GRAPHS } from "./index";
 import { buildGraph, parseGraphSpec } from "../core/graph-spec";
 import { createHash } from "node:crypto";
 import { FEATURE_GRAPHS, stripFeatureAdditions } from "./feature-additions";
+import { CYCLE_BUDGET_GRAPHS, stripCycleBudgetAdditions } from "./cycle-budget-additions";
 
 type Shape = ReturnType<typeof shapeOf>;
 const BEFORE_TEXT = readFileSync(join(import.meta.dir, "fixtures", "pre-spec-shapes.json"), "utf8");
@@ -119,6 +127,9 @@ const BEFORE = JSON.parse(BEFORE_TEXT) as Record<string, Shape>;
 /** HOW-115: the three graphs the feature work reaches, as they are now */
 const FEATURE_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "feature-shapes.json"), "utf8")) as Record<string, Shape>;
 const isFeatureGraph = (name: string): name is (typeof FEATURE_GRAPHS)[number] => (FEATURE_GRAPHS as string[]).includes(name);
+/** HOW-108: improve-codebase with per-cycle budgets, as it is now */
+const CYCLE_BUDGET_SHAPES = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "cycle-budget-shapes.json"), "utf8")) as Record<string, Shape>;
+const isCycleBudgetGraph = (name: string) => (CYCLE_BUDGET_GRAPHS as string[]).includes(name);
 
 describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", () => {
   test("every graph's compiled shape still matches the pre-conversion snapshot", () => {
@@ -132,6 +143,7 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       expect(before).toBeDefined();
       if (!before) continue; // noUncheckedIndexedAccess: the key check above is the assertion
       if (isFeatureGraph(name)) continue; // HOW-115: held below against the sibling fixture
+      if (isCycleBudgetGraph(name)) continue; // HOW-108: likewise
       expect({ [name]: shapeOf(g) }).toEqual({ [name]: before });
     }
   });
@@ -148,6 +160,16 @@ describe("B1: converting a built-in to a GraphSpec changes nothing (HOW-31)", ()
       expect({ [name]: stripFeatureAdditions(name, FEATURE_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
       // and the declaration is not vacuous: the sibling really differs from the old entry
       expect(Bun.deepEquals(FEATURE_SHAPES[name], BEFORE[name])).toBe(false);
+    }
+  });
+
+  test("HOW-108: improve-codebase matches its sibling fixture, and differs from the old one by exactly the declared additions", () => {
+    expect(Object.keys(CYCLE_BUDGET_SHAPES).sort()).toEqual([...CYCLE_BUDGET_GRAPHS].sort());
+    for (const name of CYCLE_BUDGET_GRAPHS) {
+      const now = JSON.parse(JSON.stringify(shapeOf(GRAPHS[name]!))) as Shape;
+      expect({ [name]: now }).toEqual({ [name]: CYCLE_BUDGET_SHAPES[name]! });
+      expect({ [name]: stripCycleBudgetAdditions(name, CYCLE_BUDGET_SHAPES[name]!) }).toEqual({ [name]: BEFORE[name]! });
+      expect(Bun.deepEquals(CYCLE_BUDGET_SHAPES[name], BEFORE[name])).toBe(false);
     }
   });
 

@@ -171,6 +171,9 @@ export function describeShapeChange(pinned: Omit<GraphShape, "description"> | nu
   for (const k of Object.keys(oB!)) if (!(k in oA!)) out.push(`optional input added: ${k} (default ${JSON.stringify(oB![k])})`);
   for (const k of Object.keys(oA!)) if (!(k in oB!)) out.push(`optional input removed: ${k}`);
   for (const k of Object.keys(oA!)) if (k in oB! && oA![k] !== oB![k]) out.push(`optional input default changed: ${k}`);
+  // HOW-108: a cycle start appears in a shape only when a graph declares one
+  const [cA, cB] = [(pinned as { cycleStart?: string }).cycleStart, (current as { cycleStart?: string }).cycleStart];
+  if (cA !== cB) out.push(`cycle start: ${cA ?? "(none)"} → ${cB ?? "(none)"}`);
   if (!same(pinned.defaults, current.defaults)) out.push("graph defaults changed");
   const [nA, nB] = [pinned.nodes as Record<string, Record<string, unknown>>, current.nodes as Record<string, Record<string, unknown>>];
   for (const id of Object.keys(nB)) if (!(id in nA)) out.push(`step added: ${id}`);

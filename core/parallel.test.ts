@@ -240,3 +240,11 @@ describe("ContextStore: concurrent attempts (HOW-73)", () => {
     expect(() => ctx.setFor("z", "a", "A")).toThrow("outside an attempt of z");
   });
 });
+
+describe("validate(): a parallel step cannot be a cycle start (HOW-108)", () => {
+  test("neither the parallel step nor one of its branches", () => {
+    const at = (cycleStart: string) => defineGraph<Ctx>({ ...graphWith().def, cycleStart }).validate().structural.filter((p) => p.includes("cycle start"));
+    expect(at("fan")).toEqual([`node "fan" is named as the cycle start but is a parallel step`]);
+    expect(at("ra")).toEqual([`node "ra" is named as the cycle start but is a branch of a parallel step`]);
+  });
+});

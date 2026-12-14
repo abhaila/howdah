@@ -29,6 +29,9 @@ export function shapeOf(g: Graph<any>) {
     // refuses mid-turn asks, is a different graph; every other graph's shape is untouched
     ...(d.pageScopedParks && d.pageScopedParks.length ? { pageScopedParks: [...d.pageScopedParks].sort() } : {}),
     ...(d.midTurnAsks ? { midTurnAsks: d.midTurnAsks } : {}),
+    // HOW-108: likewise present only when declared — budgets that restart per cycle are a
+    // different graph; every other graph's shape and graph_hash are untouched
+    ...(d.cycleStart !== undefined ? { cycleStart: d.cycleStart } : {}),
     nodes: Object.fromEntries(
       Object.entries(d.nodes)
         .sort(([a], [b]) => a.localeCompare(b))

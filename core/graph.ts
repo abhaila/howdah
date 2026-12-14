@@ -469,6 +469,18 @@ export interface GraphDef<C extends object> {
    */
   pageScopedParks?: readonly PageScopableParkCode[];
   /**
+   * HOW-108: the step a looping graph's CYCLE starts at (improve-codebase: `discover`). Every
+   * time a visit of it starts, every OTHER step's maxVisits floor moves to its current visit
+   * count — exactly what a `reset_budgets` operator-jump does (system-map 0.3) — so a cap means
+   * "per cycle" and a healthy run can loop forever while a runaway loop inside one cycle parks.
+   * The cycle-start step keeps its own floor, so its own maxVisits (if any) caps CYCLES. The
+   * reset is recorded on that `node-started` as `cycle_start: true` and replay reads it from the
+   * event, never from the graph. Visit numbers still only climb. validate() refuses a step that
+   * does not exist, is not on a cycle, is a terminal, or is (a branch of) a parallel step.
+   * OMITTED when unset, so `shapeOf` and every other graph's `graph_hash` stay put.
+   */
+  cycleStart?: string;
+  /**
    * HOW-125 (D8): `"refuse"` — a mid-turn harness ask (claude's AskUserQuestion, codex's
    * request_user_input) is answered by the executor itself with a refusal telling the turn to
    * put its question in its output; it never parks. Absent: a mid-turn ask parks as before.
@@ -707,6 +719,7 @@ export class Graph<C extends object> {
     structural.push(...this.approvalProblems());
     structural.push(...this.acceptanceProblems());
     structural.push(...this.awaitsAnswerProblems());
+    structural.push(...this.cycleStartProblems());
     const parallel = this.parallelProblems();
     structural.push(...parallel);
 
@@ -852,6 +865,24 @@ export class Graph<C extends object> {
     for (const code of (this.def.pageScopedParks ?? []) as readonly string[])
       if (code !== "awaiting-answer") problems.push(`park code "${code}" cannot be page-scoped — only "awaiting-answer" may be quiet`);
     return problems;
+  }
+
+  /**
+   * HOW-108: a cycle start must be a step the run can enter again — one that exists, is not a
+   * terminal, sits on a cycle, and is not (a branch of) a parallel step, whose visits are not
+   * the sequential loop's. Phrased `node "<id>" …` so graph-spec attributes it to the step.
+   */
+  private cycleStartProblems(): string[] {
+    const id = this.def.cycleStart;
+    if (id === undefined) return [];
+    const node = this.def.nodes[id];
+    if (!node) return [`node "${id}" is named as the cycle start but does not exist`];
+    if (node.kind === "terminal") return [`node "${id}" is named as the cycle start but is a terminal`];
+    if (node.kind === "parallel") return [`node "${id}" is named as the cycle start but is a parallel step`];
+    if (this.parallelNodes().some(([, p]) => p.branches.includes(id)))
+      return [`node "${id}" is named as the cycle start but is a branch of a parallel step`];
+    if (!cycleNodes(this.toShape()).has(id)) return [`node "${id}" is named as the cycle start but is not on a cycle — nothing ever returns to it`];
+    return [];
   }
 
   /**

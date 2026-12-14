@@ -1708,3 +1708,45 @@ describe("checkGraphDraft: a draft is published only if it would save (HOW-64, H
     ]);
   });
 });
+
+describe("cycleStart (HOW-108)", () => {
+  const looping = (over: Partial<GraphSpec> = {}) =>
+    minimal({
+      nodes: [
+        { id: "draft", kind: "agent", title: "Draft the doc", prompt: "my-review.draft", reads: ["goal"], writes: ["summary"] },
+        { id: "done", kind: "terminal", outcome: "success" },
+      ],
+      edges: [{ from: "draft", to: "draft", when: { op: "is-empty", key: "summary" } }, { from: "draft", to: "done" }],
+      ...over,
+    });
+
+  test("round-trips through parse and compiles onto the graph", () => {
+    const spec = looping({ cycleStart: "draft" });
+    const parsed = parseGraphSpec(JSON.parse(JSON.stringify(spec)));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.spec).toEqual(spec);
+    expect(buildGraph(spec).def.cycleStart).toBe("draft");
+    expect(buildGraph(spec).validate().structural).toEqual([]);
+  });
+
+  test("a spec without it serialises unchanged and compiles without it", () => {
+    const parsed = parseGraphSpec(JSON.parse(JSON.stringify(minimal())));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.spec).toEqual(minimal());
+      expect("cycleStart" in parsed.spec).toBe(false);
+    }
+    expect("cycleStart" in buildGraph(minimal()).def).toBe(false);
+  });
+
+  test("a non-string cycleStart is refused by the parser", () => {
+    expect(parseGraphSpec({ ...JSON.parse(JSON.stringify(minimal())), cycleStart: 3 })).toMatchObject({ ok: false });
+  });
+
+  test("a cycle start off a cycle is reported on that step, blocking a save", () => {
+    const problems = specProblems(minimal({ cycleStart: "draft" }));
+    const hit = problems.find((p) => p.message.includes("cycle start"));
+    expect(hit).toMatchObject({ node: "draft" });
+    expect(isBlocking(hit!)).toBe(true);
+  });
+});

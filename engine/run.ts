@@ -480,8 +480,9 @@ export class Engine {
   private visits: Record<string, number> = {};
   /**
    * system-map 0.3: per-node maxVisits floor from the latest reset_budgets operator-jump.
-   * Only resume() sets it — jumps are refused while a runner is live, so a jump always
-   * reaches the engine through replay.
+   * resume() sets it from replay — jumps are refused while a runner is live, so a jump always
+   * reaches the engine through replay. HOW-108: runStep also moves it when it logs a visit of
+   * the graph's cycleStart, by the same rule replay applies to that event.
    */
   private floors: Record<string, number> = {};
   private completedEffects = new Set<string>();
@@ -844,7 +845,7 @@ export class Engine {
         visit,
         "max-visits",
         floor > 0
-          ? `maxVisits exceeded (${visit - floor} > ${maxVisits} since the operator jump at visit ${floor})`
+          ? `maxVisits exceeded (${visit - floor} > ${maxVisits} since the budget reset (operator jump or cycle start) at visit ${floor})`
           : `maxVisits exceeded (${visit} > ${maxVisits})`,
       );
 
@@ -858,7 +859,11 @@ export class Engine {
 
     if (this.opts.beforeNode) await this.opts.beforeNode(current, def);
     const attemptId = `${current}#${visit}`;
-    this.log.append({ type: "node-started", node: current, visit, attempt_id: attemptId, ...(parallel ? { parallel } : {}) });
+    // HOW-108: entering the cycle start restarts every other step's budget — logged on the event
+    // (replay reads it there) and applied here only once it is, so a refused start moves nothing
+    const cycleStart = !parallel && current === this.graph.def.cycleStart;
+    this.log.append({ type: "node-started", node: current, visit, attempt_id: attemptId, ...(parallel ? { parallel } : {}), ...(cycleStart ? { cycle_start: true as const } : {}) });
+    if (cycleStart) for (const [node, v] of Object.entries(this.visits)) if (node !== current) this.floors[node] = v;
     this.ctx.beginAttempt(current, visit);
 
     let result: AttemptResult;
