@@ -18,6 +18,7 @@ import { VERIFY_RESULT_KEY } from "../../core/verify";
 import { REPRO_KEY, reproProblem } from "../../core/repro";
 import { asGraphsCatalog, GRAPH_DRAFT_KEY, GRAPHS_CATALOG_KEY } from "../../core/catalog";
 import { checkGraphDraft, type MaterialiseBodies } from "../../core/graph-spec";
+import { readDraftFiles, type ParsedDraft } from "../../core/graph-draft-dot";
 import { COPILOT_TURN_KEY, copilotTurnProblem } from "../../core/copilot";
 import { outputTypeProblem, type OutputTypes } from "../../core/output-types";
 
@@ -74,13 +75,22 @@ export interface CheckDeps {
  * HOW-102: FIRST, every typed write must fit its field's kind and choices ("PASS" for a
  * pass/reject field is refused, never routed to an Otherwise edge) — the rules after it assume
  * well-typed values. Null when every value may be accepted.
+ *
+ * HOW-136: a check may also answer `{ publish }` — the writes to publish IN PLACE of what the
+ * agent wrote. `graph.draft` is the one that does: the drafter writes files, and what is
+ * published is the draft read out of them.
  */
-export function checkWrites(writes: Record<string, unknown>, reads: Record<string, unknown>, deps: CheckDeps = {}): string | null {
+export type CheckResult = string | null | { publish: Record<string, unknown> };
+
+export function checkWrites(writes: Record<string, unknown>, reads: Record<string, unknown>, deps: CheckDeps = {}): CheckResult {
   const mistyped = outputTypeProblem(writes, deps.types);
   if (mistyped) return mistyped;
   const stacked = stackedPublicationProblem(writes, reads);
   if (stacked) return stacked;
-  if (GRAPH_DRAFT_KEY in writes) return graphDraftProblem(writes[GRAPH_DRAFT_KEY], reads, deps);
+  if (GRAPH_DRAFT_KEY in writes) {
+    const read = readGraphDraft(writes[GRAPH_DRAFT_KEY], reads, deps);
+    return "problem" in read ? read.problem : { publish: { ...writes, [GRAPH_DRAFT_KEY]: read.draft } };
+  }
   // HOW-85: the reproduction spec must name a committed test and a command that runs it
   if (REPRO_KEY in writes) return reproProblem(writes[REPRO_KEY]);
   // HOW-126 (CP-4): the co-pilot's one question, its kind and what it is about; HOW-130: levels move
@@ -105,16 +115,31 @@ export function checkWrites(writes: Record<string, unknown>, reads: Record<strin
  * step was given (core/graph-spec.ts checkGraphDraft). Every blocking problem is one line, so the
  * repair turn and, on a second refusal, the park quote each sentence word for word.
  *
+ * HOW-136: the drafter writes the draft as FILES — graph.dot plus a Markdown file per agent step.
+ * They are read first (core/graph-draft-dot.ts readDraftFiles); a file that does not parse is
+ * refused with the compiler's own `file:line: …`, through the same repair turn. checkGraphDraft
+ * then runs over the PARSED draft, and that parsed draft — { spec, prompts, based_on, notes } —
+ * is what the step publishes, so nothing downstream of the log changed.
+ *
  * Fails CLOSED: a step that did not read `graphs.catalog` (or read something that is not one)
  * cannot be told which names are taken or which prompts may be copied, and an installation that
  * did not wire the prompt reader cannot judge a copy — neither is a reason to publish unchecked.
  */
-export function graphDraftProblem(draft: unknown, reads: Record<string, unknown>, deps: CheckDeps): string | null {
+export function readGraphDraft(draft: unknown, reads: Record<string, unknown>, deps: CheckDeps): { problem: string } | { draft: ParsedDraft } {
   const catalog = GRAPHS_CATALOG_KEY in reads ? asGraphsCatalog(reads[GRAPHS_CATALOG_KEY]) : null;
-  if (!catalog) return `catalog not available to this step — a ${GRAPH_DRAFT_KEY} is checked against \`${GRAPHS_CATALOG_KEY}\`, which the step must read`;
-  if (!deps.materialise) return `this installation cannot read prompt bodies to check a ${GRAPH_DRAFT_KEY} — it did not wire one`;
-  const problems = checkGraphDraft(draft, catalog, deps.materialise);
-  return problems.length ? `the draft cannot be saved:\n${problems.map((p) => `- ${p}`).join("\n")}` : null;
+  if (!catalog) return { problem: `catalog not available to this step — a ${GRAPH_DRAFT_KEY} is checked against \`${GRAPHS_CATALOG_KEY}\`, which the step must read` };
+  if (!deps.materialise) return { problem: `this installation cannot read prompt bodies to check a ${GRAPH_DRAFT_KEY} — it did not wire one` };
+  const refused = (problems: string[]) => ({ problem: `the draft cannot be saved:\n${problems.map((p) => `- ${p}`).join("\n")}` });
+  const read = readDraftFiles(draft, { knownPrompts: [...new Set(catalog.graphs.flatMap((g) => g.promptIds))], materialise: deps.materialise });
+  if (!read.ok) return refused(read.problems);
+  const problems = checkGraphDraft(read.draft, catalog, deps.materialise);
+  return problems.length ? refused(problems) : { draft: read.draft };
+}
+
+/** The refusal alone — null when the draft would be published. */
+export function graphDraftProblem(draft: unknown, reads: Record<string, unknown>, deps: CheckDeps): string | null {
+  const read = readGraphDraft(draft, reads, deps);
+  return "problem" in read ? read.problem : null;
 }
 
 /**
@@ -143,7 +168,7 @@ export function stackedPublicationProblem(writes: Record<string, unknown>, reads
  * Find the LAST {"outputs": ...} object in the text; tolerate fences and surrounding prose.
  * The scan itself is `core/outputs.ts` locateOutputs, shared with the viewer (HOW-29).
  */
-export function parseOutputs(text: string, expectedKeys: string[], check?: (writes: Record<string, unknown>) => string | null): ParsedOutputs {
+export function parseOutputs(text: string, expectedKeys: string[], check?: (writes: Record<string, unknown>) => CheckResult): ParsedOutputs {
   if (expectedKeys.length === 0) return { ok: true, writes: {} };
   const span = locateOutputs(text);
   if (!span)
@@ -164,7 +189,8 @@ export function parseOutputs(text: string, expectedKeys: string[], check?: (writ
   if (missing.length) return { ok: false, writes: {}, problem: `outputs missing keys: ${missing.join(", ")}` };
   const writes: Record<string, unknown> = {};
   for (const k of expectedKeys) writes[k] = outputs[k];
-  const refused = check?.(writes) ?? null;
-  if (refused !== null) return { ok: false, writes: {}, problem: refused, refused: true };
-  return { ok: true, writes };
+  const checked = check?.(writes) ?? null;
+  if (typeof checked === "string") return { ok: false, writes: {}, problem: checked, refused: true };
+  // HOW-136: a check that read the value into another form publishes that form
+  return { ok: true, writes: checked === null ? writes : checked.publish };
 }

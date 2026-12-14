@@ -2,6 +2,11 @@
  * HOW-64 (HOW-56 T5) test fixtures, shared by the pure check (core/graph-spec.test.ts), the
  * outputs dispatch and the fake-claude run (engine/executors/draft-graph.test.ts), so all three
  * judge the same catalog and the same drafts. Not imported by anything that ships.
+ *
+ * HOW-136: the drafter writes FILES, so `cleanDraftFiles()` is the clean draft as the agent
+ * returns it and `cleanDraft()` is what reading those files publishes. EDGE_CASES stays the
+ * published form (the pure checkGraphDraft tests); FILES_EDGE_CASES is the same idea for a draft
+ * as written.
  */
 import type { GraphsCatalog } from "../catalog";
 import { FIELD_KINDS, NODE_KINDS, type DraftBody, type GraphSpec, type MaterialiseBodies } from "../graph-spec";
@@ -143,6 +148,143 @@ export const EDGE_CASES: Record<string, { draft: () => unknown; says: string }> 
   },
   "invalid JSON": {
     draft: () => '{"spec": {not json',
+    says: "graph.draft is not valid JSON: ",
+  },
+};
+
+// ---- HOW-136: the same drafts as the drafter writes them ------------------------------------
+
+export interface DraftFiles { files: Record<string, string>; copies?: Record<string, string>; based_on: string | null; notes: string }
+
+/** `cleanDraft()` as files: graph.dot, a copied step (front matter only) and a written one */
+export function cleanDraftFiles(): DraftFiles {
+  return {
+    files: {
+      "graph.dot": [
+        'digraph "quick-review" {',
+        '  description = "quick-task, then a read-only review of its summary"',
+        "  permission_mode = auto",
+        '  inputs = "goal"',
+        "",
+        '  "field:goal" [shape=note, kind=text, scope=sticky]',
+        '  "field:summary" [shape=note, kind=text, scope=sticky]',
+        '  "field:verdict" [shape=note, kind=text, scope=sticky]',
+        "",
+        "  start [shape=Mdiamond]",
+        "",
+        '  "quick-review.work" [prompt="work.md"]',
+        '  "quick-review.review" [prompt="review.md", read_only=true]',
+        "  done [shape=Msquare, outcome=success]",
+        "",
+        '  start -> "quick-review.work"',
+        '  "quick-review.work" -> "quick-review.review"',
+        '  "quick-review.review" -> done',
+        "}",
+        "",
+      ].join("\n"),
+      "work.md": "---\nid: quick-review.work\nwrites: [summary]\n---\n",
+      "review.md": "---\nid: quick-review.review\nwrites: [verdict]\n---\nCheck this summary and give a verdict: {{ context.summary }}\n",
+    },
+    copies: { "work.md": "quick-task.work" },
+    based_on: "quick-task",
+    notes: "Adds a read-only review after quick-task's work step.",
+  };
+}
+
+/** the clean files draft under another name — what `renamed(name)` is once read */
+export function renamedFiles(name: string): DraftFiles {
+  const d = cleanDraftFiles();
+  for (const f of Object.keys(d.files)) d.files[f] = d.files[f]!.replaceAll("quick-review", name);
+  return d;
+}
+
+/** the clean files draft with one line of graph.dot replaced (matched by what it contains) */
+export function withDotLine(containing: string, line: string): DraftFiles {
+  const d = cleanDraftFiles();
+  d.files["graph.dot"] = d.files["graph.dot"]!.split("\n").map((l) => (l.includes(containing) ? line : l)).join("\n");
+  return d;
+}
+
+/** A draft AS WRITTEN that must be refused, and the sentence the check must say, word for word. */
+export const FILES_EDGE_CASES: Record<string, { draft: () => unknown; says: string }> = {
+  "name taken": {
+    draft: () => renamedFiles("quick-task"),
+    says: EDGE_CASES["name taken"]!.says,
+  },
+  "a DOT syntax error, with its line": {
+    draft: () => withDotLine("done [shape=Msquare", "  done [shape=Msquare, outcome=success"),
+    says: "graph.dot:16: ",
+  },
+  "an attribute the format does not have, with its line": {
+    draft: () => withDotLine("read_only=true", '  "quick-review.review" [prompt="review.md", readonly=true]'),
+    says: 'graph.dot:13: unknown attribute "readonly"',
+  },
+  "broken front matter, with the step file and its line": {
+    draft: () => {
+      const d = cleanDraftFiles();
+      d.files["review.md"] = "---\nid: quick-review.review\nwrites: [verdict\n---\nCheck {{ context.summary }}\n";
+      return d;
+    },
+    says: "review.md:3: an inline list opened with `[` is not closed with `]` on the same line",
+  },
+  "a prompt filed under another graph's name": {
+    draft: () => {
+      const d = cleanDraftFiles();
+      d.files["review.md"] = d.files["review.md"]!.replace("id: quick-review.review", "id: quick-task.review");
+      return d;
+    },
+    says: 'review.md:2: prompt id "quick-task.review" belongs to another graph',
+  },
+  "a step with no instructions": {
+    draft: () => {
+      const d = cleanDraftFiles();
+      d.files["review.md"] = "---\nid: quick-review.review\nwrites: [verdict]\n---\n";
+      return d;
+    },
+    says: 'review.md:2: step "quick-review.review" has no instructions — write them in review.md, under its front matter',
+  },
+  "a step file that is missing": {
+    draft: () => {
+      const d = cleanDraftFiles();
+      delete d.files["review.md"];
+      return d;
+    },
+    says: 'graph.dot:13: step "quick-review.review" names review.md, which does not exist in the graph\'s directory',
+  },
+  "a file no step names": {
+    draft: () => {
+      const d = cleanDraftFiles();
+      d.files["extra.md"] = "Nobody runs this.\n";
+      return d;
+    },
+    says: "`extra.md` is in the draft, but no step in `graph.dot` names it with prompt=. Remove the file, or give a step that prompt.",
+  },
+  "no graph.dot": {
+    draft: () => {
+      const d = cleanDraftFiles();
+      delete d.files["graph.dot"];
+      return d;
+    },
+    says: "graph.draft.files has no `graph.dot` — the graph itself.",
+  },
+  "unknown copy": {
+    draft: () => ({ ...cleanDraftFiles(), copies: { "work.md": "nope.prompt" } }),
+    says: "The instructions for `work.md` are a copy of `nope.prompt`, which is not a prompt Howdah has. Copy one that exists, or write the instructions out.",
+  },
+  "a copy that also has instructions": {
+    draft: () => {
+      const d = cleanDraftFiles();
+      d.files["work.md"] += "Do it my way.\n";
+      return d;
+    },
+    says: "`work.md` has instructions and is also a copy of `quick-task.work` — one or the other. Leave the file's body empty to copy, or drop it from \"copies\".",
+  },
+  "a GraphSpec instead of files": {
+    draft: cleanDraft,
+    says: 'graph.draft carries a "spec" — a draft is written as files now: "files" holding `graph.dot` and one .md file per agent step, not a GraphSpec.',
+  },
+  "invalid JSON": {
+    draft: () => '{"files": {not json',
     says: "graph.draft is not valid JSON: ",
   },
 };
