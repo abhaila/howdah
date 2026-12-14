@@ -139,12 +139,12 @@ export function claudeToolFlags(agentConfig: AgentConfig | undefined): { allowed
 }
 
 export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
-  return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads, refuseAsks }) => {
+  return async ({ nodeId, def, visit, runId, cwd, log, renderedPrompt, agentConfig, reads, refuseAsks, outputTypes }) => {
     if (def.kind !== "agent") throw new Error("claudeExecutor on non-agent node");
     const writeKeys = Object.keys(def.writes ?? {});
     // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
     const ran = new RanCommands((agentConfig?.harness ?? "claude"));
-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list() }); // HOW-51, HOW-56 T5, HOW-86
+    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list(), types: outputTypes }); // HOW-51, HOW-56 T5, HOW-86, HOW-102
     // HOW-53: resolveAgentConfig makes a readOnly node "plan", whatever any override says
     const permissionMode = agentConfig?.permissionMode ?? opts.permissionMode ?? "auto";
     const readOnly = permissionMode === "plan";

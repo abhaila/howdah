@@ -62,6 +62,7 @@ import { harnessSpec, isHarness } from "./harnesses";
 import { INCLUDE_REF, TEMPLATE_FILTERS, ifBlockPattern, isEngineNamespace, templateRefPattern } from "./template-refs";
 import type { Harness } from "./graph";
 import type { OperatorAnswer } from "./answer";
+import type { OutputType, OutputTypes } from "./output-types";
 
 /**
  * HOW-22: the reference grammar itself lives in core/template-refs.ts, which is node-free so
@@ -200,7 +201,7 @@ export function operatorInstructionSuffix(message: string): string {
 // ---- suffixes (system-map 0.1) ---------------------------------------------------
 
 /** The suffix wording new renders use. Bump it — and add a builder set — to reword. */
-export const SUFFIX_VERSION = 13;
+export const SUFFIX_VERSION = 14;
 
 /**
  * HOW-36: what a context-exhausted visit had done, as data — derived by engine/handoff.ts from
@@ -229,8 +230,11 @@ export const HANDOFF_CHARS = 4000;
 export interface SuffixBuilders {
   /** names the node's skills; "" when there are none */
   skillHint(skills: readonly string[]): string;
-  /** the outputs contract (T16) generated from the node's declared writes */
-  outputContract(keys: readonly string[]): string;
+  /**
+   * the outputs contract (T16) generated from the node's declared writes. HOW-102: `types`
+   * (the field registry's kind/choices per key) is worded from v14 on; v1–v13 ignore it.
+   */
+  outputContract(keys: readonly string[], types?: OutputTypes): string;
   /**
    * system-map 0.2: the operator's reply to the park this attempt retries. Absent from
    * versions that predate it (v1) — such a version cannot have rendered a reply.
@@ -560,9 +564,44 @@ const V13: SuffixBuilders = {
   },
 };
 
-const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11, 12: V12, 13: V13 };
+/** HOW-102 (v14): how one typed key is described in the contract — part of v14's wording. */
+function v14TypeLine(key: string, t: OutputType): string {
+  switch (t.kind) {
+    case "choice":
+      return t.choices && t.choices.length > 0
+        ? `- ${key}: exactly one of ${t.choices.map((c) => JSON.stringify(c)).join(", ")} (a JSON string, spelled exactly as shown)`
+        : `- ${key}: a JSON string`;
+    case "boolean":
+      return `- ${key}: true or false (a JSON boolean, not a string)`;
+    case "number":
+      return `- ${key}: a JSON number (not a string)`;
+    case "text":
+      return `- ${key}: text (not null)`;
+    case "json":
+      return `- ${key}: any JSON value`;
+  }
+}
+
+/**
+ * v14 = v13 + the TYPES of the outputs (HOW-102). Each declared write that the field registry
+ * types (core/output-types.ts outputTypesFor) is listed with its kind and allowed values, so
+ * the agent is told "pass" before it writes "PASS" — and the outputs check refuses what does
+ * not fit through the same-session repair turn. With no typed key (a hand-written graph, a
+ * json-only node, no writes) it is v1's contract, byte for byte. NEVER edit a published version.
+ */
+const V14: SuffixBuilders = {
+  ...V13,
+  outputContract: (keys, types) => {
+    const base = V1.outputContract(keys);
+    const lines = types ? keys.flatMap((k) => { const t = Object.hasOwn(types, k) ? types[k] : undefined; return t ? [v14TypeLine(k, t)] : []; }) : [];
+    if (lines.length === 0) return base;
+    return base + `\nEach value must have this type:\n` + lines.join("\n");
+  },
+};
+
+const SUFFIX_BUILDERS: Readonly<Record<number, SuffixBuilders>> = { 1: V1, 2: V2, 3: V3, 4: V4, 5: V5, 6: V6, 7: V7, 8: V8, 9: V9, 10: V10, 11: V11, 12: V12, 13: V13, 14: V14 };
 /** the builders new renders use; bump together with SUFFIX_VERSION */
-const CURRENT: SuffixBuilders = V13;
+const CURRENT: SuffixBuilders = V14;
 
 /** The builders a logged `suffix_version` pins, or undefined for a version this code never had. */
 export function suffixBuilders(version: number): SuffixBuilders | undefined {
@@ -570,8 +609,8 @@ export function suffixBuilders(version: number): SuffixBuilders | undefined {
 }
 
 /** The current outputs contract — kept under its T16 name for callers and tests. */
-export function buildOutputInstruction(keys: readonly string[]): string {
-  return CURRENT.outputContract(keys);
+export function buildOutputInstruction(keys: readonly string[], types?: OutputTypes): string {
+  return CURRENT.outputContract(keys, types);
 }
 
 /**
@@ -624,6 +663,8 @@ export interface PromptParts {
   skills: readonly string[];
   /** the node's declared write keys, in declaration order */
   outputKeys: readonly string[];
+  /** HOW-102 (v14): the typed keys' kinds and choices — logged as `prompt-rendered.output_types` */
+  outputTypes?: OutputTypes;
   suffixVersion: number;
 }
 
@@ -698,7 +739,7 @@ export function assemblePrompt(parts: PromptParts): string {
     stopResume +
     steer +
     builders.skillHint(parts.skills) +
-    builders.outputContract(parts.outputKeys)
+    builders.outputContract(parts.outputKeys, parts.outputTypes)
   );
 }
 
