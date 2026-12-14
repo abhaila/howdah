@@ -1,11 +1,19 @@
 /**
  * Saving a graph the builder made (HOW-22) — the server half of core/graph-spec.ts.
  *
- * The artifact does not change: a builder graph is a `.ts` file in `$HOWDAH_HOME/graphs`,
- * loaded, validated and prompt-checked by `graphs/local.ts` exactly like a hand-written one.
- * What changes is the BODY — a JSON literal and one `buildGraph()` call instead of prose
- * TypeScript — which is what makes re-opening it in the builder an exact round trip rather
- * than a parse.
+ * TWO FORMATS, ONE SAVE (HOW-135). A NEW graph is written as a graph directory —
+ * `$HOWDAH_HOME/graphs/<name>/graph.dot` plus one Markdown file per set of instructions, in the
+ * one standard layout of core/graph-dot-write.ts — and loaded by `loadDotGraph`, which imports
+ * nothing and runs no code. A graph that already exists as `<name>.ts` KEEPS saving as `.ts`
+ * (a JSON literal and one `buildGraph()` call) with its prompts in `$HOWDAH_HOME/prompts`, byte
+ * for byte as before, until it is exported. Either way re-opening it in the builder is an exact
+ * round trip rather than a parse: the `.ts` carries its spec, and the directory is written by a
+ * writer that proves its own output reads back (`graphDotFiles`). The builder rewrites a
+ * directory only when it is in that layout byte for byte; a hand-written one is refused before
+ * any write, so its comments and spacing are never lost to a save.
+ *
+ * Everything else is the same for both: the checks, their order, the one verdict, and a write
+ * that either lands whole or changes nothing.
  *
  * Four rules this file exists to keep:
  *
@@ -38,7 +46,10 @@
  *   the text a run would PIN for the original — includes expanded by the same `pinnableText`
  *   `Engine.pinPrompts()` runs (prompts/pin.ts) — because a local prompt may not include
  *   (specProblems refuses `{{>`), and because what the operator reviewed must be what a run
- *   pins, not whatever the original says after its next accepted revision. The copy is
+ *   pins, not whatever the original says after its next accepted revision. The original is
+ *   looked for where a run of its graph finds it: the graph DIRECTORY that owns the id first
+ *   (HOW-135 — a graph saved as a directory has no file in a prompts directory), then the
+ *   prompt search path. The copy is
  *   resolved BEFORE the verdict, so `reads` are derived from the copied text and every body
  *   check sees it; a copy of a prompt Howdah does not have is refused before any write. The
  *   copied-FROM id is only ever read: the id that is written is still the key, and still has
@@ -52,12 +63,13 @@
  *   SEVERITY, and the refusal here reads the BLOCKING half only: advice describes a graph
  *   that runs and is not what was meant, which is the operator's call and not a gate.
  */
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { derivedReads, isBlocking, nameTakenProblem, promptIdFor, specProblems, SPEC_PROMPT_ID, unknownCopyProblem, type DraftBody, type GraphSpec, type NodeSpec, type SpecProblem } from "../core/graph-spec";
+import { graphDotFiles } from "../core/graph-dot-write";
+import { derivedReads, isBlocking, nameTakenProblem, promptIdFor, specOf, specProblems, SPEC_PROMPT_ID, unknownCopyProblem, type DraftBody, type GraphSpec, type NodeSpec, type SpecProblem } from "../core/graph-spec";
 import { frontMatterField, IncludeError, splitFrontMatter } from "../core/template";
 import { pinnableText, promptReader } from "../prompts/pin";
-import { ensureLocalDirs, findPromptFile, isLocalDotGraph, LOCAL_NAME, loadLocalGraph, localGraphPath, localPromptsDir, promptSearchPath } from "./local";
+import { dotPromptRaw, ensureLocalDirs, findPromptFile, isLocalDotGraph, LOCAL_NAME, loadDotGraph, loadLocalGraph, localDotDir, localGraphPath, localPromptsDir, promptSearchPath } from "./local";
 import type { Graph } from "../core/graph";
 
 // promptIdFor lives in core/graph-spec.ts (the builder needs it in the browser too) and is
@@ -136,8 +148,11 @@ function restore(files: Snapshot[]): void {
 
 /**
  * Every body as the text that will be written: a string as given, a `{ copyOf }` as the BODY a
- * run would pin for that prompt (prompts/pin.ts), found on the run's own search path — local
- * first, then the repo's. Reads only; a refusal names the first body that cannot be resolved.
+ * run would pin for that prompt (prompts/pin.ts), found where a run of the owning graph finds
+ * it — the local graph DIRECTORY that owns the id first (HOW-135: a graph the builder creates
+ * keeps its instructions there and nowhere else), then the run's search path, local prompts
+ * before the repo's. That is the engine's own pin order (inline prompts, then `promptsDir`).
+ * Reads only; a refusal names the first body that cannot be resolved.
  */
 export function materialiseBodies(
   home: string,
@@ -145,7 +160,10 @@ export function materialiseBodies(
   prompts: Readonly<Record<string, DraftBody>>,
 ): { ok: true; texts: Record<string, string> } | { ok: false; error: string } {
   const dirs = promptSearchPath(home, repoRoot);
-  const rawOf = promptReader(dirs);
+  const fromDirs = promptReader(dirs);
+  const loaded = new Map<string, Record<string, string> | null>();
+  const inline = (id: string) => dotPromptRaw(home, repoRoot, id, loaded);
+  const rawOf = (id: string) => inline(id) ?? fromDirs(id);
   const texts: Record<string, string> = {};
   for (const [id, body] of Object.entries(prompts)) {
     if (typeof body === "string") {
@@ -153,7 +171,7 @@ export function materialiseBodies(
       continue;
     }
     // the id becomes a path: one that is not prompt-shaped is not a prompt Howdah has
-    if (!SPEC_PROMPT_ID.test(body.copyOf) || findPromptFile(body.copyOf, dirs) === null)
+    if (!SPEC_PROMPT_ID.test(body.copyOf) || (inline(body.copyOf) === null && findPromptFile(body.copyOf, dirs) === null))
       return { ok: false, error: unknownCopyProblem(id, body.copyOf).message };
     try {
       texts[id] = splitFrontMatter(pinnableText(body.copyOf, rawOf).pinned).body;
@@ -185,9 +203,20 @@ export function materialiseBodies(
  * and run and still not do what was meant. Advice is the operator's call, not this file's:
  * refusing on one would make the builder's own nagging into a gate nobody asked for.
  */
-export function saveVerdict(opts: { home: string; spec: GraphSpec; prompts: Record<string, string> }): { spec: GraphSpec; problems: SpecProblem[] } {
+export function saveVerdict(opts: {
+  home: string;
+  spec: GraphSpec;
+  prompts: Record<string, string>;
+  /**
+   * HOW-135: where a body the payload does not carry is already stored. Default: the graph's
+   * prompt files in `$HOWDAH_HOME/prompts` (a `.ts` graph). A graph directory passes its own
+   * step files; a new one has nothing stored at all.
+   */
+  stored?: (id: string) => string | null;
+}): { spec: GraphSpec; problems: SpecProblem[] } {
+  const stored = opts.stored ?? ((id: string) => readLocalPrompt(opts.home, id));
   const bodyOf = (id: string): string | null =>
-    opts.prompts[id] !== undefined ? opts.prompts[id]! : readLocalPrompt(opts.home, id);
+    opts.prompts[id] !== undefined ? opts.prompts[id]! : stored(id);
   const spec: GraphSpec = {
     ...opts.spec,
     nodes: opts.spec.nodes.map((n) => {
@@ -240,32 +269,49 @@ export async function saveBuilderGraph(opts: {
       return { ok: false, error: `"${id}" is one of Howdah's own prompts — a local one would shadow it everywhere. Rename the step.` };
   }
 
-  // BEFORE ensureLocalDirs, so a refusal touches nothing at all. The list holds one name
+  // BEFORE any directory is made, so a refusal touches nothing at all. The list holds one name
   // because the only name whose existence matters to this save is its own.
-  const existing = existsSync(localGraphPath(home, opts.spec.name));
-  // HOW-133: a graph written as DOT holds the name too, and the builder does not write that
-  // format yet (HOW-135) — a save here would put a `.ts` beside the directory, the duplicate
-  // the loader refuses
+  const asModule = existsSync(localGraphPath(home, opts.spec.name));
   const asDot = isLocalDotGraph(home, opts.spec.name);
   if (opts.intent === "create") {
-    const taken = nameTakenProblem(opts.spec.name, existing || asDot ? [opts.spec.name] : []);
+    const taken = nameTakenProblem(opts.spec.name, asModule || asDot ? [opts.spec.name] : []);
     if (taken) return { ok: false, error: taken.message, code: "exists" };
-  } else if (!existing && asDot) {
-    return { ok: false, error: `"${opts.spec.name}" is written as DOT — edit it in its directory, graphs/${opts.spec.name}/ (the builder cannot save that format yet)` };
-  } else if (!existing) {
+  } else if (!asModule && !asDot) {
     return { ok: false, error: `there is no graph called "${opts.spec.name}" to update`, code: "missing" };
+  }
+  // HOW-135: a new graph is a directory; an existing graph keeps the format it is written in
+  // (the `.ts` wins a name that is both, as it does in the loader)
+  const format: "ts" | "dot" = opts.intent === "create" || !asModule ? "dot" : "ts";
+  const dotDir = localDotDir(home, opts.spec.name);
+  const shown = `graphs/${opts.spec.name}/`;
+  let previous: ReturnType<typeof loadDotGraph> | null = null;
+  if (format === "dot" && opts.intent === "update") {
+    try {
+      previous = loadDotGraph(home, opts.spec.name, repoRoot);
+    } catch (err) {
+      return { ok: false, error: `${shown} does not load, so the builder cannot save over it — fix it there first: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    // the builder rewrites whole files: one it did not write would lose its comments and spacing
+    if (!previous.standard)
+      return { ok: false, error: `"${opts.spec.name}" is written by hand — edit it in its directory, ${shown} (the builder only saves over a graph directory that is in its own layout)` };
+  } else if (format === "dot" && existsSync(dotDir) && readdirSync(dotDir).length > 0) {
+    // a create never destroys: a directory that is not a graph still holds somebody's files
+    return { ok: false, error: `${shown} already exists and is not a graph — move it away, or pick another name` };
   }
 
   // copies are resolved BEFORE the verdict, so it judges (and derives reads from) the text that
-  // will actually be written — and BEFORE ensureLocalDirs, so an unknown copy writes nothing
+  // will actually be written — and BEFORE any write, so an unknown copy writes nothing
   const materialised = materialiseBodies(home, repoRoot, prompts);
   if (!materialised.ok) return { ok: false, error: materialised.error };
   const { texts } = materialised;
 
-  // THE SAME VERDICT THE BROWSER SHOWED, and BEFORE ensureLocalDirs, so a refusal (an include
-  // in a body, say) writes nothing at all. See saveVerdict.
-  const { spec, problems: blocking } = saveVerdict({ home, spec: opts.spec, prompts: texts });
+  // THE SAME VERDICT THE BROWSER SHOWED, and BEFORE any write, so a refusal (an include in a
+  // body, say) writes nothing at all. See saveVerdict.
+  const stored = format === "ts" ? undefined : (id: string): string | null => previous?.bodies[id]?.replace(/\s*$/, "") ?? null;
+  const { spec, problems: blocking } = saveVerdict({ home, spec: opts.spec, prompts: texts, ...(stored ? { stored } : {}) });
   if (blocking.length) return { ok: false, error: blocking[0]!.message };
+
+  if (format === "dot") return saveAsDot({ home, repoRoot, spec, texts, previous, created: opts.intent === "create" });
 
   ensureLocalDirs(home);
   const graphPath = localGraphPath(home, opts.spec.name);
@@ -293,6 +339,66 @@ export async function saveBuilderGraph(opts: {
     return { ok: true, created: opts.intent === "create", graph };
   } catch (err) {
     restore(files);
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * HOW-135: the directory half of the save — the same transaction as the `.ts` half above, over
+ * `graph.dot` and the step files. Called after every refusal that needs no write has been made.
+ *
+ * The files come from `graphDotFiles`, which has already compiled them back and compared; a spec
+ * the format cannot hold is refused HERE, still before any write. Then: every file is
+ * snapshotted before it moves, a step file the graph no longer names is removed, and
+ * `loadDotGraph` — the gate every run of this graph will pass through — reads the result. Any
+ * throw puts back exactly what moved, and removes a directory this save made. Files in the
+ * directory that are not the graph's are never touched, and `$HOWDAH_HOME/prompts` is not
+ * created or written.
+ */
+function saveAsDot(opts: {
+  home: string;
+  repoRoot: string;
+  spec: GraphSpec;
+  texts: Record<string, string>;
+  previous: ReturnType<typeof loadDotGraph> | null;
+  created: boolean;
+}): SaveResult {
+  const { home, repoRoot, spec, previous } = opts;
+  const bodies: Record<string, string> = {};
+  for (const id of promptIdsOf(spec)) {
+    const body = opts.texts[id] ?? previous?.bodies[id];
+    if (body !== undefined) bodies[id] = body;
+  }
+  // an existing step file's version is KEPT, as promptFile() keeps a prompt file's
+  const written = graphDotFiles(spec, bodies, { versions: previous?.versions ?? {} });
+  if (!written.ok) return { ok: false, error: written.error };
+
+  const dir = localDotDir(home, spec.name);
+  const dirExisted = existsSync(dir);
+  const dropped = Object.values(previous?.stepFiles ?? {}).filter((f) => !(f in written.files));
+  const files: Snapshot[] = [];
+  const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : null);
+  try {
+    mkdirSync(dir, { recursive: true });
+    for (const [file, text] of Object.entries(written.files)) {
+      const path = join(dir, file);
+      files.push({ path, previous: read(path) });
+      writeFileSync(path, text);
+    }
+    for (const file of dropped) {
+      const path = join(dir, file);
+      files.push({ path, previous: read(path) });
+      if (existsSync(path)) unlinkSync(path);
+    }
+    const loaded = loadDotGraph(home, spec.name, repoRoot);
+    // the gate ran on what was read back; prove the builder can open it again too, so a graph
+    // is never listed as builder-editable while the builder could not save over it
+    if (specOf(loaded.graph) === null) throw new Error("the saved graph does not carry its spec");
+    if (!loaded.standard) throw new Error("the saved graph directory is not in the standard layout");
+    return { ok: true, created: opts.created, graph: loaded.graph };
+  } catch (err) {
+    restore(files);
+    if (!dirExisted) rmSync(dir, { recursive: true, force: true });
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

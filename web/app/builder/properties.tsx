@@ -40,6 +40,7 @@
 
 import { ChevronLeft, CircleAlert, CircleCheck, Play } from "lucide-react";
 import { parseAgentConfig, promptIdFor, type SpecProblem } from "../../../core/graph-spec";
+import { stepFileName } from "../../../core/graph-dot-write";
 import { PRESETS, bySeverity, problemsByPane, type Draft, type DraftAction } from "@/lib/spec-draft";
 import { ConfigFields } from "../screens/graphs";
 import { FieldsPane } from "./fields";
@@ -213,6 +214,10 @@ function GraphPanel({ draft, dispatch, problems, onSelect, onPreset, refusal }: 
 }) {
   const { spec, saved } = draft;
   const agents = spec.nodes.filter((n) => n.kind === "agent");
+  // HOW-135: a new graph is saved as a directory — graph.dot and one file per set of
+  // instructions; a graph that is already a `.ts` module keeps its two homes
+  const asModule = draft.format === "ts";
+  const stepFiles = [...new Set(agents.map((n) => stepFileName(spec.name, n.kind === "agent" ? n.prompt : promptIdFor(spec.name, n.id))))];
   const { blocking, advice } = bySeverity(problems);
   return (
     <div className="flex flex-col">
@@ -292,11 +297,11 @@ function GraphPanel({ draft, dispatch, problems, onSelect, onPreset, refusal }: 
 
       <Section
         title="What is it called?"
-        hint={<>The name is the file name under <code>$HOWDAH_HOME/graphs</code>, and it is how you launch a run.</>}
+        hint={<>The name is the {asModule ? "file" : "directory"} name under <code>$HOWDAH_HOME/graphs</code>, and it is how you launch a run.</>}
       >
         <div className="text-base">
           {spec.name
-            ? <code className="[overflow-wrap:anywhere]">graphs/{spec.name}.ts</code>
+            ? <code className="[overflow-wrap:anywhere]">graphs/{spec.name}{asModule ? ".ts" : "/"}</code>
             : <span className="text-muted-foreground">Not named yet — type a name in the bar above the canvas.</span>}
         </div>
         {saved && <div className="field-hint">Saved graphs keep their name — the runs that already happened are filed under it.</div>}
@@ -324,10 +329,19 @@ function GraphPanel({ draft, dispatch, problems, onSelect, onPreset, refusal }: 
         hint={<>Under <code>$HOWDAH_HOME</code> — never in the Howdah repo, so updating Howdah leaves it alone.</>}
       >
         <div className="flex flex-col gap-1 font-mono text-xs [overflow-wrap:anywhere]">
-          <div>graphs/{spec.name || "…"}.ts</div>
-          {agents.map((n) => (
-            <div key={n.id}>prompts/{n.kind === "agent" ? n.prompt : promptIdFor(spec.name, n.id)}.md</div>
-          ))}
+          {asModule ? (
+            <>
+              <div>graphs/{spec.name || "…"}.ts</div>
+              {agents.map((n) => (
+                <div key={n.id}>prompts/{n.kind === "agent" ? n.prompt : promptIdFor(spec.name, n.id)}.md</div>
+              ))}
+            </>
+          ) : (
+            <>
+              <div>graphs/{spec.name || "…"}/graph.dot</div>
+              {stepFiles.map((f) => <div key={f}>graphs/{spec.name || "…"}/{f}</div>)}
+            </>
+          )}
         </div>
         <div className="field-hint">
           Removing a step removes its instructions too, and there is no undo — re-adding a

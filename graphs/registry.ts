@@ -62,10 +62,33 @@ export interface Registry {
    * directory would not compile to it, and it keeps pinning through `graph.json`.
    */
   dotFiles?: Record<string, Record<string, string>>;
+  /** HOW-135: by DOT graph name, is its directory in the builder's standard layout */
+  dotStandard?: Record<string, boolean>;
+}
+
+/**
+ * Can the graph builder re-open `name`? A LOCAL graph that still carries its spec, that has a
+ * file of its own (a derived stacked form has none), and — when it is written as DOT — whose
+ * directory is byte for byte what the builder writes (HOW-135): the builder saves a graph by
+ * rewriting its files, and it must never rewrite a hand-written one's comments and spacing away.
+ * The catalog, the graph API and the save all ask here.
+ */
+export function builderCanOpen(reg: Registry, name: string): boolean {
+  const g = reg.graphs[name];
+  if (!g || reg.source[name] !== "local" || name in (reg.stackedOf ?? {})) return false;
+  if (reg.format?.[name] === "dot" && !reg.dotStandard?.[name]) return false;
+  return specOf(g) !== null;
 }
 
 export async function loadRegistry(home: string, repoRoot: string): Promise<Registry> {
-  const { graphs: local, problems, prompts: localPrompts = {}, format: localFormat = {}, dotFiles: localDotFiles = {} } = await loadLocalGraphs(home, repoRoot);
+  const {
+    graphs: local,
+    problems,
+    prompts: localPrompts = {},
+    format: localFormat = {},
+    dotFiles: localDotFiles = {},
+    dotStandard = {},
+  } = await loadLocalGraphs(home, repoRoot);
   const dotFiles: Record<string, Record<string, string>> = {};
   const prompts: Record<string, Record<string, string>> = {};
   const format: Record<string, "dot"> = {};
@@ -108,7 +131,7 @@ export async function loadRegistry(home: string, repoRoot: string): Promise<Regi
     // the stacked form runs the same steps, so it pins the same step files
     if (prompts[name]) prompts[stackedName] = prompts[name];
   }
-  return { graphs, source, problems, stackedOf, prompts, format, dotFiles };
+  return { graphs, source, problems, stackedOf, prompts, format, dotFiles, dotStandard };
 }
 
 export function catalogOf(reg: Registry): CatalogEntry[] {
@@ -119,10 +142,7 @@ export function catalogOf(reg: Registry): CatalogEntry[] {
       inputs: [...g.def.inputs],
       kind: Object.values(g.def.nodes).some((n) => n.kind === "worktree") ? ("repo" as const) : ("plain" as const),
       source: reg.source[g.def.name] ?? ("builtin" as const),
-      // a derived stacked graph has no file of its own for the builder to re-open
-      // HOW-133: nor is a DOT graph the builder's yet — a save would write a `.ts` beside its
-      // directory, which is the duplicate the loader refuses (HOW-135 lifts this)
-      builder: reg.source[g.def.name] === "local" && !(g.def.name in (reg.stackedOf ?? {})) && reg.format?.[g.def.name] !== "dot" && specOf(g) !== null,
+      builder: builderCanOpen(reg, g.def.name),
       steps: Object.keys(g.def.nodes).length,
       // a BUILT-IN only: a local graph that happens to share the name never gets here (registry)
       ...((g.def.name === STACKED_GRAPH && reg.source[g.def.name] === "builtin") || g.def.name in (reg.stackedOf ?? {})

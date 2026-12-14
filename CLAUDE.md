@@ -243,8 +243,26 @@ Break one of these and the design stops working, so check them before changing t
   reads `graphs/<name>/<file>:<line>: …`. Its step files are not in a prompts directory: the
   registry carries them (`Registry.prompts`) and the engine pins from them
   (`EngineOpts.inlinePrompts`, consulted before `promptsDir`). A name that is both `<name>.ts`
-  and a DOT directory keeps the `.ts` and reports the directory. The builder and the source
-  editor do not write the format yet (`builder: false`; HOW-135).
+  and a DOT directory keeps the `.ts` and reports the directory.
+  HOW-135: THE BUILDER SAVES A NEW GRAPH AS THAT DIRECTORY, IN ONE STANDARD LAYOUT, and a graph
+  that already exists as `<name>.ts` keeps saving as `.ts`. `core/graph-dot-write.ts` is the
+  writer (node-free, beside the parser, sharing its attribute tables): graph attributes in a
+  fixed order, the fields as `"field:<key>" [shape=note, …]` lines in spec order, the start
+  marker, the steps in spec order with `pos` last, one edge per line; a step file holds `id:`
+  only when it is not `<graph>.<step>`, `version:` only when not 1, `writes: [a, b]`, and never
+  `reads:`. `graphDotFiles` is the only entry a save calls, and THE WRITER CHECKS ITS OWN
+  OUTPUT: it compiles what it rendered (`compileGraphDot(…, { verdict: false })`, the format
+  question without the gate), compares spec and bodies, and renders again to compare bytes — so
+  a value the format cannot hold (a choice containing `|`, an optional input's default
+  containing `,`) refuses the save in one sentence and writes nothing. Each NodeSpec kind is
+  destructured to an empty rest and `CONFIG_ATTRS` is checked against `AGENT_CONFIG_KEYS`, so a
+  new step property or agent setting fails tsc until the format can say it.
+  `core/graph-dot-write.test.ts` runs parse → write → parse over every preset, every palette
+  kind and one spec using every property, op and setting. THE BUILDER OPENS A DOT GRAPH ONLY
+  WHEN ITS FILES ARE BYTE FOR BYTE THAT LAYOUT (`loadDotGraph().standard`,
+  `registry.builderCanOpen`): a save rewrites whole files, so a hand-written directory — its
+  comments, its spacing — stays `builder: false` and an update of one is refused before any
+  write. The source editor still does not write the format.
 - **Graphs are TypeScript, and the compiler is half the validator.** `defineGraph<Ctx>()`
   makes context keys, edge-condition reads, and prompt ids compile-checked. The other half is
   `Graph.validate()` + `core/validate.ts`: a forward MUST-analysis proving every read has a
@@ -264,9 +282,17 @@ Break one of these and the design stops working, so check them before changing t
   behaviour.
 - **A built graph is still a file; the spec is what is inside it (HOW-22, HOW-24).** The graph
   builder (`/graphs/new`, `/graphs/:name/build`) is now the primary authoring path, and it
-  changes nothing downstream: it writes an ordinary local `.ts` whose body is a `GraphSpec`
-  literal plus one `buildGraph()` call (`core/graph-spec.ts`), which `graphs/local.ts`
-  imports, validates and gates exactly as before. `buildGraph` hangs the spec back on
+  changes nothing downstream: it writes an ordinary local graph — HOW-135: a NEW one as a graph
+  directory (`graphs/<name>/graph.dot` plus its step files, see the DOT paragraph above), one
+  that is already a `.ts` as before, a `GraphSpec` literal plus one `buildGraph()` call
+  (`core/graph-spec.ts`) with its prompts in `$HOWDAH_HOME/prompts` — which `graphs/local.ts`
+  loads, validates and gates exactly as before. `graphs/builder.ts` picks the format in ONE
+  place (a create is a directory; an update keeps what is there) and everything else is shared:
+  the checks, their order, the one verdict, and a transactional write — for a directory,
+  `graph.dot` and every step file snapshotted before it moves, a dropped step's file removed, a
+  directory the save made removed again on failure, files that are not the graph's never
+  touched, and `$HOWDAH_HOME/prompts` neither created nor written. A `{ copyOf }` of a step of
+  such a graph is read from its directory (`dotPromptRaw`), as a run of it pins it. `buildGraph` hangs the spec back on
   `GraphDef.spec` for an EXACT round trip — the builder never guesses a spec out of
   TypeScript, so a file it cannot re-parse reads as `builder: false` and is offered the
   source editor instead. There is ONE verdict, not two: `graphs/builder.ts` runs the same
@@ -892,7 +918,10 @@ Break one of these and the design stops working, so check them before changing t
   rules plus `nameTakenProblem`, the SAME verdict Save runs — so a published draft is one that
   would save, and a draft refused twice parks quoting every problem. A body may be
   `{ copyOf: <prompt id> }`; it is materialised AT SAVE by `materialiseBodies`, includes
-  expanded exactly as at pin time, so what was reviewed is what a run pins. PROVENANCE IS THE
+  expanded exactly as at pin time, so what was reviewed is what a run pins. HOW-135: the original is
+  found in the graph directory that owns its id first, then on the prompt search path — the
+  engine's own pin order (`graphs/local.ts` `dotPromptRaw`), since a graph saved as a directory
+  has no file in a prompts directory. PROVENANCE IS THE
   SERVER'S: `spec.drafted = { run, draftHash[, edited] }` is written only by `web/draft.ts` —
   the card's Save builds it from the run log, and the builder PUT ignores any `drafted` a client
   sends (it derives one from `fromRun`, keeps the file's own on an update, else strips it);
@@ -1046,7 +1075,7 @@ Break one of these and the design stops working, so check them before changing t
 
 | Path | Role |
 |---|---|
-| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), a graph written as DOT plus Markdown (`graph-dot.ts` over the parsers `dot.ts` and `dot-frontmatter.ts`, HOW-133: node-free, the directory as data), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), an asking step's structured answer (`answer.ts`) and the one quiet-park predicate (`page-scope.ts`, HOW-125), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold; HOW-124: `pictureGaps`, the co-pilot's Picture checks — structural gaps in a drawing found by code, drawn by `web/app/feature/copilot-panel.tsx`), the co-pilot's contract and history fold (`copilot.ts`, HOW-126), its ghost sketch (`copilot-ghost.ts`) and the drawn part of an answer (`copilot-drawn.ts`, both HOW-131), the QA case and verdict model (`qa.ts`, HOW-117: node-free, `asQaResult` never throws), generated `prompt-ids.ts` |
+| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), a graph written as DOT plus Markdown (`graph-dot.ts` over the parsers `dot.ts` and `dot-frontmatter.ts`, HOW-133: node-free, the directory as data) and its writer in one standard layout (`graph-dot-write.ts`, HOW-135: what the builder saves a new graph as, proven by compiling its own output), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), an asking step's structured answer (`answer.ts`) and the one quiet-park predicate (`page-scope.ts`, HOW-125), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold; HOW-124: `pictureGaps`, the co-pilot's Picture checks — structural gaps in a drawing found by code, drawn by `web/app/feature/copilot-panel.tsx`), the co-pilot's contract and history fold (`copilot.ts`, HOW-126), its ghost sketch (`copilot-ghost.ts`) and the drawn part of an answer (`copilot-drawn.ts`, both HOW-131), the QA case and verdict model (`qa.ts`, HOW-117: node-free, `asQaResult` never throws), generated `prompt-ids.ts` |
 | `graphs/` | the runnable graphs + `index.ts` registry, `local.ts` (the operator's own, from `$HOWDAH_HOME`), `registry.ts` (merged catalog), `typecheck.ts` (tsc gate), `builder.ts` (HOW-22: renders a GraphSpec into a module and saves it transactionally over the graph AND its prompts); `implement-ticket`, `implement-slice` (design on the map → approve → build → drift), `plan-feature` (HOW-23: decompose → approve → ticket each → launch a run each) with its pure `slice-plan.ts` contract, `implement-stacked` (HOW-57: `stackedFrom(implement-ticket)` for a slice with dependencies), `question-feature` (HOW-126: the Feature co-pilot's question loop), `improve-codebase`, `review-teammate-pr`, `write-doc`, `research`, `quick-task`, `qa-flow` (HOW-117: check one feature flow in the running app); `delivery.ts` shared publish/repair half |
 | `map/` | the code-derived system map (syntactic tier): tree-sitter extraction (`extract.ts`, `facts.ts`, `adapters.ts` + `queries/`), content-addressed store, `assemble.ts` (identity keys, MountResolver), `ts-resolve.ts` (HOW-103: TS specifiers through tsconfig `paths` and workspace packages, proven or an `unresolvedImports` row with the reason), `ghosts.ts` (GhostSet validator), `drift.ts`, `neighbourhood.ts`, `compiler.ts` (the TS compiler tier — the scoring oracle only) and `score.ts` (precision/recall per edge kind, printed in CI) |
 | `prompts/` | one `.md` per prompt (front-matter `id`/`version`), codegen, `store.ts` (load/list/accept with stale-base + undeclared-read guards), `proposals.ts` (lifecycle + review view), `library.ts` (read model: consumers, feedback, outcome join, render reconstruction) |

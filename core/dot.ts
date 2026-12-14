@@ -8,8 +8,10 @@
  *     anything to the engine;
  *   - statements: graph attributes (`key=value` or `graph [k=v, …]`), node statements
  *     `id [k=v, …]`, and edge chains `a -> b -> c [k=v, …]`;
- *   - IDs are bare (`[A-Za-z_][A-Za-z0-9_]*`, or a number) or double-quoted with `\"` escapes;
- *     a node id with a dot (`implementation.plan`) must be quoted, as DOT requires;
+ *   - IDs are bare (`[A-Za-z_][A-Za-z0-9_]*`, or a number) or double-quoted with `\"` and `\\`
+ *     escapes (HOW-135: `\\` is a backslash, so a value ending in one, or a script with a
+ *     backslash-newline in it, can be written — core/graph-dot-write.ts writes every backslash
+ *     doubled); a node id with a dot (`implementation.plan`) must be quoted, as DOT requires;
  *   - `//`, `/* … *\/` and line-start `#` comments.
  * Refused, each with file:line: `strict`, undirected `graph` / `--`, `subgraph` / `{` blocks,
  * ports (`a:n`), `node [...]` / `edge [...]` defaults (a default makes one line's meaning depend
@@ -72,6 +74,7 @@ export function tokenize(src: string, file: string): Tok[] {
       let v = "";
       i++;
       while (i < src.length && src[i] !== '"') {
+        if (src[i] === "\\" && src[i + 1] === "\\") { v += "\\"; i += 2; continue; }
         if (src[i] === "\\" && src[i + 1] === '"') { v += '"'; i += 2; continue; }
         if (src[i] === "\\" && src[i + 1] === "\n") { line++; i += 2; continue; } // DOT line continuation
         if (src[i] === "\n") line++;

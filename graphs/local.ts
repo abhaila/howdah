@@ -32,6 +32,12 @@
  * so a run can pin the exact bytes its graph was compiled from (engine/graph-pin.ts) without
  * anything reading `$HOWDAH_HOME` a second time. A name that is both `<name>.ts` and a DOT directory keeps loading the `.ts`
  * and the directory is refused with a reason, as a local graph named like a built-in is.
+ *
+ * HOW-135: the builder WRITES that directory for a new graph (core/graph-dot-write.ts, through
+ * graphs/builder.ts), in one standard layout. `loadDotGraph` says whether a directory is in that
+ * layout byte for byte (`standard`), which is the builder's licence to open it: a hand-written
+ * graph with comments or its own spacing still loads and runs, and the builder leaves it alone
+ * rather than rewrite text it did not write.
  */
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +45,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Graph } from "../core/graph";
 import { compileGraphDot, DOT_GRAPH_FILE } from "../core/graph-dot";
+import { graphDotFiles } from "../core/graph-dot-write";
 import { buildGraph } from "../core/graph-spec";
 import { templateFilterProblems } from "../core/template-refs";
 
@@ -126,6 +133,8 @@ export interface LoadedLocal {
   format?: Record<string, "dot">;
   /** HOW-138: by DOT graph name, the directory as it was read — `graph.dot` and its step files by file name */
   dotFiles?: Record<string, Record<string, string>>;
+  /** HOW-135: by DOT graph name, is its directory in the builder's standard layout (so the builder may open it) */
+  dotStandard?: Record<string, boolean>;
 }
 
 /**
@@ -199,6 +208,16 @@ export async function loadLocalGraph(home: string, name: string, repoRoot: strin
   return graph;
 }
 
+/** A DOT graph directory as data: its `graph.dot` and top-level `.md` files, by file name. */
+export function readDotDir(home: string, name: string): Record<string, string> {
+  const dir = localDotDir(home, name);
+  const files: Record<string, string> = {};
+  if (!existsSync(dir)) return files;
+  for (const f of readdirSync(dir))
+    if ((f === DOT_GRAPH_FILE || f.endsWith(".md")) && statSync(join(dir, f)).isFile()) files[f] = readFileSync(join(dir, f), "utf8");
+  return files;
+}
+
 /** how a file of a DOT graph is named in a problem: relative to `$HOWDAH_HOME` */
 const dotFileShown = (name: string, file: string) => `graphs/${name}/${file}`;
 
@@ -212,16 +231,22 @@ const dotFileShown = (name: string, file: string) => `graphs/${name}/${file}`;
  * `prompts` is each step's instructions as the prompt FILE a run pins — the front matter
  * `graphs/builder.ts` writes (`id`, `version`) over the body byte for byte.
  */
-export function loadDotGraph(
-  home: string,
-  name: string,
-  repoRoot: string,
-): { graph: Graph<any>; prompts: Record<string, string>; files: Record<string, string> } {
-  const dir = localDotDir(home, name);
+export function loadDotGraph(home: string, name: string, repoRoot: string): {
+  graph: Graph<any>;
+  prompts: Record<string, string>;
+  /** HOW-138: the directory as it was read — `graph.dot` and its step files by file name */
+  files: Record<string, string>;
+  /** HOW-135: the directory's files are exactly what the builder would write for this graph */
+  standard: boolean;
+  /** each step's instructions by prompt id, as the file holds them */
+  bodies: Record<string, string>;
+  /** by prompt id, the version its step file carries */
+  versions: Record<string, number>;
+  /** by prompt id, the step file's name in the directory */
+  stepFiles: Record<string, string>;
+} {
   if (!isLocalDotGraph(home, name)) throw new Error(`no local DOT graph "${name}"`);
-  const files: Record<string, string> = {};
-  for (const f of readdirSync(dir))
-    if ((f === DOT_GRAPH_FILE || f.endsWith(".md")) && statSync(join(dir, f)).isFile()) files[f] = readFileSync(join(dir, f), "utf8");
+  const files = readDotDir(home, name);
 
   const { spec, bodies, promptFiles } = compileGraphDot(files, { name, show: (f) => dotFileShown(name, f) });
   // a local prompt may not shadow one of Howdah's own — the builder's rule, in its sentence
@@ -234,7 +259,50 @@ export function loadDotGraph(
   const prompts = Object.fromEntries(
     Object.entries(bodies).map(([id, body]) => [id, `---\nid: ${id}\nversion: ${promptFiles[id]?.version ?? 1}\n---\n${body}`]),
   );
-  return { graph, prompts, files };
+  const versions = Object.fromEntries(Object.entries(promptFiles).map(([id, f]) => [id, f.version]));
+  const written = graphDotFiles(spec, bodies, { versions });
+  const standard = written.ok && Object.entries(written.files).every(([f, text]) => files[f] === text);
+  const shownPrefix = dotFileShown(name, "");
+  const stepFiles = Object.fromEntries(Object.entries(promptFiles).map(([id, f]) => [id, f.file.slice(shownPrefix.length)]));
+  return { graph, prompts, files, standard, bodies, versions, stepFiles };
+}
+
+/**
+ * HOW-135: the prompt FILE a run pins for `id` when a local graph directory owns it — the same
+ * `prompts[id]` loadDotGraph answers and the registry hands the engine as inline prompts — else
+ * null. A graph the builder creates keeps its instructions in its own directory and writes
+ * nothing to `$HOWDAH_HOME/prompts`, so this is the only place a copy of one of its steps
+ * (`{ copyOf }`, graphs/builder.ts materialiseBodies) can be found.
+ *
+ * The owner is the id's prefix before the first `.`: a graph writes only its own prompt ids, the
+ * gate holds that for a directory as for a module. Null — never a throw — when the name is both
+ * a `.ts` and a directory (the module is the graph, the directory is refused by the registry),
+ * when the directory does not load (a broken local graph is not in the catalog, so its prompts
+ * are not offered), and when the loaded graph has no such id. `cache` keeps one caller from
+ * compiling a directory more than once.
+ */
+export function dotPromptRaw(
+  home: string,
+  repoRoot: string,
+  id: string,
+  cache: Map<string, Record<string, string> | null> = new Map(),
+): string | null {
+  const dot = id.indexOf(".");
+  if (dot <= 0) return null;
+  const name = id.slice(0, dot);
+  let prompts = cache.get(name);
+  if (prompts === undefined) {
+    prompts = null;
+    if (isLocalDotGraph(home, name) && !existsSync(localGraphPath(home, name))) {
+      try {
+        prompts = loadDotGraph(home, name, repoRoot).prompts;
+      } catch {
+        prompts = null;
+      }
+    }
+    cache.set(name, prompts);
+  }
+  return prompts?.[id] ?? null;
 }
 
 /** every local graph that loads, plus a reason for each that does not — never throws */
@@ -244,6 +312,7 @@ export async function loadLocalGraphs(home: string, repoRoot: string): Promise<L
   const prompts: Record<string, Record<string, string>> = {};
   const format: Record<string, "dot"> = {};
   const dotFiles: Record<string, Record<string, string>> = {};
+  const dotStandard: Record<string, boolean> = {};
   const ts = listLocalTsNames(home);
   for (const name of ts) {
     try {
@@ -267,11 +336,12 @@ export async function loadLocalGraphs(home: string, repoRoot: string): Promise<L
       prompts[name] = loaded.prompts;
       format[name] = "dot";
       dotFiles[name] = loaded.files;
+      dotStandard[name] = loaded.standard;
     } catch (err) {
       problems.push({ name, error: err instanceof Error ? err.message : String(err) });
     }
   }
-  return { graphs, problems, prompts, format, dotFiles };
+  return { graphs, problems, prompts, format, dotFiles, dotStandard };
 }
 
 /**
@@ -303,5 +373,25 @@ export function deleteLocalGraph(home: string, name: string): boolean {
   const p = localGraphPath(home, name);
   if (!existsSync(p)) return false;
   unlinkSync(p);
+  return true;
+}
+
+/**
+ * HOW-135: delete a graph directory THE BUILDER WROTE — one that loads and is in the standard
+ * layout, so every file removed is one Howdah put there: `graph.dot` and the step files it
+ * names. Anything else in the directory stays, and so does the directory unless it is then
+ * empty. A hand-written directory (or one that does not load) is not touched: false.
+ */
+export function deleteStandardDotGraph(home: string, name: string, repoRoot: string): boolean {
+  let loaded;
+  try {
+    loaded = loadDotGraph(home, name, repoRoot);
+  } catch {
+    return false;
+  }
+  if (!loaded.standard) return false;
+  const dir = localDotDir(home, name);
+  for (const f of [DOT_GRAPH_FILE, ...new Set(Object.values(loaded.stepFiles))]) if (existsSync(join(dir, f))) unlinkSync(join(dir, f));
+  if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
   return true;
 }

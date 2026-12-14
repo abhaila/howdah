@@ -1256,11 +1256,18 @@ note("builder save", JSON.stringify(await send("PUT", "/api/graphs/triage-bug/bu
 writeFileSync(join(HOME, "graphs", "half-edited.ts"), "import { buildGraph } from \"../../core/graph-spec\";\nexport default buildGraph({ version: 1, name: \"half-edited\", nodes: [\n");
 
 // a run of the local graph, so it has history
+// HOW-135: a graph the builder CREATED is a graph directory, and its step files reach the engine
+// as data (`inlinePrompts`), exactly as cli/main.ts hands them over from the registry
+const localGraph = async (graph: string): Promise<{ g: any; inline: { inlinePrompts?: Record<string, string> } }> => {
+  const { isLocalDotGraph, loadDotGraph, loadLocalGraph } = await import(join(ROOT, "graphs/local.ts"));
+  if (!isLocalDotGraph(HOME, graph)) return { g: await loadLocalGraph(HOME, graph, ROOT), inline: {} };
+  const dot = loadDotGraph(HOME, graph, ROOT);
+  return { g: dot.graph, inline: { inlinePrompts: dot.prompts } };
+};
 try {
-  const { loadLocalGraph } = await import(join(ROOT, "graphs/local.ts"));
-  const g = await loadLocalGraph(HOME, "triage-bug", ROOT);
+  const { g, inline } = await localGraph("triage-bug");
   const id = "triage-bug-mhv4zq77";
-  const e = new Engine(g, { dir: join(RUNS, id), promptsDir: [join(HOME, "prompts"), PROMPTS], cwd: API, folderKind: "repo", name: "Invoices total off by one cent", executors: { agent: scriptedAgent((node) => node === "triage-bug.reproduce" ? { steps: [tool("Bash", { command: "bun test invoices -t rounding" }, "1 pass")], say: "It does not reproduce on main: the rounding test passes with the reported inputs.", writes: { reproduced: "no", repro_notes: "Ran the reported inputs (3 × 33.335) through `Invoice.total()` on main at 4e0c7d1: 100.01, as expected. The report may be against v2.3.1." } } : undefined) } });
+  const e = new Engine(g, { dir: join(RUNS, id), promptsDir: [join(HOME, "prompts"), PROMPTS], cwd: API, folderKind: "repo", name: "Invoices total off by one cent", ...inline, executors: { agent: scriptedAgent((node) => node === "triage-bug.reproduce" ? { steps: [tool("Bash", { command: "bun test invoices -t rounding" }, "1 pass")], say: "It does not reproduce on main: the rounding test passes with the reported inputs.", writes: { reproduced: "no", repro_notes: "Ran the reported inputs (3 × 33.335) through `Invoice.total()` on main at 4e0c7d1: 100.01, as expected. The report may be against v2.3.1." } } : undefined) } });
   const r = await e.start({ goal: "Invoice totals are off by one cent for three line items of 33.335" });
   retime(join(RUNS, id), 28, 25);
   note(id, `local-graph run → ${JSON.stringify(r)}`);
@@ -1324,10 +1331,9 @@ for (const [spec, what] of [
   note(`builder save ${spec.name}`, JSON.stringify(res).slice(0, 400));
 }
 try {
-  const { loadLocalGraph } = await import(join(ROOT, "graphs/local.ts"));
   const localEngine = async (graph: string, id: string, name: string, cwd: string, script: ScriptFor) => {
-    const g = await loadLocalGraph(HOME, graph, ROOT);
-    return new Engine(g, { dir: join(RUNS, id), promptsDir: [join(HOME, "prompts"), PROMPTS], cwd, folderKind: "repo", name, executors: { agent: scriptedAgent(script) } });
+    const { g, inline } = await localGraph(graph);
+    return new Engine(g, { dir: join(RUNS, id), promptsDir: [join(HOME, "prompts"), PROMPTS], cwd, folderKind: "repo", name, executors: { agent: scriptedAgent(script) }, ...inline });
   };
   const reviews: Record<string, NodeScript> = {
     "review-change.summarise": { steps: [tool("Bash", { command: "git diff main...HEAD --stat | tail -4" }, " api/src/main/kotlin/com/example/api/auth/Callback.kt | 41 ++++--\n api/src/test/kotlin/com/example/api/auth/CallbackTest.kt | 88 +++++\n 2 files changed, 121 insertions(+), 8 deletions(-)")], say: "The change caps the SSO redirect loop.", writes: { change_summary: "Caps the SSO callback at two redirects and renders a failure page on the third; adds CallbackTest (6 cases)." } },

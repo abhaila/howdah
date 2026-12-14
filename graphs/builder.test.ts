@@ -3,18 +3,20 @@
  * makes — what is on disk is always runnable — extended over the PROMPT files a builder save
  * also writes, plus the round trip the builder depends on to re-open its own work.
  */
-import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promptIdFor, promptIdsOf, readLocalPrompt, renderSpecModule, saveBuilderGraph, saveVerdict } from "./builder";
-import { loadLocalGraph, localGraphPath, localPromptsDir, ensureLocalDirs, promptSearchPath } from "./local";
-import { COMMAND_BUILTINS, WORKTREE_FACTS, coerceOperand, isBlocking, keepPath, specAdvice, specOf, specProblems, unknownCopyProblem, type GraphSpec, type NodeSpec } from "../core/graph-spec";
+import { materialiseBodies, promptIdFor, promptIdsOf, readLocalPrompt, renderSpecModule, saveBuilderGraph, saveVerdict } from "./builder";
+import { isLocalDotGraph, loadDotGraph, loadLocalGraph, localDotDir, localGraphPath, localPromptsDir, ensureLocalDirs, promptSearchPath } from "./local";
+import { COMMAND_BUILTINS, WORKTREE_FACTS, checkGraphDraft, coerceOperand, isBlocking, keepPath, specAdvice, specOf, specProblems, unknownCopyProblem, type GraphSpec, type NodeSpec } from "../core/graph-spec";
 import { frontMatterField, splitFrontMatter, templateReads } from "../core/template";
 import { defineGraph, type NodeDef } from "../core/graph";
 import { Engine } from "../engine/run";
 import type { PromptId } from "../core/prompt-ids";
 import { GRAPHS } from "./index";
+import { loadRegistry } from "./registry";
+import { computeCatalog } from "../engine/executors/catalog";
 // core/ is node-free and cannot import an executor, so the table REPEATS what the executors
 // know. This file is node-side, so it imports the executors' own constants and pins the repetition.
 import { LAUNCH_BUILTIN, LAUNCH_PRODUCES, LAUNCH_READS } from "../engine/executors/launch";
@@ -39,6 +41,49 @@ import { QA_REPLAY_BUILTIN } from "../engine/executors/qa";
 
 const ROOT = join(import.meta.dir, "..");
 const home = () => mkdtempSync(join(tmpdir(), "howdah-builder-"));
+
+/**
+ * HOW-135: a saved graph, whichever way it is written. A NEW graph is a directory
+ * (`graphs/<name>/graph.dot` + step files) read by loadDotGraph; a graph that was already a
+ * `.ts` module stays one and is imported by loadLocalGraph. Both are the launcher's own gate.
+ */
+const loadSaved = async (h: string, name: string) => (isLocalDotGraph(h, name) ? loadDotGraph(h, name, ROOT).graph : loadLocalGraph(h, name, ROOT));
+/** a step file of a graph directory */
+const stepFile = (h: string, name: string, step: string) => join(localDotDir(h, name), `${step}.md`);
+/** every file under `$HOWDAH_HOME/graphs` and `/prompts`, by relative path — what "changes nothing" is said about */
+function homeBytes(h: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (rel: string) => {
+    const abs = join(h, rel);
+    if (!existsSync(abs)) return;
+    if (!statSync(abs).isDirectory()) { out[rel] = readFileSync(abs, "utf8"); return; }
+    const names = readdirSync(abs);
+    if (names.length === 0) out[`${rel}/`] = "";
+    for (const f of names) walk(join(rel, f));
+  };
+  walk("graphs");
+  walk("prompts");
+  return out;
+}
+/**
+ * A graph as every save before HOW-135 left it: `<name>.ts` holding its spec, and its prompts
+ * in `$HOWDAH_HOME/prompts`. Such a graph KEEPS saving as `.ts`, so the tests about that path
+ * start from one.
+ */
+async function seedModule(h: string, spec: GraphSpec, prompts: Record<string, string>): Promise<void> {
+  ensureLocalDirs(h);
+  for (const [id, body] of Object.entries(prompts)) writeFileSync(join(localPromptsDir(h), `${id}.md`), `---\nid: ${id}\nversion: 1\n---\n${body}\n`);
+  writeFileSync(localGraphPath(h, spec.name), renderSpecModule(saveVerdict({ home: h, spec, prompts }).spec, ROOT));
+  await loadLocalGraph(h, spec.name, ROOT);
+}
+// The FIRST import of a local `.ts` graph in a process takes seconds (Bun resolving a module
+// from a fresh temp directory); every later one takes a millisecond. Before HOW-135 the first
+// save in this file paid that inside its own test. Now that a new graph is a directory nothing
+// pays it until a `.ts` test does, so it is paid once here, outside any test's five seconds.
+beforeAll(async () => {
+  const h = home();
+  await seedModule(h, { version: 1, name: "warm-up", description: "", fields: [], inputs: [], entry: "nap", nodes: [{ id: "nap", kind: "wait", duration: "1 s" }, { id: "done", kind: "terminal", outcome: "success" }], edges: [{ from: "nap", to: "done" }] }, {});
+}, 60_000);
 
 /** one spec exercising every node kind, every scope and several predicate shapes */
 function everything(name = "kitchen-sink"): GraphSpec {
@@ -105,7 +150,9 @@ describe("a builder graph is an ordinary local graph", () => {
     if (!saved.ok) return;
     expect(saved.created).toBe(true);
 
-    const loaded = await loadLocalGraph(h, spec.name, ROOT);
+    // HOW-135: a new graph is a directory — no module beside it, and no prompts directory at all
+    expect(Object.keys(homeBytes(h)).sort()).toEqual(["graphs/kitchen-sink/build.md", "graphs/kitchen-sink/graph.dot", "graphs/kitchen-sink/plan-it.md"]);
+    const loaded = await loadSaved(h, spec.name);
     loaded.validateOrThrow();
     // reads are DERIVED from the prompt body, so the spec on disk differs from the input in
     // exactly that one way — and in no other
@@ -122,7 +169,7 @@ describe("a builder graph is an ordinary local graph", () => {
     const h = home();
     const spec = everything();
     await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: bodies(spec) });
-    const g = await loadLocalGraph(h, spec.name, ROOT);
+    const g = await loadSaved(h, spec.name);
     expect(Object.values(g.def.nodes).map((n) => n.kind).sort()).toEqual(
       ["agent", "agent", "approval", "command", "terminal", "terminal", "wait", "worktree", "worktree"],
     );
@@ -139,45 +186,42 @@ describe("a builder graph is an ordinary local graph", () => {
     // the client claims it reads nothing; the body says otherwise, and the body wins
     const lying: GraphSpec = { ...spec, nodes: spec.nodes.map((n) => (n.id === "build" ? { ...n, reads: [] } : n)) };
     await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: lying, prompts: bodies(spec) });
-    const g = await loadLocalGraph(h, spec.name, ROOT);
+    const g = await loadSaved(h, spec.name);
     const build = g.def.nodes["build"]!;
     expect(build.kind === "agent" && build.reads).toEqual(["goal", "plan"]);
   });
 });
 
 describe("a refused save changes nothing — the graph OR its prompts", () => {
-  test("the second save is rejected and both files hold the first version", async () => {
-    const h = home();
-    const spec = everything("guarded");
-    const first = bodies(spec);
-    expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: first })).ok).toBe(true);
+  // HOW-135: the same promise for both formats — a graph directory, and a `.ts` module from before
+  for (const format of ["dot", "ts"] as const)
+    test(`the second save is rejected and every file holds the first version (${format})`, async () => {
+      const h = home();
+      const spec = everything("guarded");
+      const first = bodies(spec);
+      if (format === "ts") await seedModule(h, spec, first);
+      else expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: first })).ok).toBe(true);
+      expect(existsSync(localGraphPath(h, "guarded"))).toBe(format === "ts");
+      const before = homeBytes(h);
 
-    const graphBytes = readFileSync(localGraphPath(h, "guarded"), "utf8");
-    const promptBytes = Object.fromEntries(
-      Object.keys(first).map((id) => [id, readFileSync(join(localPromptsDir(h), `${id}.md`), "utf8")]),
-    );
-
-    // a dangling redesignTo: valid JSON, refused by validate()
-    const broken: GraphSpec = {
-      ...spec,
-      nodes: spec.nodes.map((n) => (n.kind === "approval" ? { ...n, redesignTo: "no-such-step" } : n)),
-    };
-    const refused = await saveBuilderGraph({ intent: "update",
-      home: h, repoRoot: ROOT, spec: broken,
-      prompts: Object.fromEntries(Object.keys(first).map((id) => [id, "REWRITTEN — must not survive"])),
+      // a dangling redesignTo: valid JSON, refused by validate()
+      const broken: GraphSpec = {
+        ...spec,
+        nodes: spec.nodes.map((n) => (n.kind === "approval" ? { ...n, redesignTo: "no-such-step" } : n)),
+      };
+      const refused = await saveBuilderGraph({ intent: "update",
+        home: h, repoRoot: ROOT, spec: broken,
+        prompts: Object.fromEntries(Object.keys(first).map((id) => [id, "REWRITTEN — must not survive"])),
+      });
+      expect(refused.ok).toBe(false);
+      // the refusal is specProblems()' wording, not validate()'s: the browser had already shown
+      // the operator this exact sentence, on the pane that fixes it
+      if (!refused.ok) {
+        expect(refused.error).toContain('sends "ask for changes" to a step that no longer exists');
+        expect(refused.error).not.toContain("redesigns to unknown node");
+      }
+      expect(homeBytes(h)).toEqual(before);
     });
-    expect(refused.ok).toBe(false);
-    // the refusal is specProblems()' wording, not validate()'s: the browser had already shown
-    // the operator this exact sentence, on the pane that fixes it
-    if (!refused.ok) {
-      expect(refused.error).toContain('sends "ask for changes" to a step that no longer exists');
-      expect(refused.error).not.toContain("redesigns to unknown node");
-    }
-
-    expect(readFileSync(localGraphPath(h, "guarded"), "utf8")).toBe(graphBytes);
-    for (const [id, bytes] of Object.entries(promptBytes))
-      expect(readFileSync(join(localPromptsDir(h), `${id}.md`), "utf8")).toBe(bytes);
-  });
 
   test("a first save that fails leaves no half-made graph and no orphan prompts", async () => {
     const h = home();
@@ -186,6 +230,8 @@ describe("a refused save changes nothing — the graph OR its prompts", () => {
     expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: broken, prompts: bodies(spec) })).ok).toBe(false);
     expect(existsSync(localGraphPath(h, "never-was"))).toBe(false);
     for (const id of Object.keys(bodies(spec))) expect(existsSync(join(localPromptsDir(h), `${id}.md`))).toBe(false);
+    // HOW-135: nor a directory, half-made or empty
+    expect(homeBytes(h)).toEqual({});
   });
 });
 
@@ -225,17 +271,15 @@ describe("what a prompt id is allowed to be", () => {
     const h = home();
     const victim = tiny("victim", "victim.work");
     expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: victim, prompts: { "victim.work": "Do the work. {{ context.goal }}" } })).ok).toBe(true);
-    const path = join(localPromptsDir(h), "victim.work.md");
-    const before = readFileSync(path, "utf8");
-    const listing = readdirSync(localPromptsDir(h)).sort();
+    const before = homeBytes(h);
+    expect(before["graphs/victim/work.md"]).toContain("Do the work.");
 
     const attacker = tiny("attacker", "victim.work");
     const r = await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: attacker, prompts: { "victim.work": "PWNED. {{ context.goal }}" } });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toContain("another graph's prompt");
-    expect(readFileSync(path, "utf8")).toBe(before);
     expect(existsSync(localGraphPath(h, "attacker"))).toBe(false);
-    expect(readdirSync(localPromptsDir(h)).sort()).toEqual(listing);
+    expect(homeBytes(h)).toEqual(before);
   });
 
   test("the same id in the PAYLOAD alone is refused too — the two guards leave no hole", async () => {
@@ -265,13 +309,26 @@ describe("what a prompt id is allowed to be", () => {
 
   test("an existing prompt file keeps its version rather than being renumbered", async () => {
     const h = home();
-    ensureLocalDirs(h);
-    writeFileSync(join(localPromptsDir(h), "versioned.work.md"), "---\nid: versioned.work\nversion: 7\n---\nold body\n");
     const spec = tiny("versioned", "versioned.work");
-    expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: { "versioned.work": "new body {{ context.goal }}" } })).ok).toBe(true);
+    await seedModule(h, spec, { "versioned.work": "old body {{ context.goal }}" });
+    writeFileSync(join(localPromptsDir(h), "versioned.work.md"), "---\nid: versioned.work\nversion: 7\n---\nold body {{ context.goal }}\n");
+    expect((await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec, prompts: { "versioned.work": "new body {{ context.goal }}" } })).ok).toBe(true);
     const raw = readFileSync(join(localPromptsDir(h), "versioned.work.md"), "utf8");
     expect(raw).toContain("version: 7");
     expect(readLocalPrompt(h, "versioned.work")).toBe("new body {{ context.goal }}");
+  });
+
+  test("HOW-135: ...and so does a graph directory's step file, on an update", async () => {
+    const h = home();
+    const spec = tiny("versioned", "versioned.work");
+    expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: { "versioned.work": "old body {{ context.goal }}" } })).ok).toBe(true);
+    const file = stepFile(h, "versioned", "work");
+    // a new step file says no version (it is 1); a revision since then is the file's own to keep
+    expect(readFileSync(file, "utf8")).toBe("---\n---\nold body {{ context.goal }}\n");
+    writeFileSync(file, "---\nversion: 7\n---\nold body {{ context.goal }}\n");
+    expect((await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec, prompts: { "versioned.work": "new body {{ context.goal }}" } })).ok).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("---\nversion: 7\n---\nnew body {{ context.goal }}\n");
+    expect(loadDotGraph(h, "versioned", ROOT).prompts["versioned.work"]).toBe("---\nid: versioned.work\nversion: 7\n---\nnew body {{ context.goal }}\n");
   });
 });
 
@@ -285,7 +342,9 @@ describe("the rendered module", () => {
     expect(src).toContain(String.raw`not a string\"; process.exit(1); const x = \"`);
     // and the proof is that the module still loads, with the prose intact as prose
     await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: bodies(spec) });
-    expect((await loadLocalGraph(h, "sneaky", ROOT)).def.description).toBe(spec.description);
+    expect((await loadSaved(h, "sneaky")).def.description).toBe(spec.description);
+    // HOW-135: and in a graph directory it is a quoted string with its quotes escaped, nothing more
+    expect(readFileSync(join(localDotDir(h, "sneaky"), "graph.dot"), "utf8")).toContain(String.raw`description = "not a string\"; process.exit(1); const x = \""`);
   });
 
   test("the import is absolute, because a local graph is imported from a temp dir", () => {
@@ -295,43 +354,39 @@ describe("the rendered module", () => {
 
 
 describe("an IO failure is still all-or-nothing (the writes live inside the try)", () => {
-  test("a prompt that cannot be created leaves every earlier file byte-identical", async () => {
-    const h = home();
-    const spec = everything("io-fail");
-    expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: bodies(spec) })).ok).toBe(true);
+  for (const format of ["dot", "ts"] as const)
+    test(`a file that cannot be created leaves every earlier file byte-identical (${format})`, async () => {
+      const h = home();
+      const spec = everything("io-fail");
+      if (format === "ts") await seedModule(h, spec, bodies(spec));
+      else expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: bodies(spec) })).ok).toBe(true);
+      const before = homeBytes(h);
 
-    const graphBytes = readFileSync(localGraphPath(h, "io-fail"), "utf8");
-    const promptBytes = Object.fromEntries(
-      Object.keys(bodies(spec)).map((id) => [id, readFileSync(join(localPromptsDir(h), `${id}.md`), "utf8")]),
-    );
-
-    // a second save that ADDS a step, so the existing prompt files are rewritten (allowed —
-    // the files themselves are writable) and a new one has to be CREATED, which needs write
-    // permission on the directory. Taking that away makes the loop throw half way through:
-    // the exact failure restore() could not see while the writes sat outside the try.
-    const grown: GraphSpec = {
-      ...spec,
-      nodes: [...spec.nodes, { id: "extra", kind: "agent", title: "One more", prompt: promptIdFor("io-fail", "extra"), reads: [], writes: [] }],
-      edges: spec.edges.map((e) => (e.from === "settle" ? { ...e, to: "extra" } : e)).concat([{ from: "extra", to: "check-pr" }]),
-    };
-    const rewritten = {
-      ...Object.fromEntries(Object.keys(bodies(spec)).map((id) => [id, "REWRITTEN — must not survive"])),
-      [promptIdFor("io-fail", "extra")]: "never written",
-    };
-    chmodSync(localPromptsDir(h), 0o500);
-    try {
-      const refused = await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec: grown, prompts: rewritten });
-      expect(refused.ok).toBe(false);
-      if (!refused.ok) expect(refused.error).toMatch(/EACCES|permission denied/i);
-    } finally {
-      chmodSync(localPromptsDir(h), 0o700);
-    }
-
-    expect(readFileSync(localGraphPath(h, "io-fail"), "utf8")).toBe(graphBytes);
-    for (const [id, bytes] of Object.entries(promptBytes))
-      expect(readFileSync(join(localPromptsDir(h), `${id}.md`), "utf8")).toBe(bytes);
-    expect(readdirSync(localPromptsDir(h)).sort()).toEqual(Object.keys(promptBytes).map((id) => `${id}.md`).sort());
-  });
+      // a second save that ADDS a step, so the existing files are rewritten (allowed — the
+      // files themselves are writable) and a new one has to be CREATED, which needs write
+      // permission on the directory. Taking that away makes the loop throw half way through:
+      // the exact failure restore() could not see while the writes sat outside the try.
+      const grown: GraphSpec = {
+        ...spec,
+        nodes: [...spec.nodes, { id: "extra", kind: "agent", title: "One more", prompt: promptIdFor("io-fail", "extra"), reads: [], writes: [] }],
+        edges: spec.edges.map((e) => (e.from === "settle" ? { ...e, to: "extra" } : e)).concat([{ from: "extra", to: "check-pr" }]),
+      };
+      const rewritten = {
+        ...Object.fromEntries(Object.keys(bodies(spec)).map((id) => [id, "REWRITTEN — must not survive"])),
+        [promptIdFor("io-fail", "extra")]: "never written",
+      };
+      // where the new file would be made: the graph's own directory, or the shared prompts one
+      const locked = format === "ts" ? localPromptsDir(h) : localDotDir(h, "io-fail");
+      chmodSync(locked, 0o500);
+      try {
+        const refused = await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec: grown, prompts: rewritten });
+        expect(refused.ok).toBe(false);
+        if (!refused.ok) expect(refused.error).toMatch(/EACCES|permission denied/i);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+      expect(homeBytes(h)).toEqual(before);
+    });
 });
 
 describe("what an executor can emit — the table checked against the executors themselves", () => {
@@ -760,7 +815,7 @@ describe("the browser's verdict and the server's gate cannot disagree", () => {
     const h = home();
     const first = PRESETS[0]!.build("collides");
     expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: first.spec, prompts: pickPrompts(first) })).ok).toBe(true);
-    const graphBytes = readFileSync(localGraphPath(h, "collides"), "utf8");
+    const graphBytes = homeBytes(h);
 
     const fresh = PRESETS[0]!.build("collides");
     const problems = draftProblems(fresh, { taken: ["collides"] });
@@ -773,7 +828,7 @@ describe("the browser's verdict and the server's gate cannot disagree", () => {
       expect(refused.code).toBe("exists");
       expect(problems.map((x) => x.message)).toContain(refused.error);
     }
-    expect(readFileSync(localGraphPath(h, "collides"), "utf8")).toBe(graphBytes);
+    expect(homeBytes(h)).toEqual(graphBytes);
 
     // an already-saved draft legitimately owns its own name, so the same draft as an UPDATE is clean
     expect(draftProblems({ ...fresh, saved: true }, { taken: ["collides"] })).toEqual([]);
@@ -831,7 +886,7 @@ describe("the browser's verdict and the server's gate cannot disagree", () => {
 
     const saved = await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: pickPrompts({ ...draft, spec }) });
     expect(saved.ok, saved.ok ? "" : saved.error).toBe(true);
-    expect((await loadLocalGraph(h, "advised", ROOT)).def.name).toBe("advised");
+    expect((await loadSaved(h, "advised")).def.name).toBe("advised");
   });
 
   test("a BLOCKING problem is still refused, and the browser named the same one first", async () => {
@@ -870,9 +925,10 @@ describe("the browser's verdict and the server's gate cannot disagree", () => {
       const d = preset.build(`p-${preset.id}`);
       const saved = await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: d.spec, prompts: pickPrompts(d) });
       expect(saved.ok, saved.ok ? "" : `${preset.id}: ${saved.error}`).toBe(true);
-      // loadLocalGraph is the launcher's own gate: it imports, validates and checks that every
-      // agent step's prompt file exists. It throws rather than returning a verdict.
-      const loaded = await loadLocalGraph(h, `p-${preset.id}`, ROOT);
+      // the loader is the launcher's own gate: it reads the directory, runs the builder's verdict
+      // over spec and bodies, and validates. It throws rather than returning a verdict.
+      expect(isLocalDotGraph(h, `p-${preset.id}`), preset.id).toBe(true);
+      const loaded = await loadSaved(h, `p-${preset.id}`);
       expect(loaded.def.name, preset.id).toBe(`p-${preset.id}`);
     }
   });
@@ -905,6 +961,21 @@ describe("the bodies are checked on both sides, and both sides agree (HOW-60)", 
     const draft = PRESETS[0]!.build("on-disk");
     expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: draft.spec, prompts: pickPrompts(draft) })).ok).toBe(true);
     // hand-edited after the save
+    const path = stepFile(h, "on-disk", "work");
+    const saved = readFileSync(path, "utf8");
+    writeFileSync(path, saved.replace(/\n$/, `\n${INCLUDE}\n`));
+    const r = await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec: draft.spec, prompts: {} });
+    expect(r.ok).toBe(false);
+    // HOW-135: a graph directory with an include no longer LOADS (HOW-133's gate), so the save
+    // says so and sends the operator to the file, and writes nothing
+    if (!r.ok) expect(r.error).toMatch(/^graphs\/on-disk\/ does not load, so the builder cannot save over it .*\{\{> … \}\}/);
+    expect(readFileSync(path, "utf8")).toContain(INCLUDE);
+  });
+
+  test("...and for a `.ts` graph, whose prompt file is in the prompts directory, with the browser's sentence", async () => {
+    const h = home();
+    const draft = PRESETS[0]!.build("on-disk");
+    await seedModule(h, draft.spec, pickPrompts(draft) as Record<string, string>);
     const path = join(localPromptsDir(h), "on-disk.work.md");
     writeFileSync(path, readFileSync(path, "utf8").replace(/\n$/, `\n${INCLUDE}\n`));
     const r = await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec: draft.spec, prompts: {} });
@@ -1042,7 +1113,7 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
   const WITHOUT_INCLUDE = "implementation.plan";
 
   /** what a run started over the same search path pins for each id, read from its run dir */
-  async function pinnedByEngine(h: string, ids: PromptId[]): Promise<Record<string, string>> {
+  async function pinnedByEngine(h: string, ids: PromptId[], inlinePrompts?: Record<string, string>): Promise<Record<string, string>> {
     const dir = mkdtempSync(join(tmpdir(), "howdah-pin-"));
     // the agent steps are never reached: pinning covers every agent node at start, and the
     // entry command fails, so the run parks before any of them renders
@@ -1051,7 +1122,7 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
     const chain = ["gate", ...ids.map((_, i) => `a${i}`), "done"];
     const edges = chain.slice(1).map((to, i) => ({ from: chain[i]!, to }));
     const engine = new Engine(defineGraph<any>({ name: "pin-probe", entry: "gate", inputs: [], nodes, edges }), {
-      dir, promptsDir: promptSearchPath(h, ROOT),
+      dir, promptsDir: promptSearchPath(h, ROOT), inlinePrompts,
       executors: { command: async () => ({ status: "failed", reason: "pin probe stops here", writes: {} }) },
     });
     await engine.start({});
@@ -1077,7 +1148,8 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
   }
 
   const bodyOfFile = (raw: string) => splitFrontMatter(raw).body;
-  const savedRaw = (h: string, id: string) => readFileSync(join(localPromptsDir(h), `${id}.md`), "utf8");
+  /** HOW-135: the prompt file a run of the saved graph PINS for `id` — the step file's body under the loader's front matter */
+  const savedRaw = (h: string, id: string) => loadDotGraph(h, id.split(".")[0]!, ROOT).prompts[id]!;
 
   test("the base prompts are what this test claims: one includes, one does not", () => {
     expect(readFileSync(join(ROOT, "prompts", `${WITH_INCLUDE}.md`), "utf8")).toContain("{{>");
@@ -1149,10 +1221,9 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
     const spec = copySpec("kept", ["{{ context.goal }}"]);
     const first = { "kept.first": "One {{ context.goal }}", "kept.second": "Two {{ context.goal }}" };
     expect((await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec, prompts: first })).ok).toBe(true);
-    const snapshot = () => Object.fromEntries(
-      [localGraphPath(h, "kept"), ...readdirSync(localPromptsDir(h)).map((f) => join(localPromptsDir(h), f))].map((p) => [p, readFileSync(p, "utf8")]),
-    );
+    const snapshot = () => homeBytes(h);
     const before = snapshot();
+    expect(Object.keys(before).sort()).toEqual(["graphs/kept/first.md", "graphs/kept/graph.dot", "graphs/kept/second.md"]);
     const r = await saveBuilderGraph({
       intent: "update", home: h, repoRoot: ROOT, spec,
       prompts: { "kept.first": "REWRITTEN {{ context.goal }}", "kept.second": { copyOf: "nope" } },
@@ -1176,7 +1247,7 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
     expect(readdirSync(localPromptsDir(h))).toEqual(["broken.base.md"]);
   });
 
-  test("`drafted` survives save → loadLocalGraph → spec, alongside a copied body", async () => {
+  test("`drafted` survives save → load → spec, alongside a copied body", async () => {
     const h = home();
     const drafted = { run: "draft-graph-abc123", draftHash: "c53:00000000000001" };
     const pinned = await pinnedByEngine(h, [WITHOUT_INCLUDE]);
@@ -1186,8 +1257,8 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
       prompts: { "drafted-one.first": { copyOf: WITHOUT_INCLUDE }, "drafted-one.second": "Then {{ context.goal }}" },
     });
     expect(r.ok, r.ok ? "" : r.error).toBe(true);
-    expect(readFileSync(localGraphPath(h, "drafted-one"), "utf8")).toContain(`"draftHash": "${drafted.draftHash}"`);
-    const loaded = await loadLocalGraph(h, "drafted-one", ROOT);
+    expect(readFileSync(join(localDotDir(h, "drafted-one"), "graph.dot"), "utf8")).toContain(`drafted_hash = "${drafted.draftHash}"`);
+    const loaded = await loadSaved(h, "drafted-one");
     expect(specOf(loaded)?.drafted).toEqual(drafted);
   });
 
@@ -1216,5 +1287,105 @@ describe("copyOf bodies are written out as the text a run pins (HOW-63)", () => 
     expect(s.ok).toBe(false);
     if (!s.ok) expect(s.error).toContain("shadow");
     expect(existsSync(join(localPromptsDir(h), `${WITHOUT_INCLUDE}.md`))).toBe(false);
+  });
+
+  /**
+   * HOW-135: a graph the builder creates keeps its instructions in `graphs/<name>/<step>.md` and
+   * writes nothing to `$HOWDAH_HOME/prompts`, so a copy of one of its steps has to be found in
+   * that directory — where a run of that graph pins it from (the registry's inline prompts).
+   */
+  describe("a copy of a step of a graph saved as a directory (HOW-135)", () => {
+    const ALPHA_BODY = "Alpha does {{ context.goal }}.\n\nThen it reports.\n";
+    const oneStep = (name: string): GraphSpec => ({ ...copySpec(name, ["{{ context.goal }}"]), entry: "work", nodes: [
+      { id: "work", kind: "agent", prompt: `${name}.work`, reads: [], writes: [] },
+      { id: "done", kind: "terminal", outcome: "success" },
+    ], edges: [{ from: "work", to: "done" }] });
+    async function alpha(h: string): Promise<void> {
+      const r = await saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: oneStep("alpha"), prompts: { "alpha.work": ALPHA_BODY } });
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(isLocalDotGraph(h, "alpha")).toBe(true);
+      expect(existsSync(localPromptsDir(h))).toBe(false);
+    }
+    const copyAlpha = (h: string) =>
+      saveBuilderGraph({ intent: "create", home: h, repoRoot: ROOT, spec: oneStep("beta"), prompts: { "beta.work": { copyOf: "alpha.work" } } });
+
+    test("the copy saves, and holds the body a run of the original pins", async () => {
+      const h = home();
+      await alpha(h);
+      // what a run of alpha pins: the engine, given the registry's inline prompts for it
+      const registry = await loadRegistry(h, ROOT);
+      expect(registry.prompts?.["alpha"]).toEqual(loadDotGraph(h, "alpha", ROOT).prompts);
+      const pinned = await pinnedByEngine(h, ["alpha.work" as PromptId], registry.prompts?.["alpha"]);
+
+      const r = await copyAlpha(h);
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      const saved = readFileSync(stepFile(h, "beta", "work"), "utf8");
+      // a standard step file: the default id and version 1 are not written, so beta's step file is alpha's, byte for byte
+      expect(saved).toBe(readFileSync(stepFile(h, "alpha", "work"), "utf8"));
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe(ALPHA_BODY);
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe(bodyOfFile(pinned["alpha.work"]!));
+      expect(frontMatterField(splitFrontMatter(savedRaw(h, "beta.work")).frontmatter, "id")).toBe("beta.work");
+      expect(frontMatterField(splitFrontMatter(savedRaw(h, "beta.work")).frontmatter, "version")).toBe("1");
+      expect(existsSync(localPromptsDir(h))).toBe(false);
+      // and the materialiser alone says the same — it is what a draft's check and its review read
+      expect(materialiseBodies(h, ROOT, { "x.y": { copyOf: "alpha.work" } })).toEqual({ ok: true, texts: { "x.y": ALPHA_BODY } });
+    });
+
+    test("a draft copying it passes checkGraphDraft with the real catalog and the real materialiser", async () => {
+      const h = home();
+      await alpha(h);
+      const catalog = computeCatalog(await loadRegistry(h, ROOT), 10_000_000);
+      expect(catalog.graphs.find((g) => g.name === "alpha")?.promptIds).toEqual(["alpha.work"]);
+      const base = specOf(loadDotGraph(h, "alpha", ROOT).graph)!;
+      const draft = {
+        spec: { ...base, name: "beta", nodes: base.nodes.map((n) => (n.kind === "agent" ? { ...n, prompt: "beta.work" } : n)) },
+        prompts: { "beta.work": { copyOf: "alpha.work" } },
+        based_on: "alpha",
+        notes: "An unchanged copy.",
+      };
+      expect(checkGraphDraft(draft, catalog, (b) => materialiseBodies(h, ROOT, b))).toEqual([]);
+    });
+
+    test("the directory wins over a stray file of the same id in the prompts directory — it is what the run pins", async () => {
+      const h = home();
+      await alpha(h);
+      ensureLocalDirs(h);
+      writeFileSync(join(localPromptsDir(h), "alpha.work.md"), "---\nid: alpha.work\nversion: 1\n---\nSTRAY {{ context.goal }}\n");
+      const r = await copyAlpha(h);
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe(ALPHA_BODY);
+    });
+
+    test("a name that is both a .ts and a directory copies from the .ts graph's prompt: the module is the graph", async () => {
+      const h = home();
+      await alpha(h);
+      ensureLocalDirs(h);
+      writeFileSync(localGraphPath(h, "alpha"), renderSpecModule({ ...oneStep("alpha"), nodes: oneStep("alpha").nodes.map((n) => (n.kind === "agent" ? { ...n, reads: ["goal"] } : n)) }, ROOT));
+      writeFileSync(join(localPromptsDir(h), "alpha.work.md"), "---\nid: alpha.work\nversion: 1\n---\nFrom the module {{ context.goal }}\n");
+      const r = await copyAlpha(h);
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(bodyOfFile(savedRaw(h, "beta.work"))).toBe("From the module {{ context.goal }}\n");
+    });
+
+    test("a directory that does not load is not a source: refused in the operator's words, nothing written", async () => {
+      const h = home();
+      await alpha(h);
+      writeFileSync(join(localDotDir(h, "alpha"), "graph.dot"), "digraph alpha { this is not a graph");
+      const before = homeBytes(h);
+      const r = await copyAlpha(h);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toBe(unknownCopyProblem("beta.work", "alpha.work").message);
+      expect(homeBytes(h)).toEqual(before);
+      expect(existsSync(localDotDir(h, "beta"))).toBe(false);
+    });
+
+    test("an update that copies a step onto itself leaves the directory byte-identical", async () => {
+      const h = home();
+      await alpha(h);
+      const before = homeBytes(h);
+      const r = await saveBuilderGraph({ intent: "update", home: h, repoRoot: ROOT, spec: specOf(loadDotGraph(h, "alpha", ROOT).graph)!, prompts: { "alpha.work": { copyOf: "alpha.work" } } });
+      expect(r.ok, r.ok ? "" : r.error).toBe(true);
+      expect(homeBytes(h)).toEqual(before);
+    });
   });
 });

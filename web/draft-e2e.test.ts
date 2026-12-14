@@ -5,13 +5,13 @@
  * carrying `drafted`, the run then reports it saved, and a canvas save marks it edited.
  */
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, type Executor } from "../engine/run";
 import { claudeExecutor } from "../engine/executors/claude";
 import { draftGraph } from "../graphs/draft-graph";
-import { loadLocalGraph, localGraphPath } from "../graphs/local";
+import { loadDotGraph, localDotDir, localGraphPath } from "../graphs/local";
 import { specOf, type GraphSpec } from "../core/graph-spec";
 import { CATALOG, cleanDraft, materialiseFake } from "../core/fixtures/graph-draft";
 import { createHowdahServer } from "./server";
@@ -66,15 +66,17 @@ test("a fake-claude draft-graph run → the card's routes → a saved, loadable 
   expect(taken.status).toBe(409);
   expect(((await taken.json()) as { error: string }).error).toBe(`"quick-task" is one of Howdah's own graphs — pick another name`);
 
-  // 4. a free name: 201, and the module carries the run
+  // 4. a free name: 201, and the graph — a graph directory, as every new graph is (HOW-135) —
+  // carries the run
   const saved = await send("POST", `/api/runs/${RUN}/draft/save`, { name: "reviewed-task" });
   expect(saved.status).toBe(201);
-  const source = readFileSync(localGraphPath(home, "reviewed-task"), "utf8");
-  expect(source).toContain('"drafted"');
-  expect(source).toContain(`"run": "${RUN}"`);
+  const source = readFileSync(join(localDotDir(home, "reviewed-task"), "graph.dot"), "utf8");
+  expect(source).toContain(`drafted_run = "${RUN}"`);
+  expect(source).toContain(`drafted_hash = "${draft.draftHash}"`);
+  expect(existsSync(localGraphPath(home, "reviewed-task"))).toBe(false);
 
   // 5. it loads through the same gate as any local graph
-  const spec = specOf(await loadLocalGraph(home, "reviewed-task", ROOT)) as GraphSpec;
+  const spec = specOf(loadDotGraph(home, "reviewed-task", ROOT).graph) as GraphSpec;
   expect(spec.drafted).toEqual({ run: RUN, draftHash: draft.draftHash });
 
   // 6. the run now reports it saved — a reload never offers Save again
@@ -84,4 +86,5 @@ test("a fake-claude draft-graph run → the card's routes → a saved, loadable 
   const moved = { ...spec, nodes: spec.nodes.map((n, i) => (i === 0 ? { ...n, position: { x: 320, y: 40 } } : n)) };
   expect((await send("PUT", "/api/graphs/reviewed-task/builder", { intent: "update", spec: moved, prompts: {} })).status).toBe(200);
   expect(((await (await fetch(url(`/api/runs/${RUN}/draft`))).json()) as { saved: unknown }).saved).toEqual({ name: "reviewed-task", edited: true });
+  expect(readFileSync(join(localDotDir(home, "reviewed-task"), "graph.dot"), "utf8")).toContain("drafted_edited = true");
 }, 30_000);

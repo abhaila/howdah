@@ -44,6 +44,12 @@ export interface Draft {
   prompts: Record<string, string>;
   /** false until the graph exists on disk: the name is the file name, so it stops moving */
   saved: boolean;
+  /**
+   * HOW-135: `"ts"` for a graph that already exists as a `<name>.ts` module — it keeps saving
+   * as one. Absent for everything else: a new graph, and one saved since, is a graph directory.
+   * Only what the panel says saving writes depends on it; the server decides the format itself.
+   */
+  format?: "ts";
 }
 
 export type StepKind = NodeSpec["kind"];

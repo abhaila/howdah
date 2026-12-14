@@ -19,15 +19,27 @@
  * someone with that file open. docs/designs/graph-dot-spike.md explains each format decision;
  * the short version:
  *
- *   graph attributes   description, entry, inputs, optional_inputs, permission_mode, cycle_start
+ *   graph attributes   description, entry, inputs, optional_inputs, cycle_start, the agent
+ *                      defaults (CONFIG_ATTRS: harness, model, effort, permission_mode, …) and a
+ *                      drafted graph's provenance (drafted_run, drafted_hash, drafted_edited)
+ *   fields             `"field:<key>" [shape=note, kind=…, scope=…, choices="a|b", description=…]`
+ *                      — the registry, in order (HOW-135). A graph that has one may write every
+ *                      other mention of a field as a bare key
  *   start / finish     `shape=Mdiamond` is the start marker (its one edge names the entry);
- *                      `shape=Msquare` is a Finish step (`outcome=`, `label=`)
- *   kind by attribute  prompt= agent, run= command, worktree= worktree, wait= wait
- *   agent fields       the prompt file's front matter: `id`, `version`, `writes`, and optionally `reads`
+ *                      `shape=Msquare` is a Finish step (`outcome=`, `title=`, `label=`)
+ *   kind by attribute  prompt= agent, run= command, worktree= worktree, wait= wait,
+ *                      proposal= approval, parallel= parallel
+ *   agent fields       the prompt file's front matter: `id`, `version`, `writes` (typed, or a list
+ *                      of bare keys), and optionally `reads`; or `writes="a, b"` on the node,
+ *                      for two steps that share one file and write differently
  *   command fields     `writes="key:kind:scope:a|b, …"`, `reads="a, b"` on the node
  *   conditions         `condition="k=v" | "k!=v" | "k in [a, b]" | "k is true|false|empty|not empty"`;
  *                      no condition = the Otherwise; order in the file is priority
+ *
+ * HOW-135: core/graph-dot-write.ts is the other direction, and shares the tables below, so what
+ * the builder can save is what this file can read.
  */
+import { AGENT_CONFIG_KEYS, type AgentConfig } from "./graph";
 import {
   buildGraph, coerceOperand, derivedReads, FIELD_KINDS, isBlocking, neutralSentence, parseAgentConfig, parseGraphSpec, promptIdFor,
   SCOPE_LABELS, SPEC_FIELD_KEY, SPEC_GRAPH_NAME, SPEC_NODE_ID, SPEC_PROMPT_ID, specProblems, unmatchableOperand,
@@ -83,17 +95,63 @@ export interface GraphDotOptions {
   /** the DOT file inside the directory (default graph.dot) */
   dotFile?: string;
   library?: GraphDotLibrary;
+  /**
+   * HOW-135: `false` reads the files into a spec and stops — no `specProblems`, no `validate()`.
+   * The writer's own round-trip check asks for this: it proves the FORMAT held the spec, which is
+   * a different question from whether the graph may run (the save's verdict before it, and the
+   * loader's gate after it, answer that one).
+   */
+  verdict?: false;
 }
 
 const SCOPES = Object.keys(SCOPE_LABELS) as Scope[];
+
+type ConfigKey = (typeof AGENT_CONFIG_KEYS)[number];
+/** how one AgentConfig setting is written: a bare word, quoted text, a whole number, true/false, or a comma list */
+export interface ConfigAttr { attr: string; key: ConfigKey; sub?: "allow" | "deny"; type: "word" | "text" | "int" | "bool" | "list" }
+/**
+ * Every AgentConfig setting as an attribute, in the order the writer writes them — on the graph
+ * (its defaults) and on an agent step (its own config). ONE table for the reader and the writer
+ * (HOW-135), and the check under it fails tsc when core/graph.ts gains a setting this lacks.
+ */
+export const CONFIG_ATTRS = [
+  { attr: "harness", key: "harness", type: "word" },
+  { attr: "model", key: "model", type: "text" },
+  { attr: "effort", key: "effort", type: "word" },
+  { attr: "permission_mode", key: "permissionMode", type: "word" },
+  { attr: "max_turns", key: "maxTurns", type: "int" },
+  { attr: "skills", key: "skills", type: "list" },
+  { attr: "turn_timeout_ms", key: "turnTimeoutMs", type: "int" },
+  { attr: "stuck_detection", key: "stuckDetection", type: "bool" },
+  { attr: "context_cap", key: "contextCap", type: "int" },
+  { attr: "tools_allow", key: "tools", sub: "allow", type: "list" },
+  { attr: "tools_deny", key: "tools", sub: "deny", type: "list" },
+  { attr: "diagnostics", key: "diagnostics", type: "bool" },
+  { attr: "context_retries", key: "contextRetries", type: "int" },
+] as const satisfies readonly ConfigAttr[];
+const EVERY_CONFIG_KEY_HAS_AN_ATTR: Exclude<ConfigKey, (typeof CONFIG_ATTRS)[number]["key"]> extends never ? true : never = true;
+void EVERY_CONFIG_KEY_HAS_AN_ATTR;
+const CONFIG_NAMES: readonly string[] = CONFIG_ATTRS.map((c) => c.attr);
+
+/** the id of a field's line in graph.dot: `"field:<key>" [shape=note, …]` */
+export const FIELD_NODE_PREFIX = "field:";
+/** the start marker's id, and the one the writer uses when a step is itself called `start` */
+export const START_MARKER = "start";
+export const START_MARKER_ALT = "_start";
+/** ids DOT reserves: one of these is always written quoted */
+export const DOT_KEYWORDS = ["node", "edge", "graph", "digraph", "subgraph", "strict"];
+
 const COMMON_ATTRS = ["shape", "label", "class", "pos"];
-const AGENT_ATTRS = [...COMMON_ATTRS, "prompt", "max_visits", "read_only", "changes_files", "browser", "reviews_work_of", "requires_acceptance"];
+const AGENT_ATTRS = [...COMMON_ATTRS, "prompt", "writes", "max_visits", "read_only", "changes_files", "browser", "requires_acceptance", "reviews_work_of", "requires", ...CONFIG_NAMES];
 const COMMAND_ATTRS = [...COMMON_ATTRS, "run", "reads", "writes", "max_visits", "changes_files", "timeout_ms"];
 const WORKTREE_ATTRS = [...COMMON_ATTRS, "worktree", "reads", "writes"];
 const WAIT_ATTRS = [...COMMON_ATTRS, "wait", "backoff"];
-const TERMINAL_ATTRS = ["shape", "outcome", "label", "pos"];
+const APPROVAL_ATTRS = [...COMMON_ATTRS, "proposal", "base", "decision", "feedback", "redesign_to"];
+const PARALLEL_ATTRS = [...COMMON_ATTRS, "parallel", "join", "concurrency"];
+const TERMINAL_ATTRS = ["shape", "outcome", "title", "label", "pos"];
 const START_ATTRS = ["shape", "label", "pos"];
-const GRAPH_ATTRS = ["description", "entry", "inputs", "optional_inputs", "permission_mode", "cycle_start"];
+const FIELD_ATTRS = ["shape", "kind", "scope", "choices", "description"];
+const GRAPH_ATTRS = ["description", "entry", "inputs", "optional_inputs", "cycle_start", ...CONFIG_NAMES, "drafted_run", "drafted_hash", "drafted_edited"];
 const PROMPT_FRONT = ["id", "version", "writes", "reads"];
 
 type FieldDecl = { key: string; kind?: FieldKind; scope?: Scope; choices?: string[]; description?: string; file: string; line: number; fallback?: true };
@@ -143,12 +201,39 @@ export function compileGraphDot(files: Readonly<Record<string, string>>, opts: G
     if (!SPEC_FIELD_KEY.test(d.key)) err(d.line, `"${d.key}" is not a valid field key`, d.file);
     const prev = fields.get(d.key);
     if (!prev) { fields.set(d.key, d); return; }
-    if (d.kind === undefined) return; // a bare key adds nothing to what is known
+    // a bare key adds nothing to what is known, and neither does an input's default typing
+    if (d.kind === undefined || d.fallback) return;
     if (prev.kind === undefined || prev.fallback) { fields.set(d.key, { ...d, line: d.line, file: d.file }); return; }
     const same = prev.kind === d.kind && prev.scope === d.scope && JSON.stringify(prev.choices ?? []) === JSON.stringify(d.choices ?? []);
     if (!same)
       err(d.line, `"${d.key}" is declared ${describeField(d)} here but ${describeField(prev)} at ${prev.file}:${prev.line} — one key has one kind and one scope`, d.file);
   };
+
+  // HOW-135: the registry — `"field:<key>" [shape=note, …]` — read FIRST, so its order is the
+  // order of the spec's fields and a field nothing writes can still be declared
+  for (const n of dot.nodes) {
+    const isNote = n.attrs.some((at) => at.key === "shape" && at.value === "note");
+    if (!n.id.startsWith(FIELD_NODE_PREFIX)) {
+      if (isNote) err(n.line, `shape=note declares a field, and a field's line is called "${FIELD_NODE_PREFIX}<key>" — "${n.id}" is not`);
+      continue;
+    }
+    const key = n.id.slice(FIELD_NODE_PREFIX.length);
+    const a = attrMap(n.attrs, err);
+    if (!isNote) err(n.line, `"${n.id}" declares a field, so it is written [shape=note, kind=…, scope=…]`);
+    only(n, a, FIELD_ATTRS, "a field", err);
+    if (fields.has(key)) err(n.line, `field "${key}" is declared twice (first at line ${fields.get(key)!.line})`);
+    const kindAttr = a.get("kind");
+    if (!kindAttr) err(n.line, `field "${key}" needs a kind — ${FIELD_KINDS.join(", ")}`);
+    const scopeAttr = a.get("scope");
+    const at = (line: number, msg: string) => err(line, msg);
+    declareField({
+      key, file: dotFile, line: n.line,
+      kind: fieldKind(kindAttr!.value, kindAttr!.line, at),
+      scope: scopeAttr ? fieldScope(scopeAttr.value, scopeAttr.line, at) : "sticky",
+      ...(a.get("choices") ? { choices: a.get("choices")!.value.split("|") } : {}),
+      ...(a.get("description")?.value ? { description: a.get("description")!.value } : {}),
+    });
+  }
 
   const inputsAttr = g.get("inputs");
   const inputs = inputsAttr ? list(inputsAttr.value) : [];
@@ -178,8 +263,9 @@ export function compileGraphDot(files: Readonly<Record<string, string>>, opts: G
     seen.set(n.id, n);
     const a = attrMap(n.attrs, err);
     const shape = a.get("shape")?.value;
-    if (shape !== undefined && !["box", "Mdiamond", "Msquare"].includes(shape))
-      err(a.get("shape")!.line, `shape "${shape}" means nothing here — box (a step), Mdiamond (the start) or Msquare (a Finish step)`);
+    if (shape !== undefined && !["box", "Mdiamond", "Msquare", "note"].includes(shape))
+      err(a.get("shape")!.line, `shape "${shape}" means nothing here — box (a step), Mdiamond (the start), Msquare (a Finish step) or note (a field)`);
+    if (n.id.startsWith(FIELD_NODE_PREFIX)) continue; // a field, read above
 
     if (shape === "Mdiamond") {
       only(n, a, START_ATTRS, "the start marker", err);
@@ -191,20 +277,24 @@ export function compileGraphDot(files: Readonly<Record<string, string>>, opts: G
     nodeLine.set(n.id, n.line);
     const base = {
       id: n.id,
-      ...(a.get("label") && shape !== "Msquare" ? { title: a.get("label")!.value } : {}),
+      ...(shape === "Msquare" ? (a.get("title") ? { title: a.get("title")!.value } : {}) : a.get("label") ? { title: a.get("label")!.value } : {}),
       ...(a.get("class") ? { class: a.get("class")!.value } : {}),
       ...(a.get("pos") ? { position: point(a.get("pos")!, err) } : {}),
     };
-    const kinds = ["prompt", "run", "worktree", "wait"].filter((k) => a.has(k));
+    const kinds = ["prompt", "run", "worktree", "wait", "proposal", "parallel"].filter((k) => a.has(k));
     if (shape === "Msquare") kinds.push("shape=Msquare");
-    if (kinds.length === 0) err(n.line, `step "${n.id}" has no kind — give it prompt=, run=, worktree=, wait= or shape=Msquare`);
+    if (kinds.length === 0) err(n.line, `step "${n.id}" has no kind — give it prompt=, run=, worktree=, wait=, proposal=, parallel= or shape=Msquare`);
     if (kinds.length > 1) err(n.line, `step "${n.id}" has two kinds (${kinds.join(" and ")})`);
 
     if (shape === "Msquare") {
       only(n, a, TERMINAL_ATTRS, "a Finish step", err);
       const outcome = a.get("outcome")?.value ?? "success";
       if (!["success", "failed", "aborted"].includes(outcome)) err(a.get("outcome")!.line, `outcome "${outcome}" — a Finish step ends success, failed or aborted`);
-      nodes.push({ id: n.id, kind: "terminal", outcome: outcome as "success", ...(a.get("label") ? { label: a.get("label")!.value } : {}), ...(base.position ? { position: base.position } : {}) });
+      nodes.push({
+        id: n.id, kind: "terminal", outcome: outcome as "success",
+        ...(base.title !== undefined ? { title: base.title } : {}),
+        ...(a.get("label") ? { label: a.get("label")!.value } : {}), ...(base.position ? { position: base.position } : {}),
+      });
     } else if (a.has("run")) {
       only(n, a, COMMAND_ATTRS, "a command step", err);
       const writes = writesAttr(a.get("writes"), dotFile, declareField, err);
@@ -222,9 +312,21 @@ export function compileGraphDot(files: Readonly<Record<string, string>>, opts: G
     } else if (a.has("wait")) {
       only(n, a, WAIT_ATTRS, "a wait step", err);
       nodes.push({ ...base, kind: "wait", duration: a.get("wait")!.value, ...(a.get("backoff") ? { backoff: list(a.get("backoff")!.value) } : {}) });
+    } else if (a.has("proposal")) {
+      only(n, a, APPROVAL_ATTRS, "an approval step", err);
+      const need = (attr: string): string => {
+        const at = a.get(attr);
+        if (!at || at.value === "") err(at?.line ?? n.line, `approval step "${n.id}" needs ${attr}= — it takes proposal, base, decision, feedback and redesign_to`);
+        return at!.value;
+      };
+      nodes.push({ ...base, kind: "approval", proposal: need("proposal"), base: need("base"), decision: need("decision"), feedback: need("feedback"), redesignTo: need("redesign_to") });
+    } else if (a.has("parallel")) {
+      only(n, a, PARALLEL_ATTRS, "a parallel step", err);
+      if (!a.has("join")) err(n.line, `parallel step "${n.id}" needs join= — the step that runs once every branch has finished`);
+      nodes.push({ ...base, kind: "parallel", branches: list(a.get("parallel")!.value), join: a.get("join")!.value, ...int(a, "concurrency", "concurrency", err) });
     } else {
       only(n, a, AGENT_ATTRS, "an agent step", err);
-      nodes.push(agentStep(n, a, base, { graph: dot.id, files, library: opts.library, show, declareField, notes, bodies, promptFiles, libraryBacked, err }));
+      nodes.push(agentStep(n, a, base, { graph: dot.id, dotFile, files, library: opts.library, show, declareField, notes, bodies, promptFiles, libraryBacked, err }));
     }
   }
 
@@ -241,7 +343,10 @@ export function compileGraphDot(files: Readonly<Record<string, string>>, opts: G
   let entryId = g.get("entry")?.value;
   const edges: EdgeSpec[] = [];
   for (const e of dot.edges) {
-    for (const end of [e.from, e.to]) if (!seen.has(end)) err(e.line, `edge ${e.from} -> ${e.to} names "${end}", which no node statement declares`);
+    for (const end of [e.from, e.to]) {
+      if (!seen.has(end)) err(e.line, `edge ${e.from} -> ${e.to} names "${end}", which no node statement declares`);
+      if (end.startsWith(FIELD_NODE_PREFIX)) err(e.line, `edge ${e.from} -> ${e.to} names "${end}", which is a field, not a step`);
+    }
     const a = new Map<string, DotAttr>();
     for (const at of e.attrs) {
       if (at.key === "label") err(at.line, "an edge's label is derived from its condition — remove label=");
@@ -264,9 +369,8 @@ export function compileGraphDot(files: Readonly<Record<string, string>>, opts: G
   if (start && entryId === undefined) err(start.line, `the start marker "${start.id}" has no edge, so the graph has no entry`);
   if (entryId === undefined) err(dot.line, "the graph has no entry — add a `start [shape=Mdiamond]` with one edge, or entry=");
 
-  const pm = g.get("permission_mode");
-  const defaults = pm ? parseAgentConfig({ permissionMode: pm.value }) : undefined;
-  if (pm && !defaults?.permissionMode) err(pm.line, `permission_mode "${pm.value}" is not one Howdah knows`);
+  const defaults = configFrom(g, err);
+  const drafted = draftedFrom(g, err);
 
   const spec: GraphSpec = {
     version: 1,
@@ -280,11 +384,13 @@ export function compileGraphDot(files: Readonly<Record<string, string>>, opts: G
     fields: fieldList,
     nodes,
     edges,
+    ...(drafted ? { drafted } : {}),
   };
 
   // ---- the same verdicts the builder runs, located back onto the DOT file ----------------
   const parsed = parseGraphSpec(JSON.parse(JSON.stringify(spec)));
   if (!parsed.ok) err(dot.line, `not a valid GraphSpec: ${parsed.error}`);
+  if (opts.verdict === false) return { spec, bodies, notes, promptFiles };
   // A LOCAL graph gets the builder's whole verdict, bodies included (HOW-60: no include, reads
   // that match the instructions, no body nobody uses) and with no exemption. In library mode a
   // library-backed step (empty body) is filed under a shared id, which the ownership rule refuses
@@ -317,7 +423,7 @@ function agentStep(
   a: Map<string, DotAttr>,
   base: { id: string; title?: string; class?: string; position?: { x: number; y: number } },
   ctx: {
-    graph: string; files: Readonly<Record<string, string>>; library: GraphDotLibrary | undefined; show: (fileName: string) => string;
+    graph: string; dotFile: string; files: Readonly<Record<string, string>>; library: GraphDotLibrary | undefined; show: (fileName: string) => string;
     declareField: (d: FieldDecl) => void; notes: CompileNote[]; bodies: Record<string, string>;
     promptFiles: Record<string, { file: string; version: number }>; libraryBacked: Set<string>;
     err: (line: number, msg: string, file?: string) => never;
@@ -390,15 +496,25 @@ function agentStep(
   ctx.promptFiles[id] ??= { file, version: Number(versionText) };
 
   // writes: the front matter, the one place a step's output fields are typed
+  // (HOW-135) or a list of bare keys, when the graph's field registry types them; or, for two
+  // steps that share this file and write differently, `writes="a, b"` on each step's own line
   const writesEntry = entry(pf.front, "writes");
+  const writesOnNode = a.get("writes");
+  if (writesEntry && writesOnNode) err(writesOnNode.line, `step "${n.id}" gives writes= here and ${promptAttr.value} gives writes: too — one or the other`);
   const writes: string[] = [];
-  if (writesEntry) {
-    if (writesEntry.value.kind !== "map") fail(writesEntry.line, "writes: is a block of `key: <kind> <scope>` lines");
-    for (const w of (writesEntry.value as Extract<FmValue, { kind: "map" }>).entries) {
-      writes.push(w.key);
-      ctx.declareField({ key: w.key, file, line: w.line, ...fieldOf(w.key, w.value, fail) });
-    }
+  if (writesOnNode) {
+    for (const key of keys(writesOnNode, err)) { writes.push(key); ctx.declareField({ key, file: ctx.dotFile, line: writesOnNode.line }); }
+  } else if (writesEntry) {
+    if (writesEntry.value.kind === "scalar") fail(writesEntry.line, "writes: is a block of `key: <kind> <scope>` lines, or a list of keys the graph's fields declare");
+    if (writesEntry.value.kind === "list")
+      for (const w of writesEntry.value.items) { writes.push(w.value); ctx.declareField({ key: w.value, file, line: w.line }); }
+    else
+      for (const w of (writesEntry.value as Extract<FmValue, { kind: "map" }>).entries) {
+        writes.push(w.key);
+        ctx.declareField({ key: w.key, file, line: w.line, ...fieldOf(w.key, w.value, fail) });
+      }
   }
+  const config = configFrom(a, err);
 
   const node = {
     ...base, kind: "agent" as const, prompt: id, reads: [] as string[], writes,
@@ -408,6 +524,8 @@ function agentStep(
     ...trueFlag(a, "browser", "browser", err),
     ...trueFlag(a, "requires_acceptance", "requiresAcceptance", err),
     ...(a.get("reviews_work_of") ? { reviewsWorkOf: list(a.get("reviews_work_of")!.value) } : {}),
+    ...(a.get("requires")?.value ? { requires: a.get("requires")!.value } : {}),
+    ...(config ? { config } : {}),
   };
 
   // reads: DERIVED from the instructions; a front-matter list may only order and add to them
@@ -507,13 +625,13 @@ export function parseCondition(src: string, fields: Map<string, FieldSpec>, fail
     field = r.field;
     const op = m[2] === "true" ? "is-true" : m[2] === "false" ? "is-false" : m[2] === "empty" ? "is-empty" : "is-not-empty";
     p = { op, key: r.key, ...(r.path ? { path: r.path } : {}) };
-  } else if ((m = text.match(/^(\S+)\s+in\s+\[(.*)\]$/))) {
+  } else if ((m = text.match(/^(\S+)\s+in\s+\[(.*)\]$/s))) {
     const r = ref(m[1]!);
     field = r.field;
-    const values = m[2]!.split(",").map((s) => s.trim()).filter((s) => s !== "");
+    const values = splitOutside(m[2]!, '"', '"').filter((s) => s !== "");
     if (values.length === 0) fail("`in [ ]` needs at least one value");
     p = { op: "one-of", key: r.key, ...(r.path ? { path: r.path } : {}), values: values.map((v) => typed(v, r.field, r.path)) };
-  } else if ((m = text.match(/^([^\s=!]+)\s*(==|!=|=)\s*(.+)$/))) {
+  } else if ((m = text.match(/^([^\s=!]+)\s*(==|!=|=)\s*(.+)$/s))) {
     if (m[2] === "==") fail("use `=` for equality — `k=v`, as Attractor writes it");
     const r = ref(m[1]!);
     field = r.field;
@@ -530,6 +648,72 @@ export function parseCondition(src: string, fields: Map<string, FieldSpec>, fail
 
 const unq = (s: string) => (s.length >= 2 && ((s[0] === "'" && s.at(-1) === "'") || (s[0] === '"' && s.at(-1) === '"')) ? s.slice(1, -1) : s);
 const list = (v: string) => v.split(",").map((s) => s.trim()).filter((s) => s !== "");
+
+/**
+ * Split on the commas that are not between `open` and `close`, each item trimmed. A tool pattern
+ * (`Bash(git add *, git commit *)`) and a quoted operand (`"yes, with changes"`) carry commas of
+ * their own.
+ */
+export function splitOutside(v: string, open: string, close: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const c of v) {
+    if (c === "," && depth === 0) { out.push(cur.trim()); cur = ""; continue; }
+    if (open === close) { if (c === open) depth = depth ? 0 : 1; }
+    else if (c === open) depth++;
+    else if (c === close && depth > 0) depth--;
+    cur += c;
+  }
+  if (cur.trim() !== "" || out.length) out.push(cur.trim());
+  return out;
+}
+
+/** one config attribute's text as the value parseAgentConfig is given (wrong text stays text, and is refused) */
+function configRaw(c: ConfigAttr, text: string): unknown {
+  if (c.type === "int") return /^(0|[1-9][0-9]*)$/.test(text) ? Number(text) : text;
+  if (c.type === "bool") return text === "true" ? true : text === "false" ? false : text;
+  if (c.type === "list") return splitOutside(text, "(", ")").filter((s) => s !== "");
+  return text;
+}
+
+/** one setting out of an AgentConfig (or the raw object built for one), by its attribute */
+export function configValue(config: AgentConfig | Record<string, unknown> | undefined, c: ConfigAttr): unknown {
+  const v = (config as Record<string, unknown> | undefined)?.[c.key];
+  return c.sub ? (v as Record<string, unknown> | undefined)?.[c.sub] : v;
+}
+
+/**
+ * The CONFIG_ATTRS among `a`, as an AgentConfig — through `parseAgentConfig`, the one place a
+ * config is narrowed, and an attribute that does not survive it unchanged is refused on its line:
+ * a harness or effort Howdah does not know would otherwise be dropped without a word.
+ */
+function configFrom(a: Map<string, DotAttr>, err: (line: number, msg: string) => never): AgentConfig | undefined {
+  const raw: Record<string, unknown> = {};
+  for (const c of CONFIG_ATTRS as readonly ConfigAttr[]) {
+    const at = a.get(c.attr);
+    if (!at) continue;
+    if (c.sub) raw[c.key] = { ...(raw[c.key] as object | undefined), [c.sub]: configRaw(c, at.value) };
+    else raw[c.key] = configRaw(c, at.value);
+  }
+  const parsed = parseAgentConfig(raw);
+  for (const c of CONFIG_ATTRS as readonly ConfigAttr[]) {
+    const at = a.get(c.attr);
+    if (at && JSON.stringify(configValue(parsed, c)) !== JSON.stringify(configValue(raw, c)))
+      err(at.line, `${c.attr} "${at.value}" is not one Howdah knows`);
+  }
+  return parsed;
+}
+
+/** `drafted_run`, `drafted_hash` and `drafted_edited=true`: the provenance parseGraphSpec keeps, or a refusal */
+function draftedFrom(g: Map<string, DotAttr>, err: (line: number, msg: string) => never): GraphSpec["drafted"] {
+  const [run, hash, edited] = [g.get("drafted_run"), g.get("drafted_hash"), g.get("drafted_edited")];
+  const any = run ?? hash ?? edited;
+  if (!any) return undefined;
+  if (!run?.value || !hash?.value) err(any.line, "a drafted graph names both the run that drafted it and the draft's hash — drafted_run= and drafted_hash=");
+  if (edited && edited.value !== "true") err(edited.line, `drafted_edited=${edited.value} — it is true, or left out`);
+  return { run: run!.value, draftHash: hash!.value, ...(edited ? { edited: true as const } : {}) };
+}
 
 function describeField(d: FieldDecl): string {
   return `${d.kind} ${d.scope}${d.choices ? ` [${d.choices.join(", ")}]` : ""}`;
@@ -583,7 +767,7 @@ function falseFlag(a: Map<string, DotAttr>, attr: string, prop: string, err: (li
 }
 
 function point(at: DotAttr, err: (line: number, msg: string) => never): { x: number; y: number } {
-  const m = at.value.match(/^\s*(-?[0-9.]+)\s*,\s*(-?[0-9.]+)\s*$/);
+  const m = at.value.match(/^\s*(-?[0-9.]+(?:e[-+]?[0-9]+)?)\s*,\s*(-?[0-9.]+(?:e[-+]?[0-9]+)?)\s*$/);
   const x = Number(m?.[1]);
   const y = Number(m?.[2]);
   if (!m || !Number.isFinite(x) || !Number.isFinite(y)) err(at.line, `pos="${at.value}" — two numbers, "x,y"`);

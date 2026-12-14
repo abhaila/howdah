@@ -92,6 +92,21 @@ Return a summary of what you did.
 | `wait="5m"`, `backoff="…"` | a wait step |
 | `max_visits`, `read_only`, `changes_files=false`, `browser`, `reviews_work_of`, `requires_acceptance`, `class`, `timeout_ms`, `label` (title), `pos="x,y"` | the step flags of the same names |
 
+**Added by HOW-135**, so the format holds every spec the builder can produce:
+
+| Written | Means |
+|---|---|
+| `"field:<key>" [shape=note, kind=…, scope=…, choices="a\|b", description="…"]` | one field of the registry, in order. With it, every other mention of a field may be a bare key, a field nothing writes can be declared, and an input keeps its own kind and scope |
+| graph or agent step `harness`, `model`, `effort`, `permission_mode`, `max_turns`, `skills`, `turn_timeout_ms`, `stuck_detection`, `context_cap`, `tools_allow`, `tools_deny`, `diagnostics`, `context_retries` | the graph's agent defaults, or a step's own config. A value `parseAgentConfig` would drop is refused on its line |
+| graph `drafted_run`, `drafted_hash`, `drafted_edited=true` | a drafted graph's provenance |
+| `proposal="k"`, `base`, `decision`, `feedback`, `redesign_to` | an approval step |
+| `parallel="a, b"`, `join`, `concurrency` | a parallel step |
+| `requires="approve"` on an agent step | the approval it may not start before |
+| `title=` on a Finish step | its title (`label=` stays its outcome label) |
+| `writes="a, b"` on an agent step | its outputs, when two steps share one file and write differently (otherwise the file's `writes:`, which may now be a list of bare keys) |
+| `\\` inside a quoted string | a backslash, so a value ending in one and a script with a backslash-newline can be written |
+| a quoted operand in a condition: `k="yes, with changes"`, `k in ["a, b", c]` | a value with a comma, a space or a leading `=` |
+
 **The step file.** Front matter gives:
 
 - `id`: the prompt id the engine pins. It defaults to `<graph>.<step>`, the builder's own
@@ -290,6 +305,12 @@ Described here only. None has been created in Linear.
 2. **A DOT writer for the builder, in one canonical layout.** Covers the layout in finding 7, plus
    a parse → write → parse round-trip test over every spec the builder can produce. The builder
    saves DOT for new graphs.
+   **Landed as HOW-135:** the writer is `core/graph-dot-write.ts` (`graphDotFiles`, which
+   compiles its own output and compares before anything is saved); `graphs/builder.ts` saves a
+   new graph as a directory and keeps an existing `.ts` as `.ts`; the builder opens a DOT graph
+   only when its files are byte for byte the standard layout. The format gained what the
+   builder produces and the spike's two built-ins did not need — see "Added by HOW-135" under
+   the statement table. Finding 8 is answered by the field lines.
 3. **draft-graph emits DOT.** The draft agent writes a graph directory, not a `GraphSpec` JSON,
    and `checkGraphDraft` runs over the parsed spec.
 4. **Decide the read-order and `graph_hash` policy.** Either an order-insensitive `reads` in
