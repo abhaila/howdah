@@ -22,6 +22,15 @@
  *   - `answerForTurn`        HOW-130: the answer a turn is rendered with, published by feature:scene
  *                            as `copilot.answer` so the quote rule judges exactly what the turn read.
  *
+ * HOW-131 (B2) adds two things a turn may carry, both checked or folded here:
+ *   - `ghost`     CP-8: a sketch, only on the turn rendered with a Show me answer
+ *                 (core/copilot-ghost.ts ghostProblem, through `copilotTurnProblem`). It is drawn as
+ *                 an overlay; whether it was accepted or dismissed is the FEATURE log's
+ *                 (`ghost-decided`), never this fold's.
+ *   - `decision`  CP-9: a turn's `decision` says what the PREVIOUS answer settled, so the fold hangs
+ *                 it on that exchange, where the panel offers Pin as decision — in the operator's
+ *                 words, never this sentence.
+ *
  * TWO WRITES, ONE QUESTION. HOW-125's `awaitsAnswer` parks on the step's ONE text write named
  * `question` or ending in `.question` (core/graph.ts questionKey), and the ticket's contract is the
  * `copilot.turn` object. So `copilot.turn` writes both, and the check requires
@@ -29,6 +38,7 @@
  */
 import type { LoggedEvent } from "../log/events";
 import { parseOperatorAnswer, type OperatorAnswer } from "./answer";
+import { asGhost, ghostProblem, type Ghost } from "./copilot-ghost";
 import { applyLevels, asLevels, levelsProblem, type LevelEntry, type LevelRecord } from "./copilot-levels";
 import {
   arrowEnds, BOXABLE, boundText, PICTURE_KINDS, QUESTION_KINDS,
@@ -88,10 +98,11 @@ export interface CopilotTurn {
   /** the element ids the question is about, most important first; [] for the whole picture */
   about: string[];
   kind: string;
-  /** B2: a ghost sketch (CP-8) — carried, never drawn yet */
-  ghost?: unknown;
+  /** HOW-131 (B2): a ghost sketch (CP-8) — only on a turn answering Show me */
+  ghost?: Ghost;
   /** HOW-130 (B1c): understanding levels this turn's answer earned, each with the typed words it quotes */
   levels: LevelEntry[];
+  /** HOW-131 (CP-9): what the operator's last answer settled, in the co-pilot's words — a proposal to pin */
   decision?: string;
   complete?: boolean;
 }
@@ -103,11 +114,12 @@ export function asCopilotTurn(v: unknown): CopilotTurn | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
   if (typeof o.question !== "string" || !o.question.trim()) return null;
+  const ghost = asGhost(o.ghost);
   return {
     question: o.question.trim(),
     about: Array.isArray(o.about) ? o.about.filter((x): x is string => typeof x === "string") : [],
     kind: typeof o.kind === "string" ? o.kind : "follow-up",
-    ...(o.ghost !== undefined && o.ghost !== null ? { ghost: o.ghost } : {}),
+    ...(ghost ? { ghost } : {}),
     levels: asLevels(o.levels),
     ...(typeof o.decision === "string" && o.decision.trim() ? { decision: o.decision.trim() } : {}),
     ...(o.complete === true ? { complete: true } : {}),
@@ -141,6 +153,10 @@ export function copilotTurnProblem(writes: Record<string, unknown>, reads: Recor
     boundSlugs: (reads[FEATURE_SCENE_KEY] as { slugs?: unknown } | null | undefined)?.slugs,
     current: (reads[COPILOT_HISTORY_KEY] as { levels?: unknown } | null | undefined)?.levels,
   }, `${COPILOT_TURN_KEY}.levels`));
+  out.push(...ghostProblem(o.ghost, {
+    answer: reads[COPILOT_ANSWER_KEY] ?? null,
+    elementIds: (reads[FEATURE_SCENE_KEY] as { element_ids?: unknown } | null | undefined)?.element_ids,
+  }, `${COPILOT_TURN_KEY}.ghost`));
   if (o.decision !== undefined && typeof o.decision !== "string") out.push(`${COPILOT_TURN_KEY}.decision, when given, must be text`);
   if (o.complete !== undefined && typeof o.complete !== "boolean") out.push(`${COPILOT_TURN_KEY}.complete, when given, must be true or false`);
   if ((o.complete === true) !== (o.kind === "complete")) out.push(`${COPILOT_TURN_KEY}: "complete": true goes with kind "complete", and only with it`);
@@ -264,6 +280,14 @@ export interface CopilotExchange {
   complete: boolean;
   /** the operator's answer; null while it stands unanswered */
   answer: OperatorAnswer | null;
+  /** HOW-131 (CP-8): the sketch this turn drew, when it answered a Show me */
+  ghost?: Ghost;
+  /**
+   * HOW-131 (CP-9): what the NEXT turn said this exchange's answer settled — the co-pilot's
+   * sentence, shown as context beside Pin as decision. Only an exchange answered in words or by
+   * drawing can carry one.
+   */
+  decision?: string;
 }
 
 export interface CopilotHistory {
@@ -302,7 +326,9 @@ const asAnswer = (raw: unknown): OperatorAnswer | null => {
  *     to a stale generation) answers the previous generation's last open question;
  *   - a session is the turns since the last look-again (a press of Question my drawing): a new
  *     generation is a new session, unless it opened by answering or skipping the old question;
- *   - `skipped` is this session's skips; `answered` is any answer, ever (the diagnostic rule).
+ *   - `skipped` is this session's skips; `answered` is any answer, ever (the diagnostic rule);
+ *   - HOW-131: a turn's `decision` is hung on the exchange BEFORE it, when that one was answered
+ *     (kind `answer`) — across a generation too, since an opening answer is attached first.
  */
 export function foldCopilotHistory(generations: readonly CopilotGeneration[], limit = HISTORY_EXCHANGES): CopilotHistory {
   const all: CopilotExchange[] = [];
@@ -325,7 +351,9 @@ export function foldCopilotHistory(generations: readonly CopilotGeneration[], li
           const t = asCopilotTurn(e.writes?.[COPILOT_TURN_KEY]);
           if (!t) continue;
           applyLevels(levels, t.levels, { generation: g.generation, visit: e.visit });
-          const x: CopilotExchange = { generation: g.generation, visit: e.visit, question: t.question, kind: t.kind, about: t.about, scene_hash: scene, complete: t.complete === true, answer: null };
+          const before = all[all.length - 1];
+          if (t.decision && before?.answer?.kind === "answer") before.decision = t.decision;
+          const x: CopilotExchange = { generation: g.generation, visit: e.visit, question: t.question, kind: t.kind, about: t.about, scene_hash: scene, complete: t.complete === true, answer: null, ...(t.ghost ? { ghost: t.ghost } : {}) };
           mine.push(x);
           all.push(x);
         }

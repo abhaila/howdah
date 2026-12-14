@@ -56,7 +56,7 @@
  *          zoom/undo, then leaves.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Excalidraw, exportToBlob } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, exportToBlob } from "@excalidraw/excalidraw";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { Button } from "@/components/ui/button";
 import type { Tooltip } from "@/components/ui/tooltip";
@@ -87,6 +87,19 @@ export interface CanvasApi {
   getScene: () => CanvasScene;
   /** HOW-116 (FC-7, FCD-7): Excalidraw's own PNG of the bare drawing — no overlay, no status */
   exportPng: () => Promise<Blob>;
+  /**
+   * HOW-131 (CP-8): Accept a sketch — insert ordinary Excalidraw elements, as one undoable edit.
+   * The ordinary change follows (`onSceneChange`), so autosave stores them as the operator's
+   * own; nothing is bound. Returns the new elements' ids.
+   */
+  insert: (sketch: SketchInsert) => string[];
+}
+
+/** what Accept inserts: rectangles with a name, and arrows between them or existing elements */
+export interface SketchInsert {
+  boxes: ReadonlyArray<{ key: string; rect: Rect; label: string }>;
+  /** `from` / `to`: a box `key` above, or the id of an element already in the drawing */
+  arrows: ReadonlyArray<{ from: string; to: string; line: readonly [Point, Point]; label?: string }>;
 }
 
 const NO_ITEMS: readonly OverlayItem[] = [];
@@ -106,8 +119,13 @@ const NO_MARKS: readonly Mark[] = [];
  *   edge-line       a straight line between two boxes' edges (not drawn)    between
  *   caption         a caption alone at an arrow's midpoint (unproven)       elementId
  *   note            a caption beside a box (Present's decisions)            elementId
+ *   sketch-box      HOW-131 (CP-8): a box the co-pilot sketched             rect (scene coords), text
+ *   sketch-line     HOW-131 (CP-8): an arrow the co-pilot sketched          line (scene coords), text
+ *
+ * The two sketch kinds are the co-pilot's ghost: dashed, lavender (`--primary`, never amber), and
+ * like every mark an overlay — they are not elements, raise no change and never reach a save.
  */
-export type MarkKind = "dim" | "dashed-outline" | "ghost" | "path-dash" | "path-strong" | "edge-line" | "caption" | "note";
+export type MarkKind = "dim" | "dashed-outline" | "ghost" | "path-dash" | "path-strong" | "edge-line" | "caption" | "note" | "sketch-box" | "sketch-line";
 
 export interface Mark {
   /** stable across renders */
@@ -116,6 +134,10 @@ export interface Mark {
   elementId?: string;
   between?: readonly [string, string];
   rect?: Rect;
+  /** a sketched arrow's two ends, in scene coordinates */
+  line?: readonly [Point, Point];
+  /** the words a sketch carries: a box's name, an arrow's label */
+  text?: string;
   caption?: React.ReactNode;
   /** what the shape means, for a screen reader */
   label: string;
@@ -323,7 +345,7 @@ function placeMarks(layer: HTMLDivElement | null, elements: readonly PathLike[] 
   const anchors = new Map<string, Point>();
   for (const n of layer.querySelectorAll<HTMLElement>("div[data-mark]")) {
     const kind = n.dataset.markKind;
-    const ghost = kind === "ghost" ? n.dataset.rect : undefined;
+    const ghost = kind === "ghost" || kind === "sketch-box" ? n.dataset.rect : undefined;
     const r = ghost ? sceneRect(JSON.parse(ghost) as Rect, view) : rectOfEl(byId(n.dataset.elementId), view);
     if (!r) { n.hidden = true; continue; }
     n.hidden = false;
@@ -340,6 +362,17 @@ function placeMarks(layer: HTMLDivElement | null, elements: readonly PathLike[] 
       const [a, b] = (n.dataset.between ?? "").split(" ");
       const seg = edgeSegment(byId(a), byId(b), view);
       pts = seg ? [...seg] : null;
+    } else if (kind === "sketch-line") {
+      // scene coordinates of its own, like a ghost's rect: a sketch is tied to no element
+      const z = view.zoom.value;
+      pts = (JSON.parse(n.dataset.line ?? "[]") as Point[]).map((p) => ({ x: (p.x + view.scrollX) * z, y: (p.y + view.scrollY) * z }));
+      if (pts.length < 2) pts = null;
+      const words = layer.querySelector<HTMLElement>(`[data-sketch-label-for="${n.dataset.mark}"]`);
+      const mid = pts ? polylineMidpoint(pts) : null;
+      if (words) {
+        words.hidden = !mid;
+        if (mid) words.style.transform = `translate(${Math.round(mid.x - words.offsetWidth / 2)}px, ${Math.round(mid.y - words.offsetHeight / 2)}px)`;
+      }
     } else pts = pathPoints(byId(n.dataset.elementId), view);
     if (!pts) { n.setAttribute("visibility", "hidden"); continue; }
     lines.push(pts);
@@ -456,6 +489,49 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, fi
         if (el) api.scrollToContent(el, { fitToContent: false, animate: false });
       },
       getScene: () => ({ elements: api.getSceneElements() as unknown as Record<string, unknown>[], files: api.getFiles() as unknown as Record<string, unknown> }),
+      insert: (sketch) => {
+        const current = api.getSceneElements();
+        const fresh = () => `sk-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+        const idOf = new Map(sketch.boxes.map((b) => [b.key, fresh()]));
+        const arrows = sketch.arrows.map((a) => ({ ...a, id: fresh(), fromId: idOf.get(a.from) ?? a.from, toId: idOf.get(a.to) ?? a.to }));
+        const made = convertToExcalidrawElements([
+          ...sketch.boxes.map((b) => ({ type: "rectangle" as const, id: idOf.get(b.key)!, x: b.rect.x, y: b.rect.y, width: b.rect.width, height: b.rect.height, roundness: { type: 3 as const }, label: { text: b.label } })),
+          ...arrows.map((a) => ({
+            type: "arrow" as const, id: a.id, x: a.line[0].x, y: a.line[0].y,
+            // the points themselves, not a width and height: the converter reads a zero width as
+            // "none given" and substitutes 100, which turned a straight-down arrow into a diagonal
+            points: [[0, 0], [a.line[1].x - a.line[0].x, a.line[1].y - a.line[0].y]] as never,
+            ...(a.label ? { label: { text: a.label } } : {}),
+          })),
+        ], { regenerateIds: false });
+        // A skeleton arrow binds only to elements made in the same call, and these arrows may end
+        // on a box already in the drawing — so every binding is written here, both ways: the
+        // arrow names its ends, and each end lists the arrow. Without it an accepted arrow would
+        // read as loose (core/feature.ts arrowEnds) and would not follow its box when dragged.
+        const attached = new Map<string, Array<{ id: string; type: "arrow" }>>();
+        for (const a of arrows) for (const end of [a.fromId, a.toId]) attached.set(end, [...(attached.get(end) ?? []), { id: a.id, type: "arrow" }]);
+        const endsOf = new Map(arrows.map((a) => [a.id, a]));
+        const exists = new Set([...current.map((e) => e.id), ...made.map((e) => e.id)]);
+        const withBindings = (e: (typeof made)[number], isNew: boolean) => {
+          const a = endsOf.get(e.id);
+          const extra = attached.get(e.id);
+          if (!a && !extra) return e;
+          return {
+            ...e,
+            ...(a ? {
+              startBinding: exists.has(a.fromId) ? { elementId: a.fromId, focus: 0, gap: 4 } : null,
+              endBinding: exists.has(a.toId) ? { elementId: a.toId, focus: 0, gap: 4 } : null,
+            } : {}),
+            ...(extra ? { boundElements: [...(e.boundElements ?? []), ...extra] } : {}),
+            ...(isNew ? {} : { version: e.version + 1, versionNonce: Math.floor(Math.random() * 2 ** 31) }),
+          } as typeof e;
+        };
+        api.updateScene({
+          elements: [...current.map((e) => withBindings(e as (typeof made)[number], false)), ...made.map((e) => withBindings(e, true))],
+          captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+        });
+        return made.map((e) => e.id);
+      },
       exportPng: () => exportToBlob({
         elements: api.getSceneElements(), files: api.getFiles(), mimeType: "image/png", exportPadding: 24,
         // the paper an ADR is pasted onto: a light page, whatever the viewer's theme
@@ -566,6 +642,30 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, fi
           <div key={m.id} hidden data-mark={m.id} data-mark-kind={m.kind} data-element-id={m.elementId} data-rect={m.rect ? JSON.stringify(m.rect) : undefined} role="img" aria-label={m.label}
             className={`absolute left-0 top-0 will-change-transform ${m.kind === "dim" ? "rounded-sm bg-background/40" : m.kind === "dashed-outline" ? "rounded-sm border border-dashed border-muted-foreground" : "rounded-sm border border-dashed border-muted-foreground bg-background/40"}`}
             data-slot="where-mark" />
+        ))}
+        {/* HOW-131 (CP-8): the co-pilot's sketch — dashed lavender, pointer-transparent, never a scene element */}
+        {marks.filter((m) => m.kind === "sketch-box").map((m) => (
+          <div key={m.id} hidden data-mark={m.id} data-mark-kind={m.kind} data-rect={m.rect ? JSON.stringify(m.rect) : undefined} role="img" aria-label={m.label}
+            className="absolute left-0 top-0 flex items-center justify-center overflow-hidden rounded-md border-2 border-dashed border-primary bg-primary/10 p-1 text-center text-sm text-foreground will-change-transform"
+            data-slot="copilot-ghost">
+            {m.text}
+          </div>
+        ))}
+        <svg className="absolute inset-0 size-full overflow-visible" data-slot="copilot-ghost-lines">
+          <defs>
+            <marker id="copilot-ghost-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--primary)" />
+            </marker>
+          </defs>
+          {marks.filter((m) => m.kind === "sketch-line").map((m) => (
+            <polyline key={m.id} data-mark={m.id} data-mark-kind={m.kind} data-line={m.line ? JSON.stringify(m.line) : undefined} role="img" aria-label={m.label} data-slot="copilot-ghost"
+              fill="none" visibility="hidden" stroke="var(--primary)" strokeWidth={2} strokeDasharray="6 5" strokeLinecap="round" markerEnd="url(#copilot-ghost-head)" />
+          ))}
+        </svg>
+        {marks.filter((m) => m.kind === "sketch-line" && m.text).map((m) => (
+          <div key={`words-${m.id}`} hidden aria-hidden data-sketch-label-for={m.id} className="absolute left-0 top-0 rounded-sm bg-background px-1 text-sm text-foreground will-change-transform" data-slot="copilot-ghost-label">
+            {m.text}
+          </div>
         ))}
         <svg className="absolute inset-0 size-full overflow-visible" aria-hidden data-slot="where-lines">
           {marks.filter((m) => m.kind === "path-dash" || m.kind === "path-strong" || m.kind === "edge-line").map((m) => (

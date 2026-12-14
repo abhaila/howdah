@@ -30,6 +30,11 @@
  *   an old generation would keep its pinned "levels: [] always" prompt forever. With it, the pinned
  *   hash differs, web/copilot.ts reads the old generation as stale, and the next press or answer
  *   opens g<n+1> quietly (D7).
+ * - B2 CHANGES NO DECLARATION (HOW-131). An answer may be a drawing (its `drawn` part, written by
+ *   the server), a turn answering Show me may carry `ghost`, and a turn may say what an answer
+ *   settled (`decision`) — all inside `copilot.turn`, checked by copilotTurnProblem over the reads
+ *   already declared. So this graph's hash did NOT move, and an existing generation is made stale
+ *   by its pinned PROMPT version instead (web/copilot.ts copilotView, FeatureCtx.promptVersion).
  */
 import { defineGraph } from "../core/graph";
 import type { CopilotHistory, CopilotTurn, FeatureScene } from "../core/copilot";

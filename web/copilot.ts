@@ -22,6 +22,18 @@
  * next press, on the same id; and a spawn racing another is refused by the engine's start guard
  * (HOW-115), so a feature has one live co-pilot run.
  *
+ * HOW-131 (B2):
+ *   - I DREW IT (`{answer, drew: true}`, CP-7). The drawn part of an answer is the SERVER's: it is
+ *     `describeSceneChange` over the scene the standing question was asked about and the feature's
+ *     latest saved scene. A `drawn` the client sent is dropped on every answer, so the description
+ *     a turn reads is derived from two stored scenes and cannot be typed.
+ *   - A GHOST'S FATE IS THE FEATURE LOG'S (`decideGhost`, CP-8). The standing ask carries the
+ *     turn's sketch and whether `ghost-decided` names that turn; nothing is stored on the run.
+ *   - A NEW PROMPT IS A NEW GENERATION (D7). The graph hash covers declarations, not prompt text,
+ *     so a generation whose pinned `copilot.turn` is not the current version is stale too: the
+ *     next press or answer opens g<n+1> on the prompt as it now reads (an accepted revision
+ *     included — revisions reach new runs only).
+ *
  * `copilotView` is what the page draws: the generation, its state, the standing question with the
  * elements it is about, any other park in parkSummary's words, and `history` — the SAME
  * `foldCopilotHistory` feature:scene publishes to the turn (D5).
@@ -33,19 +45,21 @@ import {
   asCopilotTurn, COPILOT_GRAPH, COPILOT_TURN_KEY, COPILOT_TURN_NODE, copilotRunId, foldCopilotHistory, parseCopilotRunId,
   type CopilotHistory,
 } from "../core/copilot";
-import { featureInput, foldFeature } from "../core/feature";
+import { describeSceneChange } from "../core/copilot-drawn";
+import type { Ghost } from "../core/copilot-ghost";
+import { featureInput, foldFeature, type GhostDecision, type Scene } from "../core/feature";
 import { launchArgs, type LaunchRequest } from "../core/launch-args";
 import { normalizeRunName } from "../core/run-name";
 import { parkSummary } from "../core/park-summary";
 import { resolveReply } from "../engine/control";
-import { copilotGenerations } from "../engine/executors/feature-scene";
+import { copilotGenerations, readSceneFile } from "../engine/executors/feature-scene";
 import { expectedGraphHash, graphHash, graphHashVersion } from "../engine/graph-pin";
 import { questionFeature } from "../graphs/question-feature";
 import { GRAPHS } from "../graphs/index";
 import { readLog } from "../log/write";
 import type { LoggedEvent } from "../log/events";
 import { deriveStatus } from "./derive";
-import { readFeatureEvents, STARTING_MS, type FeatureCtx, type RouteResult } from "./feature";
+import { decide, readFeatureEvents, STARTING_MS, type FeatureCtx, type RouteResult } from "./feature";
 
 export type CopilotState = "starting" | "running" | "asking" | "parked" | "stopped" | "ended";
 
@@ -59,6 +73,10 @@ export interface CopilotAsk {
   seq: number;
   /** the scene it was asked about */
   scene_hash: string | null;
+  /** HOW-131 (CP-8): the sketch this turn drew in answer to Show me, or null */
+  ghost: Ghost | null;
+  /** what the operator did with it, read from the feature log; null when there is no sketch */
+  ghost_state: "open" | GhostDecision | null;
 }
 
 export interface CopilotPark {
@@ -99,7 +117,7 @@ export function latestGeneration(runsDir: string, featureId: string): number {
   return n;
 }
 
-function askOf(events: readonly LoggedEvent[], history: CopilotHistory, generation: number, raised: Extract<LoggedEvent, { type: "attention-raised" }>): CopilotAsk {
+function askOf(events: readonly LoggedEvent[], history: CopilotHistory, generation: number, raised: Extract<LoggedEvent, { type: "attention-raised" }>, ghosts: ReadonlyArray<{ generation: number; visit: number; decision: GhostDecision }>): CopilotAsk {
   const finished = events.findLast((e) => e.type === "node-finished" && e.node === COPILOT_TURN_NODE && e.visit === raised.visit && e.status === "succeeded");
   const turn = finished?.type === "node-finished" ? asCopilotTurn(finished.writes?.[COPILOT_TURN_KEY]) : null;
   const q = (raised.ask as { question?: unknown } | undefined)?.question;
@@ -112,11 +130,24 @@ function askOf(events: readonly LoggedEvent[], history: CopilotHistory, generati
     visit: raised.visit,
     seq: raised.seq,
     scene_hash: x?.scene_hash ?? null,
+    ghost: turn?.ghost ?? null,
+    ghost_state: turn?.ghost ? (ghosts.find((g) => g.generation === generation && g.visit === raised.visit)?.decision ?? "open") : null,
   };
 }
 
+/** the version of copilot.turn a generation pinned, or null when its log does not say */
+function pinnedTurnPrompt(events: readonly LoggedEvent[]): number | null {
+  for (const e of events) {
+    if (e.type !== "run-started" && e.type !== "prompts-pinned") continue;
+    // a log that names no pinned prompts is never judged, and never a crash
+    const v = (e.pinned_prompts as Record<string, number | undefined> | undefined)?.[COPILOT_TURN_NODE];
+    if (typeof v === "number") return v;
+  }
+  return null;
+}
+
 /** The co-pilot as the Feature page draws it; null before the first press. */
-export function copilotView(ctx: Pick<FeatureCtx, "runsDir" | "runInfo">, featureId: string): CopilotView | null {
+export function copilotView(ctx: Pick<FeatureCtx, "runsDir" | "runInfo" | "featuresDir" | "promptVersion">, featureId: string): CopilotView | null {
   const n = latestGeneration(ctx.runsDir, featureId);
   if (n === 0) return null;
   const runId = copilotRunId(featureId, n);
@@ -128,10 +159,13 @@ export function copilotView(ctx: Pick<FeatureCtx, "runsDir" | "runInfo">, featur
   const events = readLog(path);
   if (!events.some((e) => e.type === "run-started")) return { ...base, state: "starting", stale: false, claimed_at };
   const pinned = expectedGraphHash(events);
-  const oldGraph = pinned !== null && pinned !== graphHash(questionFeature, graphHashVersion(events));
+  // HOW-131: an older pinned prompt is as stale as an older graph. Unknown on either side = not judged.
+  const pinnedPrompt = pinnedTurnPrompt(events);
+  const currentPrompt = ctx.promptVersion?.(COPILOT_TURN_NODE) ?? null;
+  const oldGraph = (pinned !== null && pinned !== graphHash(questionFeature, graphHashVersion(events))) || (pinnedPrompt !== null && currentPrompt !== null && pinnedPrompt !== currentPrompt);
   const { status, ask, paused } = deriveStatus(events);
   if (status === "done" || status === "failed-terminal") return { ...base, state: "ended", stale: true };
-  if (ask && ask.code === "awaiting-answer") return { ...base, state: "asking", stale: oldGraph, ask: askOf(events, history, n, ask) };
+  if (ask && ask.code === "awaiting-answer") return { ...base, state: "asking", stale: oldGraph, ask: askOf(events, history, n, ask, foldFeature(readFeatureEvents(ctx.featuresDir, featureId)).ghosts) };
   if (ask) {
     const s = parkSummary({ code: ask.code ?? null, node: ask.node, ask: ask.ask ?? null });
     const code = ask.code ?? null;
@@ -157,22 +191,42 @@ const defaultSpawn = (argv: string[]) =>
   void Bun.spawn(["bun", join(import.meta.dir, "..", "cli", "main.ts"), ...argv], { stdout: "ignore", stderr: "ignore", env: { ...process.env } }).unref();
 
 /**
- * Question my drawing, Send and Skip (D3, D7). `body.answer` absent is a press: a look-again.
+ * Question my drawing, Send, Skip, Show me and I drew it (D3, D7). `body.answer` absent is a
+ * press: a look-again. `body.drew` (HOW-131, CP-7) answers the standing question by drawing: the
+ * drawn part is derived here, and whatever the box held travels as the typed part.
  *
  *   200 { ok, copilot, spawned, run_id }   started, joined, or answered
- *   400 { error }                          not an answer (core/answer.ts)
- *   409 { error }                          closed, or the co-pilot is parked on something else
+ *   400 { error }                          not an answer (core/answer.ts), or nothing was drawn
+ *   409 { error }                          closed, no question to draw an answer to, or parked on something else
  */
-export function pressCopilot(ctx: FeatureCtx, featureId: string, body: { answer?: unknown }, now_ms = Date.now()): RouteResult {
+export function pressCopilot(ctx: FeatureCtx, featureId: string, body: { answer?: unknown; drew?: unknown }, now_ms = Date.now()): RouteResult {
   const state = foldFeature(readFeatureEvents(ctx.featuresDir, featureId));
   if (state.closed) return { status: 409, body: { error: "This feature is closed. Reopen it to question the drawing." } };
+  const now = copilotView(ctx, featureId);
+  // the drawn part is never the client's: dropped here, derived below only for I drew it
+  const sent = body.answer && typeof body.answer === "object" && !Array.isArray(body.answer) ? { ...(body.answer as Record<string, unknown>), drawn: "" } : body.answer;
   let answer: OperatorAnswer | null = null;
-  if (body.answer !== undefined && body.answer !== null) {
-    answer = parseOperatorAnswer(body.answer);
+  if (body.drew === true) {
+    if (!now || now.state !== "asking" || !now.ask) return { status: 409, body: { error: "There is no question to answer by drawing." } };
+    const read = (hash: string | null): Scene | null | string => {
+      if (hash === null) return null;
+      const r = readSceneFile(ctx.featuresDir, featureId, hash);
+      return r.ok ? r.scene : r.reason;
+    };
+    const before = read(now.ask.scene_hash);
+    const after = read(state.latestScene);
+    if (typeof before === "string" || typeof after === "string") {
+      return { status: 409, body: { error: `What you drew cannot be described: ${typeof before === "string" ? before : after}. Type your answer and press Send.` } };
+    }
+    const drawn = now.ask.scene_hash === state.latestScene ? "" : describeSceneChange(before, after, state);
+    if (drawn === "") return { status: 400, body: { error: "Nothing changed in the drawing since this question was asked. Draw your answer and press I drew it, or type it and press Send." } };
+    const typed = (sent as { typed?: unknown } | null | undefined)?.typed;
+    answer = { kind: "answer", typed: typeof typed === "string" ? typed : "", drawn };
+  } else if (sent !== undefined && sent !== null) {
+    answer = parseOperatorAnswer(sent);
     if (!answer) return { status: 400, body: { error: "That is not an answer: kind must be answer, skip, show-me or look-again, and an answer must say something." } };
   }
   const press = answer ?? { kind: "look-again" as const, typed: "", drawn: "" };
-  const now = copilotView(ctx, featureId);
   const done = (spawned: boolean): RouteResult => {
     const copilot = copilotView(ctx, featureId);
     return { status: 200, body: { ok: true, copilot, spawned, run_id: copilot?.run_id ?? null } };
@@ -207,4 +261,37 @@ export function pressCopilot(ctx: FeatureCtx, featureId: string, body: { answer?
     return { status: 409, body: { error: `The co-pilot cannot take a question right now: ${why}`, copilot: now } };
   }
   return done(false); // starting or running: join it
+}
+
+/**
+ * HOW-131 (CP-8): Accept or Dismiss a turn's sketch — `POST /api/features/:id/copilot/ghost
+ * {generation, visit, decision}`. Appended to the FEATURE log under its lock; the first decision
+ * for a turn stands.
+ *
+ *   200 { ok, event }   decided — or already decided the same way (event: null)
+ *   400 { error }       not a decision
+ *   404 { error }       that turn drew no sketch
+ *   409 { error }       closed, or already decided the other way (naming the first)
+ *
+ * Accept's elements are NOT written here: the page inserts them through the canvas and the
+ * ordinary scene save stores them as the operator's edit. This only records the gesture.
+ */
+export function decideGhost(ctx: Pick<FeatureCtx, "featuresDir" | "runsDir">, featureId: string, body: { generation?: unknown; visit?: unknown; decision?: unknown }): RouteResult {
+  const { generation, visit, decision } = body;
+  const positive = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+  if (!positive(generation) || !positive(visit) || (decision !== "accepted" && decision !== "dismissed")) {
+    return { status: 400, body: { error: "A sketch is decided with {generation, visit, decision: accepted | dismissed}." } };
+  }
+  const path = join(ctx.runsDir, copilotRunId(featureId, generation), "run.jsonl");
+  const finished = existsSync(path)
+    ? readLog(path).findLast((e) => e.type === "node-finished" && e.node === COPILOT_TURN_NODE && e.visit === visit && e.status === "succeeded")
+    : undefined;
+  const turn = finished?.type === "node-finished" ? asCopilotTurn(finished.writes?.[COPILOT_TURN_KEY]) : null;
+  if (!turn?.ghost) return { status: 404, body: { error: "That question came with no sketch." } };
+  return decide(ctx.featuresDir, featureId, ({ state }) => {
+    const first = state.ghosts.find((g) => g.generation === generation && g.visit === visit);
+    if (first?.decision === decision) return { status: 200, body: { ok: true, event: null } };
+    if (first) return { status: 409, body: { error: `This sketch was already ${first.decision}.` } };
+    return { type: "ghost-decided", generation, visit, decision };
+  });
 }

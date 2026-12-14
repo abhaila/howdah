@@ -109,6 +109,7 @@ function fakeCanvas() {
       scrollTo: (id) => calls.push(`scrollTo ${id}`),
       getScene: () => props.initialScene,
       exportPng: async () => { calls.push("exportPng"); return new Blob(["png"], { type: "image/png" }); },
+      insert: () => [],
     };
     // once, the way the real host hands its api over
     if (seen.length === 1) queueMicrotask(() => props.onReady?.(api));
@@ -283,7 +284,7 @@ describe("Plan → Build → Plan keeps the drawing (HOW-119)", () => {
       seen.push(props);
       const { useEffect } = require("react") as typeof import("react");
       useEffect(() => {
-        props.onReady?.({ select: () => {}, scrollTo: () => {}, getScene: () => props.initialScene, exportPng: async () => new Blob([]) });
+        props.onReady?.({ select: () => {}, scrollTo: () => {}, getScene: () => props.initialScene, exportPng: async () => new Blob([]), insert: () => [] });
         props.onSceneChange?.(props.initialScene);
       }, []);
       return <div data-slot="fake-canvas" data-elements={props.initialScene.elements.map((e) => e.id).join(",")} />;

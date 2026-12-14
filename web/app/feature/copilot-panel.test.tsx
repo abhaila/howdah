@@ -143,3 +143,19 @@ describe("Your understanding (HOW-130)", () => {
     expect(el.querySelector('[data-slot="copilot-understanding-empty"]')!.textContent).toContain("Bind a box");
   });
 });
+
+describe("HOW-131: an answer may be a drawing, and a pin starts from the operator's own words", () => {
+  const { answerWords, pinDraft } = require("./copilot-panel") as typeof import("./copilot-panel");
+  const boxes = [{ slug: "billing", name: "Billing", element_id: "e-billing" }, { slug: "slack", name: "Slack", element_id: "e-slack" }];
+
+  test("answerWords says the typed and the drawn parts apart", () => {
+    expect(answerWords({ answer: { kind: "answer", typed: "", drawn: "added box Retry queue" } })).toBe("Drew: added box Retry queue");
+    expect(answerWords({ answer: { kind: "answer", typed: "It waits here", drawn: "added box Retry queue" } })).toBe("It waits here · Drew: added box Retry queue");
+    expect(answerWords({ answer: { kind: "answer", typed: "It waits here", drawn: "" } })).toBe("It waits here");
+  });
+
+  test("pinDraft: the typed words, else what was drawn; the boxes the question was about are pre-checked", () => {
+    expect(pinDraft({ answer: { kind: "answer", typed: " Slack only when urgent ", drawn: "added box X" }, about: ["e-slack", "e-gone"] }, boxes)).toEqual({ text: "Slack only when urgent", boxes: ["slack"] });
+    expect(pinDraft({ answer: { kind: "answer", typed: "", drawn: "added box Retry queue" }, about: [] }, boxes)).toEqual({ text: "added box Retry queue", boxes: [] });
+  });
+});

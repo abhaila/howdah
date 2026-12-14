@@ -34,14 +34,25 @@
  * the turn reads), its name, a 5-step bar, "n/5" and the operator's own words that earned it, in
  * full. Neutral tokens only — a low level is not something waiting on you. The rows are one tab
  * stop with a roving tabindex, moved with Up/Down/Home/End (J/K belong to the Plan panel here).
+ *
+ * HOW-131 (B2, CP-9) adds Pin as decision to Earlier questions. Where a later turn said an answer
+ * settled something (`exchange.decision`, core/copilot.ts), the exchange offers a form: the box
+ * holds the OPERATOR's own words — what they typed, else what they drew — and the co-pilot's
+ * sentence is context beside it, never in the box. Confirming posts the existing /decisions
+ * route, so Plan's Decisions list, Review and the ADR pick it up; nothing is pinned without the
+ * gesture. "Pinned as a decision" is read from the feature's decisions (`decision.copilot`),
+ * never from page state, so a reload cannot offer a second pin.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, RotateCw } from "lucide-react";
+import { Check, Pin, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { SectionLabel } from "@/components/ui/section-label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { gapCounts, PICTURE_KINDS, QUESTION_KINDS, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
+import { gapCounts, PICTURE_KINDS, QUESTION_KINDS, type BoxRef, type Decision, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
 import type { CopilotExchange } from "../../../core/copilot";
 import { MAX_LEVEL, type UnderstandingRow } from "../../../core/copilot-levels";
 import type { CopilotView } from "../../copilot";
@@ -53,7 +64,22 @@ export function answerWords(x: Pick<CopilotExchange, "answer">): string {
   if (a.kind === "skip") return "You skipped it";
   if (a.kind === "look-again") return "You asked it to look again";
   if (a.kind === "show-me") return "You asked to be shown";
-  return a.typed.trim() || a.drawn.trim() || "(no words)";
+  const typed = a.typed.trim(), drawn = a.drawn.trim();
+  // HOW-131: an answer may be words, a drawing, or both — each said apart, as it was sent
+  return [typed, drawn ? `Drew: ${drawn}` : ""].filter(Boolean).join(" · ") || "(no words)";
+}
+
+/** HOW-131 (CP-9): what Pin as decision starts from — the operator's own words, never the co-pilot's */
+export function pinDraft(x: Pick<CopilotExchange, "answer" | "about">, boxes: readonly BoxRef[]): { text: string; boxes: string[] } {
+  const a = x.answer;
+  return { text: a ? a.typed.trim() || a.drawn.trim() : "", boxes: boxes.filter((b) => x.about.includes(b.element_id)).map((b) => b.slug) };
+}
+
+/** the confirmed pin: its text, the bound boxes it applies to, and the exchange it came from */
+export interface PinRequest {
+  text: string;
+  boxes: string[];
+  copilot: { generation: number; visit: number };
 }
 
 /** Earlier questions: answered or skipped, newest first (a look-again is a new session, not an answer) */
@@ -63,7 +89,7 @@ export function earlierQuestions(copilot: CopilotView | null | undefined): Copil
 
 export const COPILOT_LIST = "copilot-list";
 
-export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, card = null, onRetry, understanding = [] }: {
+export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, card = null, onRetry, understanding = [], boxes = [], decisions = [], onPin }: {
   gaps: readonly PictureGap[];
   /** the live drawing, or null while it loads */
   scene: Scene | null;
@@ -77,6 +103,12 @@ export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, 
   onRetry?: () => void;
   /** HOW-130: one row per bound box in the drawing, with its level (core/copilot-levels.ts understandingRows) */
   understanding?: readonly UnderstandingRow[];
+  /** HOW-131: the feature's bound boxes — what a pinned decision may apply to */
+  boxes?: readonly BoxRef[];
+  /** HOW-131: the feature's decisions — which exchanges are already pinned */
+  decisions?: readonly Decision[];
+  /** HOW-131 (CP-9): pin a decision from an exchange; resolves to the server's refusal, or null */
+  onPin?: (pin: PinRequest) => Promise<string | null>;
 }) {
   const counts = gapCounts(gaps);
   const active = PICTURE_KINDS.filter((k) => counts[k.kind] > 0).map((k) => k.kind);
@@ -162,7 +194,7 @@ export function CopilotPanel({ gaps, scene, selected, onSelect, copilot = null, 
         </ul>
       </div>
       <YourUnderstanding rows={understanding} />
-      <EarlierQuestions copilot={copilot} />
+      <EarlierQuestions copilot={copilot} boxes={boxes} decisions={decisions} onPin={onPin} />
     </section>
   );
 }
@@ -230,7 +262,7 @@ function LevelBar({ level }: { level: number }) {
 }
 
 /** HOW-126: answered and skipped questions, newest first, each collapsed to its answer */
-function EarlierQuestions({ copilot }: { copilot: CopilotView | null }) {
+function EarlierQuestions({ copilot, boxes, decisions, onPin }: { copilot: CopilotView | null; boxes: readonly BoxRef[]; decisions: readonly Decision[]; onPin?: (pin: PinRequest) => Promise<string | null> }) {
   const earlier = earlierQuestions(copilot);
   return (
     <div className="flex flex-col gap-1" data-slot="copilot-earlier">
@@ -244,6 +276,9 @@ function EarlierQuestions({ copilot }: { copilot: CopilotView | null }) {
               <details className="rounded-[var(--radius-sm)] text-sm">
                 <summary className="cursor-pointer rounded-[var(--radius-sm)] px-2.5 py-1 text-foreground hover:bg-[color-mix(in_srgb,var(--fg)_6%,transparent)] focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2">{x.question}</summary>
                 <p className={cn("m-0 px-2.5 pb-1.5 pt-0.5", x.answer?.kind === "answer" ? "text-foreground" : "text-muted-foreground")} data-slot="copilot-exchange-answer">{answerWords(x)}</p>
+                {x.decision && x.answer?.kind === "answer" && (
+                  <PinAsDecision exchange={x} boxes={boxes} pinned={decisions.some((d) => d.copilot?.generation === x.generation && d.copilot.visit === x.visit)} onPin={onPin} />
+                )}
               </details>
             </li>
           ))}
@@ -265,5 +300,48 @@ function CopilotParkNotice({ copilot, onRetry }: { copilot: CopilotView; onRetry
         <a href={`/run/${encodeURIComponent(copilot.run_id)}`} className="inline-flex min-h-6 items-center text-foreground underline underline-offset-2" data-slot="copilot-open-run">Open the co-pilot's run</a>
       </span>
     </div>
+  );
+}
+
+/** HOW-131 (CP-9): Pin as decision, on an exchange whose answer the co-pilot said settled something */
+function PinAsDecision({ exchange, boxes, pinned, onPin }: { exchange: CopilotExchange; boxes: readonly BoxRef[]; pinned: boolean; onPin?: (pin: PinRequest) => Promise<string | null> }) {
+  const [draft, setDraft] = useState<{ text: string; boxes: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (pinned) {
+    return <p className="m-0 inline-flex items-center gap-1 px-2.5 pb-1.5 text-muted-foreground" data-slot="copilot-pinned"><Check aria-hidden className="size-3.5" />Pinned as a decision</p>;
+  }
+  if (!onPin) return null;
+  if (!draft) {
+    return (
+      <div className="px-2.5 pb-1.5">
+        <Button variant="outline" size="sm" data-slot="copilot-pin" onClick={() => { setError(null); setDraft(pinDraft(exchange, boxes)); }}><Pin aria-hidden />Pin as decision</Button>
+      </div>
+    );
+  }
+  const confirm = async () => {
+    setBusy(true);
+    const refused = await onPin({ text: draft.text.trim(), boxes: draft.boxes, copilot: { generation: exchange.generation, visit: exchange.visit } });
+    setBusy(false);
+    if (refused) setError(refused); else setDraft(null);
+  };
+  return (
+    <form className="flex flex-col gap-2 px-2.5 pb-2" data-slot="copilot-pin-form" onSubmit={(e) => { e.preventDefault(); if (draft.text.trim() && !busy) void confirm(); }}>
+      <p className="m-0 text-muted-foreground" data-slot="copilot-pin-context">The co-pilot heard: {exchange.decision}</p>
+      <Label>Decision, in your words<Textarea rows={3} value={draft.text} onChange={(e) => setDraft({ ...draft, text: e.target.value })} /></Label>
+      {boxes.length > 0 && (
+        <fieldset className="m-0 flex flex-col gap-1 border-0 p-0">
+          <legend className="p-0 text-sm text-muted-foreground">Applies to</legend>
+          {boxes.map((b) => (
+            <Checkbox key={b.slug} label={b.name} checked={draft.boxes.includes(b.slug)} onChange={(e) => setDraft({ ...draft, boxes: e.target.checked ? [...draft.boxes, b.slug] : draft.boxes.filter((s) => s !== b.slug) })} />
+          ))}
+        </fieldset>
+      )}
+      {error && <p className="m-0 text-foreground" role="alert" data-slot="copilot-pin-error">{error}</p>}
+      <span className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setDraft(null)}>Cancel</Button>
+        <Button type="submit" variant="outline" size="sm" loading={busy} disabled={!draft.text.trim()} data-slot="copilot-pin-confirm">Pin decision</Button>
+      </span>
+    </form>
   );
 }

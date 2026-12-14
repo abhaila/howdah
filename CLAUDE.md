@@ -980,6 +980,26 @@ Break one of these and the design stops working, so check them before changing t
   and a level moves one step from `copilot.history.levels`. The history keeps the latest accepted
   level per slug across generations; the diagnostic still reads `answered`, never levels (R2-5).
   That new read is ALSO what changed the graph hash, so pre-HOW-130 generations are stale (D7).
+  HOW-131 (B2): THE DRAWN PART OF AN ANSWER IS THE SERVER'S. I drew it posts `{answer, drew: true}`;
+  `pressCopilot` writes `answer.drawn` itself, as `core/copilot-drawn.ts` `describeSceneChange` over
+  the scene the standing question was asked about and the latest saved scene, and drops any `drawn`
+  a client sent on every answer. Nothing meaningful changed (a move alone is nothing) is a 400 the
+  card shows verbatim. A drawing never earns a level: quotes still come from the typed part only.
+  A turn rendered with a Show me answer MAY carry `ghost` (`core/copilot-ghost.ts` `ghostProblem`,
+  reached through `copilotTurnProblem`): a few boxes and arrows, no coordinates. The page lays it
+  out (`web/app/feature/ghost.ts`) and draws it as overlay marks (`sketch-box`, `sketch-line`),
+  NEVER scene elements, so the scene hash cannot move (`overlay.test.tsx`). Accept inserts ordinary
+  elements through `CanvasApi.insert` — arrow bindings written both ways, because a skeleton arrow
+  binds only to elements made in the same call — and the ordinary autosave stores them; nothing is
+  bound for the operator. Accept and Dismiss are `ghost-decided {generation, visit, decision}` in
+  the FEATURE log (`decideGhost`, POST `/copilot/ghost`; the first decision stands), never run
+  state. A turn's `decision` is folded onto the exchange BEFORE it (the answer it settled); Pin as
+  decision there is pre-filled with the operator's own words and posts the existing `/decisions`
+  route with `copilot: {generation, visit}` — lineage only, which is how the panel reads "Pinned".
+  AND A NEW PROMPT IS A NEW GENERATION: the graph hash covers declarations, not prompt text, so a
+  generation whose pinned `copilot.turn` version is not the store's current one
+  (`FeatureCtx.promptVersion`) is stale too. An accepted revision of that prompt therefore opens
+  g<n+1> on the next press, quietly; a log that names no pinned version is never judged.
 
 - **The QA pair runs before every local review, and the harness owns the browser (HOW-117).**
   implement-ticket (and so implement-stacked) runs `qa.replay` → `qa.run` between evidence and
@@ -1023,7 +1043,7 @@ Break one of these and the design stops working, so check them before changing t
 
 | Path | Role |
 |---|---|
-| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), a graph written as DOT plus Markdown (`graph-dot.ts` over the parsers `dot.ts` and `dot-frontmatter.ts`, HOW-133: node-free, the directory as data), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), an asking step's structured answer (`answer.ts`) and the one quiet-park predicate (`page-scope.ts`, HOW-125), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold; HOW-124: `pictureGaps`, the co-pilot's Picture checks — structural gaps in a drawing found by code, drawn by `web/app/feature/copilot-panel.tsx`), the co-pilot's contract and history fold (`copilot.ts`, HOW-126), the QA case and verdict model (`qa.ts`, HOW-117: node-free, `asQaResult` never throws), generated `prompt-ids.ts` |
+| `core/` | graph schema (`graph.ts`), path validator (`validate.ts`), context store, template/render contract (`template.ts`) + its node-free reference grammar (`template-refs.ts`), the graph-as-data model the builder writes (`graph-spec.ts`), a graph written as DOT plus Markdown (`graph-dot.ts` over the parsers `dot.ts` and `dot-frontmatter.ts`, HOW-133: node-free, the directory as data), the harness table (`harnesses.ts`), the ask-the-human model (`ask.ts`, HOW-25), an asking step's structured answer (`answer.ts`) and the one quiet-park predicate (`page-scope.ts`, HOW-125), the stacked-slice contract (`stack.ts`, HOW-57: the `deps` input and the two built-ins' keys), the drafter's catalog (`catalog.ts`) and a draft's diff against its base (`draft-diff.ts`, HOW-65), the node-free Feature fold (`feature.ts`, HOW-114: bindings, approval problems, scene hashing, phase, the run rollup and the Where-lens fold; HOW-124: `pictureGaps`, the co-pilot's Picture checks — structural gaps in a drawing found by code, drawn by `web/app/feature/copilot-panel.tsx`), the co-pilot's contract and history fold (`copilot.ts`, HOW-126), its ghost sketch (`copilot-ghost.ts`) and the drawn part of an answer (`copilot-drawn.ts`, both HOW-131), the QA case and verdict model (`qa.ts`, HOW-117: node-free, `asQaResult` never throws), generated `prompt-ids.ts` |
 | `graphs/` | the runnable graphs + `index.ts` registry, `local.ts` (the operator's own, from `$HOWDAH_HOME`), `registry.ts` (merged catalog), `typecheck.ts` (tsc gate), `builder.ts` (HOW-22: renders a GraphSpec into a module and saves it transactionally over the graph AND its prompts); `implement-ticket`, `implement-slice` (design on the map → approve → build → drift), `plan-feature` (HOW-23: decompose → approve → ticket each → launch a run each) with its pure `slice-plan.ts` contract, `implement-stacked` (HOW-57: `stackedFrom(implement-ticket)` for a slice with dependencies), `question-feature` (HOW-126: the Feature co-pilot's question loop), `improve-codebase`, `review-teammate-pr`, `write-doc`, `research`, `quick-task`, `qa-flow` (HOW-117: check one feature flow in the running app); `delivery.ts` shared publish/repair half |
 | `map/` | the code-derived system map (syntactic tier): tree-sitter extraction (`extract.ts`, `facts.ts`, `adapters.ts` + `queries/`), content-addressed store, `assemble.ts` (identity keys, MountResolver), `ts-resolve.ts` (HOW-103: TS specifiers through tsconfig `paths` and workspace packages, proven or an `unresolvedImports` row with the reason), `ghosts.ts` (GhostSet validator), `drift.ts`, `neighbourhood.ts`, `compiler.ts` (the TS compiler tier — the scoring oracle only) and `score.ts` (precision/recall per edge kind, printed in CI) |
 | `prompts/` | one `.md` per prompt (front-matter `id`/`version`), codegen, `store.ts` (load/list/accept with stale-base + undeclared-read guards), `proposals.ts` (lifecycle + review view), `library.ts` (read model: consumers, feedback, outcome join, render reconstruction) |
