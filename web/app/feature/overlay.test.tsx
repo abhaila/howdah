@@ -410,6 +410,10 @@ describe("HOW-131 (CP-8): the co-pilot's sketch is an overlay until accepted (FC
     expect(box.label).toEqual({ text: "Retry queue" });
     expect([box.x, box.y, box.width, box.height]).toEqual([layout.boxes[0]!.rect.x, layout.boxes[0]!.rect.y, 180, 80]);
     expect(arrow.label).toEqual({ text: "after three failures" });
+    // its path is the sketch's own two ends — given as points, so a straight-down arrow stays straight
+    const [from, to] = layout.arrows[0]!.line;
+    expect([arrow.x, arrow.y, arrow.points]).toEqual([from.x, from.y, [[0, 0], [to.x - from.x, to.y - from.y]]]);
+    expect(arrow.width).toBeUndefined();
     // core/feature.ts arrowEnds reads these: the accepted arrow is not a loose end
     expect((arrow.startBinding as { elementId: string }).elementId).toBe("box-api");
     expect((arrow.endBinding as { elementId: string }).elementId).toBe(box.id as string);

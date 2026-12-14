@@ -534,6 +534,10 @@ async function featureSteps(page, { go, snap, step }, aud, floor = false) {
     const arrow = made.find((e) => e.type === "arrow");
     if (!box || !arrow) throw new Error(`Accept saved ${JSON.stringify(made.map((e) => e.type))}, not a box and an arrow (the drawing had ${before} elements, has ${after.elements.length})`);
     if (arrow.startBinding?.elementId !== "b-api" || arrow.endBinding?.elementId !== box.id) throw new Error(`the accepted arrow is not bound to its boxes: ${JSON.stringify([arrow.startBinding, arrow.endBinding])}`);
+    // and it ends ON the box it was sketched to — not beside it
+    const tip = arrow.points[arrow.points.length - 1];
+    const end = { x: arrow.x + tip[0], y: arrow.y + tip[1] };
+    if (end.x < box.x - 8 || end.x > box.x + box.width + 8 || end.y < box.y - 8 || end.y > box.y + box.height + 8) throw new Error(`the accepted arrow ends at ${JSON.stringify(end)}, off its box ${JSON.stringify([box.x, box.y, box.width, box.height])}`);
     const api = after.elements.find((e) => e.id === "b-api");
     if (!(api.boundElements ?? []).some((b) => b.id === arrow.id) || !(box.boundElements ?? []).some((b) => b.id === arrow.id)) throw new Error("the accepted arrow is not listed on its boxes, so it would not follow them");
     if (!after.elements.some((e) => e.type === "text" && e.containerId === box.id && /Retry queue/.test(e.text ?? ""))) throw new Error("the accepted box lost its name");

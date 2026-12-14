@@ -498,7 +498,9 @@ export default function FeatureCanvas({ host, initialScene, readOnly = false, fi
           ...sketch.boxes.map((b) => ({ type: "rectangle" as const, id: idOf.get(b.key)!, x: b.rect.x, y: b.rect.y, width: b.rect.width, height: b.rect.height, roundness: { type: 3 as const }, label: { text: b.label } })),
           ...arrows.map((a) => ({
             type: "arrow" as const, id: a.id, x: a.line[0].x, y: a.line[0].y,
-            width: a.line[1].x - a.line[0].x, height: a.line[1].y - a.line[0].y,
+            // the points themselves, not a width and height: the converter reads a zero width as
+            // "none given" and substitutes 100, which turned a straight-down arrow into a diagonal
+            points: [[0, 0], [a.line[1].x - a.line[0].x, a.line[1].y - a.line[0].y]] as never,
             ...(a.label ? { label: { text: a.label } } : {}),
           })),
         ], { regenerateIds: false });
