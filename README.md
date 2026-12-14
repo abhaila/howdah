@@ -234,3 +234,9 @@ PR probe does not see checks: verify `gh auth status` and confirm the PR was pub
 Port is already in use: set `HOWDAH_PORT`, for example `HOWDAH_PORT=4712 bun run web`.
 
 Claude or Codex limits are reached: use run-level harness/model overrides, or configure graph/node defaults so fallback nodes use the matching harness model family.
+
+## License
+
+Howdah is released under the [MIT License](LICENSE).
+
+Third-party material bundled in this repository keeps its own licence: the DM Sans and DM Mono fonts are under the SIL Open Font License 1.1 ([`web/public/fonts/OFL.txt`](web/public/fonts/OFL.txt)), and the files copied from shadcn/ui are under the MIT License. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each one with its notice.
