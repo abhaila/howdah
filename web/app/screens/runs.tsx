@@ -165,7 +165,7 @@ const LIVE_KEY = "howdah.runs.live";
 function LiveSection({ runs, open, onToggle }: { runs: RunBoardRow[]; open: boolean; onToggle: () => void }) {
   if (!anyLive(runs)) return null;
   return (
-    <section data-group="live" aria-label="Live" className="flex flex-col gap-2">
+    <section data-slot="live-well" aria-label="Live" className="flex flex-col gap-2">
       <div className="flex items-center justify-between border-b border-border px-2 pb-1">
         <SectionLabel as="h2" count={runs.filter((r) => r.ending === null).length}>Live</SectionLabel>
         <Button variant="ghost" size="sm" aria-expanded={open} onClick={onToggle}>

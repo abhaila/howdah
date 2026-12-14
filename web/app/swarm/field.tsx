@@ -344,7 +344,7 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }
     <div
       data-slot="swarm-field"
       ref={wrap}
-      className={`relative ${tall ? "h-[clamp(14rem,58dvh,44rem)]" : "h-56"} w-full overflow-hidden rounded-[var(--radius-card)] border border-border [color-scheme:dark]`}
+      className={`relative ${tall ? "h-[clamp(14rem,58dvh,44rem)]" : "h-56"} w-full overflow-hidden rounded-[var(--radius-card)] border border-border bg-background [color-scheme:dark]`}
     >
       <canvas ref={canvas} role="img" aria-label={label} className="absolute inset-0 size-full" />
       <div className="pointer-events-none absolute inset-x-0 top-0 grid grid-cols-5 pt-2 text-center text-xs text-muted-foreground" aria-hidden>
