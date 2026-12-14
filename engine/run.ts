@@ -196,6 +196,13 @@ export interface EngineOpts {
    * and reconstruction are unchanged: the run dir still gets `<id>.md`, and renders only from it.
    */
   inlinePrompts?: Readonly<Record<string, string>>;
+  /**
+   * HOW-138: the directory a graph written as DOT was compiled from — `graph.dot` and its step
+   * files, by file name, as the loader read them. Copied into the run dir at START (`graph/`,
+   * beside graph.json) so `--graph pinned` can rebuild from what was written; never read on
+   * resume, and not an input to `graph_hash`.
+   */
+  graphFiles?: Readonly<Record<string, string>>;
   /** resolve an ambiguous side effect on resume: did it actually happen? */
   probe?: (node: string, effect: string, attemptId: string) => Promise<ProbeVerdict>;
   /** loop guard — perpetual graphs park here instead of spinning forever */
@@ -570,7 +577,7 @@ export class Engine {
     const { pinned, includes } = this.pinPrompts();
     this.pinnedIncludes = includes;
     // HOW-90: the graph is pinned beside the prompts, and its hash goes on the record
-    pinGraph(this.opts.dir, this.graph);
+    pinGraph(this.opts.dir, this.graph, this.opts.graphFiles);
     this.log.append({
       type: "run-started",
       graph: this.graph.def.name,

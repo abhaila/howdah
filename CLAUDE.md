@@ -201,7 +201,8 @@ graphs/<name>.ts  ──▶ Engine (engine/run.ts) ──▶ executor per node k
 
 State lives on disk only — no database. `$HOWDAH_HOME/{config.json, tuning.json,
 heartbeat.json, attention/, repos/<repo>/worktrees/<run-id>/, runs/<run-id>/}`; a run dir holds `run.jsonl`
-(append-only event log), `prompts/` (prompts pinned at start), `worktree.json`,
+(append-only event log), `prompts/` (prompts pinned at start), `graph.json` / `graph-shape.json` /
+`graph/` (the graph pinned at start), `worktree.json`,
 `control.json`, `runner.pid`, `resume.stderr.log` (HOW-91: the stderr of every detached
 resume — `up`, a decision route, the viewer — appended).
 
@@ -406,7 +407,13 @@ Break one of these and the design stops working, so check them before changing t
   and the library, proposals (stale-base) and reviser are include-aware.
 - **Runs pin their graph at start, too (HOW-90).** `run-started.graph_hash` is `proposalHash`
   over `shapeOf()` minus the description (`engine/graph-pin.ts`); the shape goes to
-  `graph-shape.json` and, for a spec graph, the spec to `graph.json` in the run dir. Resume
+  `graph-shape.json` and, for a spec graph, the spec to `graph.json` in the run dir. HOW-138: a
+  graph written as DOT is also pinned AS WRITTEN — `graph.dot` and its step files, the bytes the
+  loader compiled (`Registry.dotFiles` → `EngineOpts.graphFiles`), under `graph/` — and
+  `pinnedGraph` rebuilds from that copy first, then from `graph.json`; either is believed only
+  if it hashes to the start's hash. The copy is a pin, not an event, and never an input to the
+  hash, so the same spec hashes the same in either format. A derived `-stacked` run pins
+  `graph.json` only. Resume
   compares the expected hash (the latest `graph-chosen`, else the start's) with the graph it is
   about to run and, on a mismatch, parks `graph-changed` with a step-by-step diff BEFORE any
   logged write is replayed — a renamed step or key used to throw. The operator answers with

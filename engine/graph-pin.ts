@@ -32,13 +32,23 @@
  * run started before v2 existed is compared exactly as it always was and cannot park
  * `graph-changed` because the algorithm moved. A `graph-chosen` hash is at the run's version
  * too, which is why that event needs no version of its own.
+ *
+ * HOW-138: A GRAPH WRITTEN AS DOT IS PINNED AS IT WAS WRITTEN. Its directory — `graph.dot` and
+ * its step files, the exact text the loader compiled — is copied to `graph/` in the run dir,
+ * beside `graph.json`, and `--graph pinned` rebuilds from that copy first. It is a pin like
+ * `graph.json`, not a fact of its own: no event records it, and it is believed only when what
+ * it compiles to hashes to `run-started.graph_hash`. A copy that is missing, edited or no
+ * longer compiles falls back to `graph.json` (every DOT graph has one, and a derived stacked
+ * run has only that). The hash reads the compiled graph alone, so the same spec hashes the
+ * same whichever format it was written in — the copy is never an input to it.
  * Node-specific (fs) on purpose — the engine and the CLI are its only callers.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inputKeys, seededInputs, type Graph } from "../core/graph";
 import type { Scope } from "../core/context";
 import { buildGraph, type GraphSpec } from "../core/graph-spec";
+import { compileGraphDot, DOT_GRAPH_FILE } from "../core/graph-dot";
 import { canonicalJson, proposalHash } from "../core/proposal";
 import { ContextStore } from "../core/context";
 import { shapeOf } from "../graphs/spec-shape";
@@ -51,6 +61,8 @@ export const INPUTS_NODE = "__inputs__";
 
 export const GRAPH_SHAPE_FILE = "graph-shape.json";
 export const GRAPH_SPEC_FILE = "graph.json";
+/** HOW-138: the run dir's copy of a DOT graph's directory */
+export const GRAPH_DOT_DIR = "graph";
 
 export type GraphShape = ReturnType<typeof shapeOf>;
 
@@ -91,10 +103,23 @@ export function graphHashVersion(events: readonly LoggedEvent[]): GraphHashVersi
   return started?.type === "run-started" && started.graph_hash_version === 2 ? 2 : 1;
 }
 
-/** write the shape (always, at the version a new run starts on) and the spec (when the graph has one) into the run dir */
-export function pinGraph(runDir: string, g: Graph<any>): void {
+/**
+ * Write the shape (always, at the version a new run starts on), the spec (when the graph has
+ * one) and, HOW-138, the DOT directory the graph was compiled from (when it was) into the run dir.
+ */
+export function pinGraph(runDir: string, g: Graph<any>, dotFiles?: Readonly<Record<string, string>>): void {
   writeFileSync(join(runDir, GRAPH_SHAPE_FILE), JSON.stringify(graphShape(g, GRAPH_HASH_VERSION), null, 2) + "\n");
   if (g.def.spec) writeFileSync(join(runDir, GRAPH_SPEC_FILE), JSON.stringify(g.def.spec, null, 2) + "\n");
+  if (!dotFiles) return;
+  // the loader only ever hands over bare file names; anything else is not written anywhere
+  for (const f of Object.keys(dotFiles))
+    if (f === "" || f === "." || f === ".." || f.includes("/") || f.includes("\\"))
+      throw new Error(`cannot pin graph file "${f}": not a bare file name`);
+  const dir = join(runDir, GRAPH_DOT_DIR);
+  // cleared first: a start that died before `run-started` must not leave a stale step file behind
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  for (const [f, text] of Object.entries(dotFiles)) writeFileSync(join(dir, f), text);
 }
 
 /** the hash the run was started on, or null for a pre-HOW-90 log */
@@ -113,19 +138,43 @@ export function expectedGraphHash(events: readonly LoggedEvent[]): string | null
   return latestGraphChoice(events)?.hash ?? startedGraphHash(events);
 }
 
-/** the pinned graph, rebuilt from `graph.json` — only if it still hashes to what the run started on */
+/** HOW-138: the graph compiled from the run dir's copy of its DOT directory; null when there is none, throws when it does not compile */
+function pinnedDotGraph(runDir: string, name: string): Graph<any> | null {
+  const dir = join(runDir, GRAPH_DOT_DIR);
+  if (!existsSync(join(dir, DOT_GRAPH_FILE))) return null;
+  const files: Record<string, string> = {};
+  // the loader's own filter (graphs/local.ts loadDotGraph)
+  for (const f of readdirSync(dir))
+    if ((f === DOT_GRAPH_FILE || f.endsWith(".md")) && statSync(join(dir, f)).isFile()) files[f] = readFileSync(join(dir, f), "utf8");
+  return buildGraph(compileGraphDot(files, { name }).spec);
+}
+
+/**
+ * The pinned graph — rebuilt from the copy of its DOT directory (HOW-138) when there is one,
+ * else from `graph.json` — and only if it still hashes to what the run started on. A pin that
+ * is missing, does not build or hashes differently is skipped, never trusted.
+ */
 export function pinnedGraph(runDir: string, events: readonly LoggedEvent[]): Graph<any> | null {
-  const path = join(runDir, GRAPH_SPEC_FILE);
+  const started = events.find((e) => e.type === "run-started");
   const want = startedGraphHash(events);
-  if (want === null || !existsSync(path)) return null;
-  try {
-    const g = buildGraph(JSON.parse(readFileSync(path, "utf8")) as GraphSpec);
-    if (graphHash(g, graphHashVersion(events)) !== want) return null;
-    g.validateOrThrow();
-    return g;
-  } catch {
-    return null;
+  if (want === null || started?.type !== "run-started") return null;
+  const version = graphHashVersion(events);
+  const specPath = join(runDir, GRAPH_SPEC_FILE);
+  const candidates: Array<() => Graph<any> | null> = [
+    () => pinnedDotGraph(runDir, started.graph),
+    () => (existsSync(specPath) ? buildGraph(JSON.parse(readFileSync(specPath, "utf8")) as GraphSpec) : null),
+  ];
+  for (const build of candidates) {
+    try {
+      const g = build();
+      if (!g || graphHash(g, version) !== want) continue;
+      g.validateOrThrow();
+      return g;
+    } catch {
+      // an unusable pin: try the next one
+    }
   }
+  return null;
 }
 
 /** the graph a resume runs on: the pinned one when the operator chose it, else the current one */
@@ -249,7 +298,7 @@ export function chooseGraph(runDir: string, use: GraphChoice, current: Graph<any
   let hash: string;
   if (use === "pinned") {
     if (!pinnedGraph(runDir, events))
-      return { ok: false, message: `the graph this run started on cannot be rebuilt (no ${GRAPH_SPEC_FILE} in the run dir, or it no longer matches) — migrate with --graph current, jump, or abort` };
+      return { ok: false, message: `the graph this run started on cannot be rebuilt (no ${GRAPH_SPEC_FILE} or ${GRAPH_DOT_DIR}/ in the run dir, or it no longer matches) — migrate with --graph current, jump, or abort` };
     hash = started;
   } else {
     const problems = migrationProblems(current, events);
