@@ -86,7 +86,9 @@ const made = [];
 
 /** everything measured in the page, in one evaluate */
 const AUDIT = () => {
-  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+  // what a closed <details> holds is laid out but not shown, and opening it is the way to it
+  const shut = (e) => { const d = e.closest("details:not([open])"); return !!d && !e.closest("summary"); };
+  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !shut(e); };
   const sel = (e) => { let s = e.tagName.toLowerCase(); if (e.id) s += "#" + e.id; const c = (typeof e.className === "string" ? e.className : "").trim().split(/\s+/).filter(Boolean).slice(0, 3).join("."); if (c) s += "." + c; return s; };
   const path = (e) => { const p = []; for (let n = e, i = 0; n && n !== document.body && i < 3; n = n.parentElement, i++) p.unshift(sel(n)); return p.join(" > "); };
   const txt = (e) => (e.innerText || e.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 70);
@@ -1065,8 +1067,8 @@ async function narrowPass() {
     await step("floor-graph-long-title", async () => { await go("/graphs"); await page.getByRole("button", { name: "the triage-bug graph" }).click(); await page.waitForSelector(".dag-card"); await snap("graphs-step-title-wraps", { ...aud, wait: 700 }); });
 
     await step("drift-pane", async () => { await go(`/run/${R.drift}`); await tab("Build"); await page.getByRole("button", { name: /^map\.drift@1/ }).click(); await page.getByRole("tab", { name: "Drift", exact: true }).click(); await snap("run-implement-slice-drift-pane", { ...aud, wait: 700 }); });
-    await step("build-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: /^open implementation\.plan@1 in Steps/ }).first().click(); await page.getByRole("button", { name: /Back to Steps/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-build-lands-on-detail", aud); });
-    await step("details-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: "Show details" }).click(); await page.getByRole("button", { name: /^open verify\.run@1 in Steps/ }).first().click(); await page.getByRole("button", { name: /Back to Steps/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-details-lands-on-detail", aud); });
+    await step("build-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: /^open implementation\.plan@1 in Build/ }).first().click(); await page.getByRole("button", { name: /Back to Build/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-build-lands-on-detail", aud); });
+    await step("details-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: "Show details" }).click(); await page.getByRole("button", { name: /^open verify\.run@1 in Build/ }).first().click(); await page.getByRole("button", { name: /Back to Build/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-details-lands-on-detail", aud); });
     await step("builder-ltr", async () => { await go("/graphs/triage-bug/build"); await page.getByRole("button", { name: "Show the whole graph" }).click(); await snap("builder-existing-whole-graph", { ...aud, wait: 600 }); });
     // HOW-68: the floating layers and the empty states at the narrow width
     await step("layers", async () => {

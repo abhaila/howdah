@@ -123,7 +123,11 @@ export function LiveStripView({ runs }: { runs: readonly PanelRun[] }) {
       // always night (DESIGN.md): `color-scheme: dark` makes every token inside read its dark half
       className="relative flex h-[34px] w-[300px] shrink-0 items-center overflow-hidden rounded-[var(--radius)] border border-border bg-night no-underline [color-scheme:dark] max-[1279px]:w-[220px] max-[1099px]:w-auto"
     >
-      <SwarmField variant="strip" runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} />
+      {/* where the strip is only as wide as its words (under 1100px, or a crowded run header) the
+          field is not drawn at all: a comet under the words would cost them their contrast */}
+      <span data-slot="live-strip-field" className="max-[1099px]:hidden">
+        <SwarmField variant="strip" runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} />
+      </span>
       {/* the words sit over the field's right end on a fade back to night, so a comet never runs under them */}
       <span data-slot="live-strip-words" className="relative ml-auto flex h-full items-center gap-1.5 whitespace-nowrap bg-[linear-gradient(90deg,transparent,var(--night)_26%)] pl-8 pr-3 text-xs tabular-nums text-muted-foreground max-[1099px]:bg-none max-[1099px]:pl-3">
         <span>{counts.running} running</span>

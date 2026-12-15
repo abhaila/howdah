@@ -130,6 +130,8 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 /* ONE row at every supported width: the name is the part that gives (it is a Truncate), the
    controls never shrink, and what does not fit is behind More. Pinned by web/app/panel.test.tsx. */
 .run-head { flex: none; display: flex; align-items: center; gap: 10px; height: 60px; padding: 0 20px 0 24px; }
+/* the way back is wrapped by its tooltip's span, which would otherwise shrink under the name */
+.run-head > :first-child { flex: none; }
 .run-head h1 { display: flex; flex: 0 1 auto; min-width: 0; margin: 0; font-size: var(--type-xl); line-height: 28px; letter-spacing: -0.01em; }
 /* HOW-159: the live strip sits before the actions and pushes them right; when the column is too
    narrow for both, the strip is what goes (it is on every other screen) and the actions keep the edge */
@@ -138,14 +140,26 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 .run-head-strip + .run-head-actions { margin-left: 0; }
 .run-head-actions { margin-left: auto; }
 /* a run's name outranks the picture beside it: until the column is wide, the strip here is its
-   words alone on night (the field still drifts behind them), and under 1100px it goes */
+   words alone on night (no field under them: a comet there would cost them their contrast), and
+   under 1100px it goes */
 @container (max-width: 1499px) {
   .run-head-strip [data-slot="live-strip"] { width: auto; }
+  .run-head-strip [data-slot="live-strip-field"] { display: none; }
   .run-head-strip [data-slot="live-strip-words"] { padding-left: 12px; background-image: none; }
 }
 @container (max-width: 1099px) {
   .run-head-strip { display: none; }
   .run-head-strip + .run-head-actions { margin-left: auto; }
+}
+/* a feature's header carries more than a run's (the save state, the ask, Approve), so its strip
+   waits for the wide column, and in a narrow one the row tightens and the name steps down */
+@container (max-width: 1499px) {
+  [data-screen="feature"] .run-head-strip { display: none; }
+  [data-screen="feature"] .run-head-strip + .run-head-actions { margin-left: auto; }
+}
+@container (max-width: 1099px) {
+  [data-screen="feature"] .run-head { gap: 8px; padding: 0 12px 0 16px; }
+  [data-screen="feature"] .run-head h1 { font-size: var(--type-lg); }
 }
 
 /* ---- the stage track (HOW-159, DESIGN.md The window; run/stage-track.tsx) ----------------
