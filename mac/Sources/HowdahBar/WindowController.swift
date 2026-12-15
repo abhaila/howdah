@@ -30,6 +30,8 @@ final class WindowController: NSObject, NSWindowDelegate {
     private var home: URL
     private var state: ClientState = .connecting
     private var presence = WindowPresence()
+    /// HOW-157: is the window in front of a person now (what its page is told).
+    var isFocused: Bool { presence.focused }
     /// what the page was last told; nil when it has been told nothing
     private var told: Bool?
     private var pageReady = false
