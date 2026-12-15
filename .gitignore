@@ -19,3 +19,7 @@ web/public/panel/
 install/.build/
 dist/
 *.bun-build
+
+# HOW-150: the Mac app's SwiftPM build directory and the assembled HowdahBar.app
+mac/.build/
+mac/build/
