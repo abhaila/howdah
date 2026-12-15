@@ -53,7 +53,12 @@ describe("HOW-92: sync cost follows what the event is", () => {
     expect(chunks.map((e) => (e as { index: number }).index)).toEqual([...Array(20).keys()]);
   });
 
-  test.skipIf(process.platform !== "darwin")(
+  // A wall-time reading of the disk, so it runs only on a real Mac. CI's macOS runners sit on a
+  // virtual disk where F_FULLFSYNC is nearly free (measured ratio 2.2-2.8, under the 5x below),
+  // so there the clock cannot tell the two syncs apart. CI still proves the full sync
+  // deterministically: log/durability-fix.test.ts checks F_FULLFSYNC itself runs (not its
+  // fallback), and that each event gets its sync level through an injected syncer.
+  test.skipIf(process.platform !== "darwin" || !!process.env.CI)(
     "a control event pays the full sync (F_FULLFSYNC) that a chunk does not",
     () => {
       // the suite's preload downgrades the full sync (HOWDAH_LOG_FULLSYNC=off); this test is
