@@ -590,7 +590,7 @@ export function GraphsList() {
     <>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="m-0 text-xl font-semibold leading-7 [overflow-wrap:anywhere]">{shape.name}</h2>
+          <h2 className="m-0 text-lg font-semibold leading-7 [overflow-wrap:anywhere]">{shape.name}</h2>
           {current && <Badge variant="outline">{current.source === "local" ? (current.builder ? "built here" : "local") : "built in"}</Badge>}
           {current && <Badge variant="outline">{current.kind === "repo" ? <GitBranch aria-hidden /> : <FolderGit2 aria-hidden />}{current.kind}</Badge>}
         </div>

@@ -5,7 +5,7 @@
  * removed: no unassigned list, no provisional marks, no lanes — only built / drawn-not-built /
  * built-not-drawn. The untagged figure stays, because S3 says it is always visible. ← and → step
  * through the flows; each step draws its arrow strong, and the box the step reaches shows its
- * pinned decisions and their trade-offs as a caption beside it (DM Sans 14, neutral). A bottom
+ * pinned decisions and their trade-offs as a caption beside it (the body face, neutral). A bottom
  * line says "Step i of n · flow · step". Esc leaves. It is a view only: nothing is stored.
  *
  * Flows have no authoring UI until phase 3, so a feature with none steps through its approved

@@ -70,6 +70,8 @@ import { SectionLabel } from "@/components/ui/section-label";
 import { Toolbar } from "@/components/ui/toolbar";
 import { Truncate } from "@/components/ui/truncate";
 import { RunSteps, StepDetail, StepsSplit } from "./steps";
+import { StageTrack } from "./stage-track";
+import { LiveStrip } from "../swarm/live-strip";
 import { RunLogs } from "./logs";
 import { RunContext } from "./context";
 import { RunChat } from "./chat";
@@ -84,18 +86,24 @@ import type { LiveGit } from "../../live-git";
 /** sessionStorage: focus is for this sitting, not a preference about the machine */
 const FOCUS_KEY = "howdah.run.focus";
 
-/** HOW-78: Plan → Build ("chat", the transcript) → Report lead; the rest are the instruments */
+/**
+ * HOW-159 (DESIGN.md Chrome): a run shows FOUR tabs — Chat, Plan, Build, Report — and the rest
+ * under More. The VALUES did not move, only the words: Chat is the transcript ("chat"; it was
+ * labelled Build since HOW-78), and Build is the step list ("steps"; it was labelled Steps).
+ */
 type RunTab = "plan" | "chat" | "report" | "steps" | "context" | "logs" | "graph";
-/** in strip order: the number keys 1–7 are this list's indices */
+/** in strip order, then More's: the number keys 1–7 are this list's indices */
 const TABS: ReadonlyArray<{ value: RunTab; label: string }> = [
+  { value: "chat", label: "Chat" },
   { value: "plan", label: "Plan" },
-  { value: "chat", label: "Build" },
+  { value: "steps", label: "Build" },
   { value: "report", label: "Report" },
-  { value: "steps", label: "Steps" },
   { value: "context", label: "Context" },
   { value: "logs", label: "Logs" },
   { value: "graph", label: "Graph" },
 ];
+/** how many of them are in the strip; the others are behind More */
+const STRIP_TABS = 4;
 /** a PR opens in the operator's browser, in a new tab — never inside the viewer */
 const EXTERNAL = { target: "_blank", rel: "noopener noreferrer" } as const;
 const PR_LINK = `${buttonVariants({ variant: "ghost", size: "sm" })} shrink-0 font-normal text-foreground`;
@@ -1055,7 +1063,9 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
           {statusLine}
           {prLink}
           {featureLink}
-          <Toolbar label="Run actions" className="ml-auto">
+          {/* HOW-159: the live strip rides in the run's header too; it is the first thing to give way */}
+          <span className="run-head-strip"><LiveStrip /></span>
+          <Toolbar label="Run actions" className="run-head-actions">
             <RunControls
               runId={id} summary={summary} onAction={reload} now={now}
               softStoppable={steerable !== null} softStopNode={steerable?.node} softStop={detail.soft_stop}
@@ -1085,8 +1095,10 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
           </Toolbar>
         </header>
         )}
+        {/* HOW-159: where the run is, under its header and hidden with it in focus */}
+        {!focus && <StageTrack stage={summary.stage} ending={summary.ending} status={summary.status} />}
         <div className="run-tabs flex items-center gap-3">
-          <Tabs label="Run panes" panel="run-pane" value={tab} onValueChange={(v) => setTab(v as RunTab)} items={TABS.map((t, i) => ({ ...t, hint: String(i + 1) }))} />
+          <Tabs label="Run panes" panel="run-pane" value={tab} onValueChange={(v) => setTab(v as RunTab)} items={TABS.slice(0, STRIP_TABS).map((t, i) => ({ ...t, hint: String(i + 1) }))} more={TABS.slice(STRIP_TABS).map((t, i) => ({ ...t, hint: String(STRIP_TABS + i + 1) }))} />
           {/* focused: the header is gone, so the strip carries what it said — which run, how it
               stands, its PR — and the way back out */}
           {focus && (
@@ -1116,7 +1128,7 @@ function RunFrame({ id, detail, tab, setTab, picked, setPicked, liveGit, now, re
           <Notice tone="failed">
             {summary.failure
               ? `Failed at ${summary.failure.node}@${summary.failure.visit}${summary.failure.reason ? ` — ${summary.failure.reason.replace(/^executor threw: /, "")}` : ""}`
-              : "Run failed — see the last entry in Build"}
+              : "Run failed — see the last entry in Chat"}
           </Notice>
         )}
         {/* every pane gets the same container: a flex column that fills the body and can shrink,
@@ -1212,7 +1224,7 @@ function RunDetails({ id, detail, liveGit, now, tab, reload, resumeCommand, onCo
     const took = fmtDur(liveDuration(t, cut && summary.last_event_at ? new Date(summary.last_event_at).getTime() : now));
     return (
       // a row is the way to its step: it opens Steps on that step's detail
-      <Row className="run-details-row" data-step-status={word} onClick={() => onPickStep(stepKey(t))} aria-label={`open ${t.node}@${t.visit} in Steps — ${word}, ${took}`}>
+      <Row className="run-details-row" data-step-status={word} onClick={() => onPickStep(stepKey(t))} aria-label={`open ${t.node}@${t.visit} in Build — ${word}, ${took}`}>
         <StatusGlyph status={cut ? "harness-dead" : waiting ? "needs-input" : STEP_STATUS[t.status]} size={12} label={word} />
         <span className="m run-details-step">{t.node}@{t.visit}</span>
         <span className="run-details-dur">{took}</span>

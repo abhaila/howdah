@@ -167,7 +167,7 @@ export function RunSteps({ timeline, ask, selected, now, onSelect, mapping, inte
         <span className="text-right">Took</span>
         <span className="text-right">Waited</span>
       </div>
-      <ScrollPane label="Steps">
+      <ScrollPane label="Build">
         <div className="steps" ref={keys.ref} onKeyDown={keys.onKeyDown}>
           {blocks.map((block) => {
             if (block.kind === "group") return (
@@ -335,7 +335,7 @@ export function StepsSplit({ list, detail, openRequest }: {
       minList={LIST_MIN}
       allowFull
       label="the detail panel"
-      listLabel="Steps"
+      listLabel="Build"
       list={list}
       detail={detail}
     />

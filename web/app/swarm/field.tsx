@@ -17,14 +17,23 @@
  * What is READ is DOM text, not canvas text — the five stage names across the top of the well, the
  * cluster's count and (HOW-161) "N landed today" under `done` — so it is selectable, themable and measured by tools/visual like any other
  * text. The canvas itself is one image with a sentence for a name (`describeSwarm`).
+ *
+ * HOW-159: the ground is `--night` (DESIGN.md: "the ground of every live surface", the same in
+ * both themes), and the field has a second shape, `variant="strip"` — the same engine, frame and
+ * paint in ONE 34px row for a screen's header (swarm/live-strip.tsx): no stage names, the lanes
+ * use the whole height, and every mark is smaller. The strip's words are its host's DOM text.
  */
 import { useEffect, useMemo, useRef } from "react";
 import { advance, frame, STAGES, type Dials, type EngineState, type Frame, type SwarmRun } from "./engine";
 
 const HEAD_RADIUS = 3.2;
-/** the stage names sit across the top of the well; lanes start below them */
-const TOP = 34;
-const BOTTOM = 14;
+/**
+ * Where the lanes sit and how big a mark is. The well keeps its stage names across the top, so
+ * its lanes start below them; the strip has no names and gives the lanes its whole height.
+ */
+interface Geometry { top: number; bottom: number; /** a fixed mark scale; null = grown with the field's height */ scale: number | null }
+const WELL: Geometry = { top: 34, bottom: 14, scale: null };
+const STRIP: Geometry = { top: 6, bottom: 6, scale: 0.6 };
 
 /** The field in words, for the canvas's accessible name. Pure. */
 export function describeSwarm(runs: readonly SwarmRun[]): string {
@@ -85,8 +94,10 @@ const STARS = Array.from({ length: 150 }, (_, k) => {
  * merge is a spray of rays and sparks. Everything that moves is the engine's; the scatter of a
  * particle about its lane, its size and its brightness are fixed per particle by `hash`.
  */
-function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, colour: Resolve, breathDepth: number, landedRows: number): void {
-  const ground = rgb(colour("--bg"));
+function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, colour: Resolve, breathDepth: number, geo: Geometry, landedRows: number): void {
+  const TOP = geo.top;
+  const BOTTOM = geo.bottom;
+  const ground = rgb(colour("--night"));
   const inset = rgb(colour("--bg-inset"));
   const rule = rgb(colour("--border"));
   ctx.globalCompositeOperation = "source-over";
@@ -104,7 +115,7 @@ function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, co
   const py = (y: number): number => laneTop + y * laneH;
   // the panel's well is ~224px tall; a browser tab's can be three times that, and every mark
   // grows with it so a big field is not the small one with more empty space
-  const k = Math.max(1, Math.min(2.6, h / 224));
+  const k = geo.scale ?? Math.max(1, Math.min(2.6, h / 224));
   // a landed dot (HOW-161) has a row of the done column's own, not a lane
   const gap = laneH / Math.max(1, f.dots.filter((d) => d.kind !== "landed").length);
   const landedHead = Math.max(1.8, Math.min(HEAD_RADIUS * k, (laneH / Math.max(1, landedRows)) * 0.3));
@@ -249,7 +260,7 @@ function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, co
   ctx.globalAlpha = 1;
 }
 
-export function SwarmField({ runs, dials, visible, reducedMotion, tall = false, clockMs }: {
+export function SwarmField({ runs, dials, visible, reducedMotion, tall = false, clockMs, variant = "well" }: {
   runs: readonly SwarmRun[];
   /** HOW-161: the wall time the runs are as of — a replay's moment; the clock now when absent */
   clockMs?: number;
@@ -259,7 +270,12 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false, 
   reducedMotion: boolean;
   /** a browser tab: the well takes most of the window's height instead of the panel's 224px */
   tall?: boolean;
+  /** `strip`: one row for a screen's header, filling its host; the host is the frame and says the words */
+  variant?: "well" | "strip";
 }) {
+  const geo = variant === "strip" ? STRIP : WELL;
+  const geometry = useRef(geo);
+  geometry.current = geo;
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const probe = useRef<HTMLSpanElement>(null);
@@ -308,7 +324,8 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false, 
         el.height = Math.round(h * dpr);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      paint(ctx, f, w, h, resolve, d.breathDepth, d.landedDots);
+      const { top: TOP, bottom: BOTTOM } = geometry.current;
+      paint(ctx, f, w, h, resolve, d.breathDepth, geometry.current, d.landedDots);
       // the cluster's count is text, so it is an element placed beside its dot
       const label = count.current;
       const cluster = f.dots.find((dot) => dot.kind === "cluster");
@@ -360,11 +377,19 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false, 
   }, [visible]);
 
   const label = useMemo(() => describeSwarm(runs), [runs]);
+  if (variant === "strip") {
+    return (
+      <div data-slot="swarm-field" data-variant="strip" ref={wrap} className="absolute inset-0 overflow-hidden [color-scheme:dark]">
+        <canvas ref={canvas} role="img" aria-label={label} className="absolute inset-0 size-full" />
+        <span ref={probe} hidden aria-hidden />
+      </div>
+    );
+  }
   return (
     <div
       data-slot="swarm-field"
       ref={wrap}
-      className={`relative ${tall ? "h-[clamp(14rem,58dvh,44rem)]" : "h-56"} w-full overflow-hidden rounded-[var(--radius-card)] border border-border bg-background [color-scheme:dark]`}
+      className={`relative ${tall ? "h-[clamp(14rem,58dvh,44rem)]" : "h-56"} w-full overflow-hidden rounded-[var(--radius-card)] border border-border bg-night [color-scheme:dark]`}
     >
       <canvas ref={canvas} role="img" aria-label={label} className="absolute inset-0 size-full" />
       <div className="pointer-events-none absolute inset-x-0 top-0 grid grid-cols-5 pt-2 text-center text-xs text-muted-foreground" aria-hidden>

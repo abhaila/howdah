@@ -7,11 +7,11 @@
  * it), and a `max-width` that was 1480px for a list and 640px for a form by local decision.
  * This is the one frame, so the next screen cannot be laid out a ninth way:
  *
- *   HEADER — one row at every supported width: the title (16px/600), a one-line description
+ *   HEADER — one row at every supported width: the title (22px/600) in a 60px toolbar, a one-line description
  *   only where it earns its place, and the actions on the right in a `Toolbar` (which never
  *   wraps; the title's side is what gives). ONE primary action per screen is the caller's
  *   promise; the frame only gives it its place.
- *   BODY — the screen's single scroller, a `ScrollPane`. Content is left-anchored with a 24px
+ *   BODY — the screen's single scroller, a `ScrollPane`. Content is left-anchored with a 32px
  *   gutter and capped at 1200px for a list, 720px for a form or prose (DESIGN.md Type: a
  *   65–75ch measure).
  *   FOOT — an optional hint line (`KeyHints`) that stays put under the scroller.
@@ -32,6 +32,7 @@ import { SectionLabel } from "@/components/ui/section-label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toolbar } from "@/components/ui/toolbar";
 import { Truncate } from "@/components/ui/truncate";
+import { LiveStrip } from "../swarm/live-strip";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
@@ -39,28 +40,33 @@ import { cn } from "@/lib/utils";
 /** DESIGN.md Layout: "below 1100px the detail replaces the list instead of squeezing it" */
 export const SPLIT_NARROW = "(max-width: 1099px)";
 
-const WIDTH = { list: "max-w-[1248px]", form: "max-w-[768px]", full: "" } as const;
+const WIDTH = { list: "max-w-[1264px]", form: "max-w-[784px]", full: "" } as const;
 
-export function ScreenHeader({ title, description, actions, lead }: {
+export function ScreenHeader({ title, description, actions, lead, strip = true }: {
   title: React.ReactNode;
   description?: React.ReactNode;
   actions?: React.ReactNode;
   /** a control before the title: the split screen's Back */
   lead?: React.ReactNode;
+  /** HOW-159: the live strip rides in every screen's header but Runs', which has the well */
+  strip?: boolean;
 }) {
   return (
-    <header data-slot="screen-header" // 48px with or without a 32px control in it: 7px of padding each side plus the hairline,
-    // so a header that has a button is not 1px taller than one that has none (it was 49 vs 48)
-    className="flex min-h-12 shrink-0 items-center gap-3 border-b border-border px-6 py-[7px]">
+    <header data-slot="screen-header" // HOW-159: the window's 60px toolbar, the title at 22 and 32px in. A fixed height, so a header
+    // with a button in it is not taller than one that has none.
+    className="flex h-[60px] shrink-0 items-center gap-3 border-b border-border pl-8 pr-5">
       {lead}
-      <h1 className="m-0 flex min-w-0 shrink-0 text-lg font-semibold leading-6">{title}</h1>
-      {description !== undefined && <p className="m-0 hidden min-w-0 flex-1 text-sm leading-5 text-muted-foreground min-[900px]:block">{description}</p>}
-      {actions !== undefined && <Toolbar label={`${typeof title === "string" ? title : "Screen"} actions`} className="ml-auto gap-2">{actions}</Toolbar>}
+      <h1 className="m-0 flex min-w-0 shrink-0 text-xl font-semibold leading-7 tracking-[-0.01em]">{title}</h1>
+      {description !== undefined && <p className="m-0 hidden min-w-0 flex-1 text-sm leading-5 text-muted-foreground min-[1100px]:block">{typeof description === "string" ? <Truncate className="block">{description}</Truncate> : description}</p>}
+      <span className="ml-auto flex min-w-0 shrink-0 items-center gap-3">
+        {strip && <LiveStrip />}
+        {actions !== undefined && <Toolbar label={`${typeof title === "string" ? title : "Screen"} actions`} className="gap-2">{actions}</Toolbar>}
+      </span>
     </header>
   );
 }
 
-export function Screen({ name, title, description, actions, footer, width = "list", children }: {
+export function Screen({ name, title, description, actions, footer, width = "list", strip, children }: {
   /** `data-screen`, for the harness and the tests */
   name: string;
   title: string;
@@ -69,14 +75,16 @@ export function Screen({ name, title, description, actions, footer, width = "lis
   footer?: React.ReactNode;
   /** `list` 1200px · `form` 720px · `full` the screen manages its own width */
   width?: keyof typeof WIDTH;
+  /** false on Runs: it has the well (HOW-159) */
+  strip?: boolean;
   children: React.ReactNode;
 }) {
   useDocumentTitle(title);
   return (
     <div data-screen={name} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ScreenHeader title={title} description={description} actions={actions} />
+      <ScreenHeader title={title} description={description} actions={actions} strip={strip} />
       <ScrollPane label={title}>
-        <div className={cn("flex flex-col gap-5 px-6 pb-12 pt-5", WIDTH[width])}>{children}</div>
+        <div className={cn("flex flex-col gap-5 px-8 pb-12 pt-5", WIDTH[width])}>{children}</div>
       </ScrollPane>
       {footer}
     </div>
@@ -84,9 +92,9 @@ export function Screen({ name, title, description, actions, footer, width = "lis
 }
 
 /** A loading screen in the shape of the screen: the real header, then bars where rows will be. */
-export function ScreenLoading({ name, title, label, rows = 6 }: { name: string; title: string; label: string; rows?: number }) {
+export function ScreenLoading({ name, title, label, rows = 6, strip }: { name: string; title: string; label: string; rows?: number; strip?: boolean }) {
   return (
-    <Screen name={name} title={title}>
+    <Screen name={name} title={title} strip={strip}>
       <div className="flex flex-col gap-2" role="status" aria-busy="true" aria-live="polite">
         <span className="sr-only">{label}</span>
         <Skeleton className="h-4 w-32" />
@@ -99,7 +107,7 @@ export function ScreenLoading({ name, title, label, rows = 6 }: { name: string; 
 /** The hint line at the foot of a list screen: which keys move, open and filter. */
 export function KeyHints({ hints }: { hints: ReadonlyArray<{ keys: readonly string[]; label: string }> }) {
   return (
-    <footer data-slot="key-hints" aria-label="Keyboard hints" className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-6 py-1.5 text-xs text-muted-foreground">
+    <footer data-slot="key-hints" aria-label="Keyboard hints" className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-8 py-1.5 text-xs text-muted-foreground">
       {hints.map((h) => (
         <span key={h.label} className="inline-flex items-center gap-1.5">
           {h.keys.map((k) => <Kbd key={k} keys={k} />)}
@@ -164,7 +172,7 @@ export function SplitScreen({ name, title, description, actions, footer, list, l
         )}
         {(!narrow || detailOnly) && (
           <ScrollPane label={detailLabel} data-pane="detail">
-            <div className="flex max-w-[960px] flex-col gap-5 px-6 pb-12 pt-5">{detail}</div>
+            <div className="flex max-w-[960px] flex-col gap-5 px-8 pb-12 pt-5">{detail}</div>
           </ScrollPane>
         )}
       </div>
@@ -178,7 +186,7 @@ export function SplitScreen({ name, title, description, actions, footer, list, l
 /** inline code in a sentence: a command, a path, an env var */
 export const CODE = "rounded-[var(--radius-xs)] bg-muted px-1 py-px font-mono text-code text-foreground";
 
-/** A titled group: a `SectionLabel` heading over its content (DESIGN.md Type: 12px/600, never uppercase). */
+/** A titled group: a `SectionLabel` heading over its content (DESIGN.md Type: 13px/600, never uppercase). */
 export function Section({ title, count, description, children, className }: {
   title: string;
   count?: number | string;

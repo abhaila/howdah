@@ -138,6 +138,42 @@ describe("PanelTabs — the selected tab carries its own selected styling (P0.1)
     for (const t of stops.filter((t) => t.getAttribute("aria-selected") !== "true")) expect(t.tabIndex).toBe(-1);
   });
 
+  // HOW-159 (DESIGN.md Chrome): "a run shows four tabs … and the rest under More"
+  test("Tabs `more`: panes behind a More menu; the trigger names the open one and labels its pane", () => {
+    let set: (v: string) => void = () => {};
+    function Harness() {
+      const [v, setV] = useState("chat");
+      set = setV;
+      return (
+        <>
+          <Tabs label="Run panes" panel="run-pane" value={v} onValueChange={setV} items={[{ value: "chat", label: "Chat", hint: "1" }, { value: "plan", label: "Plan", hint: "2" }]} more={[{ value: "logs", label: "Logs", hint: "6" }, { value: "graph", label: "Graph", hint: "7" }]} />
+          <div data-testid="pane" {...tabPanelProps("run-pane", v)} />
+        </>
+      );
+    }
+    const el = renderPrimitive(<Harness />);
+    const more = () => el.querySelector('[data-slot="tabs-more"]') as HTMLElement;
+    const pane = el.querySelector('[data-testid="pane"]')!;
+    // the strip holds only its own tabs; More is a menu button after it, not a tab
+    expect($$(el, '[role="tab"]').map((t) => t.textContent)).toEqual(["Chat1", "Plan2"]);
+    expect(more().tagName).toBe("BUTTON");
+    expect(more().textContent).toBe("More");
+    expect(more().getAttribute("aria-label")).toBe("More panes");
+    expect(more().getAttribute("aria-haspopup")).toBe("menu");
+    expect(more().hasAttribute("data-on")).toBe(false);
+    // a pane behind More is open: no tab is selected, and the trigger is what names the pane
+    act(() => set("logs"));
+    expect($$(el, '[role="tab"][aria-selected="true"]')).toHaveLength(0);
+    expect(more().textContent).toBe("Logs");
+    expect(more().getAttribute("data-on")).toBe("true");
+    expect(more().className).toContain("font-medium");
+    expect(document.getElementById(pane.getAttribute("aria-labelledby")!)).toBe(more());
+    // back in the strip, the trigger is plain "More" again and the tab labels the pane
+    act(() => set("plan"));
+    expect(more().textContent).toBe("More");
+    expect(document.getElementById(pane.getAttribute("aria-labelledby")!)!.textContent).toContain("Plan");
+  });
+
   test("the top-level Tabs switcher is a tablist with the same selected contract", () => {
     function Harness() {
       const [v, setV] = useState("steps");

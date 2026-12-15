@@ -86,6 +86,8 @@ import { AcceptanceCard } from "./acceptance";
 import { DraftCard } from "./draft";
 import { DRAFT_GRAPH } from "../../../core/catalog";
 import type { LiveGit } from "../../live-git";
+import { stageOf, type Stage } from "../../stages";
+import { STAGE_WORD } from "../swarm/runs";
 import { Chip } from "@/components/ui/chip";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
@@ -144,7 +146,9 @@ export type ChatMessage =
   | { kind: "answered"; key: string; text: string }
   | { kind: "wrote"; key: string; keys: string[] }
   /** HOW-57: `git:restack` replayed the branch onto a moved or merged base */
-  | { kind: "restacked"; key: string; text: string };
+  | { kind: "restacked"; key: string; text: string }
+  /** HOW-159: where the run entered a stage (`withStages`); `asking` = the run is waiting on you in it */
+  | { kind: "stage"; key: string; stage: Stage; asking: boolean };
 
 /** one exchange with the read-only question route — the operator's own side-conversation */
 type AskTurn = { q: string; a: string | null; error?: string; cost?: number };
@@ -228,6 +232,46 @@ export function conversation(detail: RunDetail): ChatMessage[] {
 }
 
 /**
+ * HOW-159 — stage dividers (DESIGN.md The window: "a small mark and the stage's word on a
+ * hairline, where the run entered that stage. The ask card sits under its stage").
+ *
+ * A divider goes before a step whose stage (`stageOf`, web/stages.ts — the server's own table,
+ * the one the run's summary and the well are derived through) differs from the step drawn
+ * before it, and always before the first step on screen, so a windowed transcript ("Load
+ * earlier") still opens under a stage. A run that loops back — review to build and round again
+ * — gets a divider each time: it is where the run ENTERED the stage, not a table of contents.
+ *
+ * `askingAt` is the step the standing, RINGING ask is parked on: the last divider is amber only
+ * when that step is under it. Amber is "waiting on you" and nothing else, so a run that is
+ * merely running has no amber divider at all.
+ *
+ * Separate from `conversation()` on purpose: that fold is the run's own order of events, and a
+ * divider is a reading aid laid over it. Pure and exported, so it is pinned without a DOM.
+ */
+export function withStages(messages: readonly ChatMessage[], askingAt: string | null = null): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  let current: Stage | null = null;
+  let last = -1;
+  let lastHolds = new Set<string>();
+  for (const m of messages) {
+    if (m.kind === "step") {
+      const stage = stageOf(m.node);
+      if (stage !== current) {
+        current = stage;
+        last = out.length;
+        lastHolds = new Set();
+        out.push({ kind: "stage", key: `stage:${m.node}@${m.visit}`, stage, asking: false });
+      }
+      lastHolds.add(`${m.node}@${m.visit}`);
+    }
+    out.push(m);
+  }
+  const divider = out[last];
+  if (askingAt !== null && divider !== undefined && divider.kind === "stage" && lastHolds.has(askingAt)) out[last] = { ...divider, asking: true };
+  return out;
+}
+
+/**
  * Tabbing INTO the transcript is reading it (HOW-68, the audit's "focus goes off-screen; the
  * scroller does not always follow"). The browser scrolls a focused control into view, but the
  * scroller only counts wheel, touch and the scroll keys as the reader taking over — so while it
@@ -258,6 +302,13 @@ function holdForKeyboardFocus(e: React.FocusEvent<HTMLDivElement>) {
 /** one transcript row. Split out so the scroller's item wrapper stays one line per message. */
 function Row({ m, onPickStep, lastActivityAt, runId, parked, died, runDead, standing }: { m: ChatMessage; onPickStep: (key: string) => void; lastActivityAt: string | null; runId: string; parked: boolean; died: boolean; /** the run's runner is dead: the header and its notice say so, once (D26) */ runDead: boolean; /** these are the words of the step whose park is still standing: its failure is the card's to say */ standing: boolean }) {
   switch (m.kind) {
+    case "stage":
+      return (
+        <div className="chat-stage" data-stage={m.stage} data-asking={m.asking || undefined} role="separator" aria-label={m.asking ? `${STAGE_WORD[m.stage]}, waiting on you` : STAGE_WORD[m.stage]}>
+          <span className="chat-stage-mark" aria-hidden />
+          <span>{STAGE_WORD[m.stage]}</span>
+        </div>
+      );
     case "step":
       return (
         // HOW-68: a step is a section break — a hairline, then its id (mono: you paste it, and
@@ -267,7 +318,7 @@ function Row({ m, onPickStep, lastActivityAt, runId, parked, died, runDead, stan
             variant="ghost"
             size="inline"
             className="cv-step-key"
-            aria-label={`open ${m.node}@${m.visit} in Steps`}
+            aria-label={`open ${m.node}@${m.visit} in Build`}
             onClick={() => onPickStep(`${m.node}@${m.visit}`)}
           >
             {m.node}
@@ -388,7 +439,11 @@ export function RunChat({ runId, detail, ask, onPickStep, onResolved, liveGit = 
   // HOW-68: the park that is STILL standing is drawn once, as its card at the foot. Its
   // `attention-raised` row would print the same reason directly above that card.
   const standingKey = ask ? `ask:${ask.seq}` : null;
-  const messages = conversation(detail).filter((m) => m.key !== standingKey);
+  // HOW-159: the dividers are laid over the fold; the last is amber only for a run that is waiting on you
+  const messages = withStages(
+    conversation(detail).filter((m) => m.key !== standingKey),
+    ask && detail.summary.status === "needs-input" ? `${ask.node}@${ask.visit}` : null,
+  );
   // ...and so is the engine's failure line at the end of that step's turn (activity.tsx
   // splitEngineNotes): the card's "Full message" has the reason verbatim
   const standingBeats = ask ? `beats:${ask.node}@${ask.visit}` : null;

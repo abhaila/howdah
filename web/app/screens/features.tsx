@@ -41,8 +41,8 @@ import { Truncate } from "@/components/ui/truncate";
 import { STATUS_LABEL, StatusGlyph } from "../status";
 import { FieldError, Hint, KeyHints, Screen } from "./frame";
 
-/** the row's columns: glyph · name · phase · workspaces · updated; one 36px line down to 1024px */
-export const FEATURE_ROW = "grid min-h-9 grid-cols-[16px_minmax(0,5fr)_minmax(0,3fr)_minmax(0,3fr)_96px] items-center gap-x-3 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
+/** the row's columns: glyph · name · phase · workspaces · updated; one 46px line down to 1024px */
+export const FEATURE_ROW = "grid min-h-[46px] grid-cols-[18px_minmax(0,5fr)_minmax(0,3fr)_minmax(0,3fr)_96px] items-center gap-x-3 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
 
 export const matchesFeature = (f: FeatureSummary, q: string): boolean => {
   const t = q.trim().toLowerCase();
@@ -58,7 +58,7 @@ function FeatureRow({ f, selected }: { f: FeatureSummary; selected: boolean }) {
   return (
     <Row className={FEATURE_ROW} href={`/features/${encodeURIComponent(f.id)}`} needsInput={f.waiting > 0} selected={selected} data-nav-row={f.id}>
       <StatusGlyph status={status} label={glyphLabel} />
-      <span data-col="name" className="flex min-w-0"><Truncate className="text-body font-medium text-foreground">{f.name}</Truncate></span>
+      <span data-col="name" className="flex min-w-0"><Truncate className="text-foreground">{f.name}</Truncate></span>
       <span data-col="phase" className="flex min-w-0 text-muted-foreground"><Truncate>{[f.phase.word, f.waiting > 0 ? `${f.waiting} waiting on you` : null, driftWords(f.drift)].filter(Boolean).join(" · ")}</Truncate></span>
       <span data-col="workspaces" className="flex min-w-0 text-muted-foreground"><Truncate>{f.workspaces.join(", ")}</Truncate></span>
       <span data-col="updated" className="whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">{f.updated ? fmtWhen(f.updated) : "—"}</span>
@@ -201,7 +201,7 @@ export function FeaturesList() {
           No feature matches “{query}”.
         </EmptyState>
       ) : (
-        <div ref={nav.ref} {...nav.containerProps} className="flex flex-col gap-5">
+        <div ref={nav.ref} {...nav.containerProps} className="-mx-2 flex flex-col gap-5">
           {open.length > 0 && (
             <div role="list" aria-label="Features">
               {open.map((f) => <div role="listitem" key={f.id}><FeatureRow f={f} selected={nav.selected === f.id} /></div>)}

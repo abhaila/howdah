@@ -49,6 +49,9 @@
  */
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs";
 import { cva } from "class-variance-authority";
+import { ChevronDown } from "lucide-react";
+import { Button } from "./button";
+import { Menu } from "./menu";
 import { cn } from "@/lib/utils";
 
 const tabId = (panel: string, value: string) => `${panel}-tab-${value}`;
@@ -62,7 +65,7 @@ const STRIP = "flex min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none]";
 const TAB_FOCUS = "focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
 
 /** the top-level switcher: one row of labels, the selected one over an indigo rule */
-export function Tabs({ value, onValueChange, items, className, label, panel }: {
+export function Tabs({ value, onValueChange, items, more, className, label, panel }: {
   value: string;
   onValueChange: (v: string) => void;
   /** the strip's accessible name: what it switches ("Run panes") */
@@ -70,9 +73,17 @@ export function Tabs({ value, onValueChange, items, className, label, panel }: {
   /** the id of the element it switches (see `tabPanelProps`) */
   panel?: string;
   items: Array<{ value: string; label: string; icon?: React.ReactNode; hint?: string }>;
+  /**
+   * HOW-159 (DESIGN.md Chrome: "a run shows four tabs … and the rest under More"): panes that
+   * are one step away. They are a menu after the strip, not tabs in it; while one of them is
+   * the open pane the trigger names it and wears the selected look, and it is the element the
+   * pane is labelled by, so the pane never loses its name.
+   */
+  more?: Array<{ value: string; label: string; hint?: string }>;
   className?: string;
 }) {
-  return (
+  const extra = more?.find((m) => m.value === value);
+  const strip = (
     <TabsPrimitive.Root
       data-slot="tabs"
       value={value}
@@ -85,7 +96,7 @@ export function Tabs({ value, onValueChange, items, className, label, panel }: {
             value={it.value}
             {...wiring(panel, it.value)}
             className={cn(
-              "inline-flex h-9 min-w-6 shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap border-0 border-b-2 border-solid bg-transparent px-2 text-base [&_svg]:size-3.5",
+              "inline-flex h-11 min-w-6 shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap border-0 border-b-2 border-solid bg-transparent px-3 text-base [&_svg]:size-3.5",
               TAB_FOCUS,
               value === it.value
                 ? "border-b-[var(--primary)] font-medium text-foreground"
@@ -99,6 +110,34 @@ export function Tabs({ value, onValueChange, items, className, label, panel }: {
         ))}
       </TabsPrimitive.List>
     </TabsPrimitive.Root>
+  );
+  if (more === undefined || more.length === 0) return strip;
+  return (
+    <div data-slot="tabs-with-more" className="flex min-w-0 items-center gap-1">
+      {strip}
+      <Menu
+        align="start"
+        label="More panes"
+        items={more.map((m) => ({ label: m.label, keys: m.hint, onSelect: () => onValueChange(m.value) }))}
+        trigger={
+          <Button
+            variant="ghost"
+            size="sm"
+            data-slot="tabs-more"
+            data-on={extra !== undefined || undefined}
+            {...(extra !== undefined && panel !== undefined ? { id: tabId(panel, extra.value) } : {})}
+            aria-label={extra !== undefined ? `${extra.label}, the open pane. More panes` : "More panes"}
+            className={cn(
+              "h-11 shrink-0 gap-1 rounded-none border-0 border-b-2 border-solid px-3 text-base font-normal",
+              extra !== undefined ? "border-b-[var(--primary)] font-medium text-foreground" : "border-b-transparent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {extra !== undefined ? extra.label : "More"}
+            <ChevronDown aria-hidden />
+          </Button>
+        }
+      />
+    </div>
   );
 }
 

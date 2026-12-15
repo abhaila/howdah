@@ -48,7 +48,7 @@
   --color-on-primary-container: var(--primary);
 }
 
-/* the toolbar and zoom/undo read in DM Sans at the 12/13 steps */
+/* the toolbar and zoom/undo read in the display face at the two smallest steps */
 .excalidraw .App-toolbar,
 .excalidraw .App-menu,
 .excalidraw .layer-ui__wrapper {

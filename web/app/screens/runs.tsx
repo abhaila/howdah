@@ -6,25 +6,24 @@
  * each row carrying its vital signs (web/board.ts derives them from the log, incrementally)
  * and the whole list fed by ONE board-level SSE stream, never a poll per row.
  *
- * HOW-68 redrew the row (DESIGN.md; the audit's "tinted rows, three type styles per row, no
- * reason shown"). A row is five columns and one voice:
+ * HOW-159 (DESIGN.md Chrome, "a row is its status, its name and its time") made the row QUIET:
  *
- *   status glyph · name · WHAT IT IS WAITING FOR OR DOING · age · cost
+ *   status glyph · name · time
  *
- * The third column is the point. A waiting run used to say "waiting 12m" — the age of a
- * question it never showed — so the operator had to open each run to learn what it wanted.
- * It now says the question, in the sentence its own ask card uses (`parkSummary`, through
- * lib/board.ts `runLine`); a running row names its step; a finished one says how it ended.
+ * HOW-68's row had five columns, the third being what the run was waiting for or doing. That
+ * sentence, the stage, the graph, the run id, the feature, the pull request and the cost have
+ * not gone: they are one step away, in the row's detail (`RowDetail`), which opens when the
+ * pointer rests on the row and while the row has keyboard focus, and the filter still searches
+ * all of it. The row is 46px.
  *
- * THE ALARM IS SAID ONCE. A waiting row is marked by its amber triangle and a bold label and
- * by nothing else: no tinted row, no side stripe, no amber timer, and a live run that has gone
- * quiet says so in words ("no output for 6m") rather than turning amber — amber means "waiting
- * on you" and nothing else.
+ * THE ALARM IS SAID ONCE PER ROW. A waiting row is marked by its amber triangle and by its time
+ * reading "asks · 12m" in amber, the design's own wording, and by nothing else: no tinted row,
+ * no side stripe. A live run that has gone quiet says so in words in its detail ("no output for
+ * 6m") rather than turning amber — amber means "waiting on you" and nothing else.
  *
- * NOTHING IS CUT WITHOUT A WAY TO READ IT. The name and the third column are `Truncate`s, so a
- * long name shows whole on hover and while its row has keyboard focus. The name column gives;
- * age and cost are fixed and `tabular-nums`, so a long name can never squeeze them, and the
- * row stays one 36px line down to 1024px wide.
+ * NOTHING IS CUT WITHOUT A WAY TO READ IT. The name is a `Truncate`, so a long name shows whole
+ * on hover and while its row has keyboard focus. The name column gives; the time is fixed and
+ * `tabular-nums`, so a long name can never squeeze it.
  *
  * KEYBOARD (lib/list-nav.ts): J/K or the arrows move a visible selection, Enter opens it, `/`
  * focuses the filter. The filter is client-side over name, goal, id, graph, status, step and
@@ -34,7 +33,7 @@
  * only when it has something to say: a supervisor that is not running. Where the home and the
  * source are lives behind "About this home" — true every day, needed once.
  */
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Info, Plus, Search } from "lucide-react";
 import type { RunBoardRow } from "../../board";
 import { boardGroup, matchesFilter, prChip, runAge, runLine, type BoardGroup, type RunLine } from "@/lib/board";
@@ -47,7 +46,6 @@ import { readStored, writeStored } from "@/lib/panel";
 import { useShortcuts } from "@/lib/shortcuts";
 import { useListNav } from "@/lib/list-nav";
 import { parkSummary } from "../../../core/park-summary";
-import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
@@ -96,10 +94,9 @@ export function groupCount(key: BoardGroup, rows: readonly Pick<RunBoardRow, "st
 const money = (n: number) => (n >= 10 ? `$${n.toFixed(1)}` : `$${n.toFixed(2)}`);
 
 /**
- * The row's columns, shared by every list that speaks this row language (the inbox uses the
- * same shape with a step column). One line, 36px; the name and the line give, the numbers do not.
+ * The row's columns: status, name, time. One line, 46px; the name gives, the time does not.
  */
-export const RUN_ROW = "grid min-h-9 grid-cols-[16px_minmax(0,5fr)_minmax(0,7fr)_88px_60px] items-center gap-x-3 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
+export const RUN_ROW = "grid min-h-[46px] grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-3.5 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
 
 /** a `RunLine`'s parts, drawn: bold label, mono step id, read text */
 export function Line({ line }: { line: RunLine }) {
@@ -117,40 +114,92 @@ export function Line({ line }: { line: RunLine }) {
   );
 }
 
-function Cost({ r }: { r: RunBoardRow }) {
-  const cost = r.cost_usd ?? 0; // a row from an older read model carries no cost at all
-  if (cost === 0 && r.cost_partial) {
-    return <Tooltip side="left" content="No cost reported yet: a turn is still running, or this harness reports none."><span className="text-faint">unknown</span></Tooltip>;
-  }
-  if (cost <= 0) return <span className="text-faint">—</span>;
-  if (r.cost_partial) {
-    return <Tooltip side="left" content="A floor, not the bill: a turn is still running, or a harness reported no cost."><span>≥{money(cost)}</span></Tooltip>;
-  }
-  return <>{money(cost)}</>;
+/** how long the pointer rests on a row before its detail opens: a sweep down the list opens none */
+const DETAIL_HOVER_MS = 450;
+
+/** what left the row in HOW-159, in the order it is read: the sentence first, then the facts */
+export function rowDetail(r: RunBoardRow, now: number): { line: RunLine; facts: Array<{ label: string; value: string; mono?: boolean }> } {
+  const pr = prChip(r);
+  const cost = r.cost_usd ?? 0;
+  const facts: Array<{ label: string; value: string; mono?: boolean }> = [];
+  if (r.stage) facts.push({ label: "Stage", value: r.stage });
+  facts.push({ label: "Graph", value: r.graph });
+  facts.push({ label: "Run", value: r.id, mono: true });
+  if (r.feature) facts.push({ label: "Feature", value: r.feature.name ?? r.feature.id });
+  if (pr !== null && r.pr) facts.push({ label: "Pull request", value: r.pr.state.toLowerCase().replace(/_/g, " ") });
+  if (cost > 0) facts.push({ label: "Cost", value: `${r.cost_partial ? "at least " : ""}${money(cost)}` });
+  else if (r.cost_partial) facts.push({ label: "Cost", value: "not reported yet" });
+  return { line: runLine(r, now), facts };
+}
+
+/**
+ * The row's time cell, and the anchor of the row's detail. The detail belongs to the ROW: it
+ * opens when the pointer rests anywhere on the row and while the row has keyboard focus (the
+ * way `Truncate` rides its link's focus), so nothing that left the columns is mouse-only.
+ */
+function RowDetail({ r, now }: { r: RunBoardRow; now: number }) {
+  const cell = useRef<HTMLSpanElement | null>(null);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const host = cell.current?.closest("a[href]") ?? null;
+    if (!host) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clear = () => { if (timer !== null) clearTimeout(timer); timer = null; };
+    const focus = () => setOpen(typeof host.matches !== "function" || host.matches(":focus-visible"));
+    const enter = () => { clear(); timer = setTimeout(() => setOpen(true), DETAIL_HOVER_MS); };
+    const close = () => { clear(); setOpen(false); };
+    host.addEventListener("focus", focus);
+    host.addEventListener("blur", close);
+    host.addEventListener("mouseenter", enter);
+    host.addEventListener("mouseleave", close);
+    return () => { clear(); host.removeEventListener("focus", focus); host.removeEventListener("blur", close); host.removeEventListener("mouseenter", enter); host.removeEventListener("mouseleave", close); };
+  }, []);
+  const age = runAge(r, now);
+  const asking = r.status === "needs-input";
+  const detail = rowDetail(r, now);
+  return (
+    <span ref={cell} data-col="time" data-asking={asking || undefined} className={asking ? "whitespace-nowrap text-right text-xs font-semibold tabular-nums text-[var(--attention)]" : "whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground"}>
+      <Tooltip
+        side="bottom"
+        align="end"
+        forceOpen={open}
+        content={
+          <span data-slot="row-detail" className="flex flex-col gap-1.5 py-0.5">
+            <span data-quiet={detail.line.quiet ? "true" : "false"} className="[overflow-wrap:anywhere]">
+              {detail.line.parts.map((p, i) => (
+                <Fragment key={i}>
+                  {i > 0 ? " " : ""}
+                  <span className={p.kind === "strong" ? "font-semibold" : p.kind === "mono" ? "font-mono text-code" : "text-muted-foreground"}>{p.value}</span>
+                </Fragment>
+              ))}
+            </span>
+            <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+              {detail.facts.map((f) => (
+                <Fragment key={f.label}>
+                  <span className="text-muted-foreground">{f.label}</span>
+                  <span className={f.mono ? "font-mono text-code [overflow-wrap:anywhere]" : "[overflow-wrap:anywhere]"}>{f.value}</span>
+                </Fragment>
+              ))}
+              {age.at && <><span className="text-muted-foreground">{age.what}</span><span>{fmtWhen(age.at)}</span></>}
+            </span>
+          </span>
+        }
+      >
+        {/* the design's own words: an asking row's time reads "asks · 12m" */}
+        <span>{asking ? `asks · ${age.text}` : age.text}</span>
+      </Tooltip>
+    </span>
+  );
 }
 
 function RunRow({ r, now, selected }: { r: RunBoardRow; now: number; selected: boolean }) {
-  const line = runLine(r, now);
-  const age = runAge(r, now);
-  const pr = prChip(r);
   return (
     <Row className={RUN_ROW} href={`/run/${r.id}`} needsInput={r.status === "needs-input"} selected={selected} data-nav-row={r.id}>
       <StatusGlyph status={r.status} label={STATUS_LABEL[r.status]} />
-      {/* HOW-122: a run for a feature names it as secondary text under its own name (run-started only) */}
-      <span data-col="name" className="flex min-w-0 flex-col">
-        <Truncate className="text-body font-medium text-foreground">{runLabel(r)}</Truncate>
-        {r.feature && <span data-col="feature" className="flex min-w-0"><Truncate className="text-sm text-muted-foreground">{r.feature.name ?? r.feature.id}</Truncate></span>}
+      <span data-col="name" className="flex min-w-0">
+        <Truncate className="text-foreground">{runLabel(r)}</Truncate>
       </span>
-      {/* the PR chip rides at the end of the line's cell: a column of its own would be `auto`, and
-          every row is its own grid, so an auto column would knock the rows out of alignment */}
-      <span data-col="line" data-quiet={line.quiet ? "true" : "false"} className="flex min-w-0 items-center gap-2">
-        <Line line={line} />
-        {pr !== null && <span data-col="pr" className="flex shrink-0"><Badge variant={r.pr?.state === "OPEN" || r.pr?.state === "MERGED" ? "outline" : "destructive"}>{pr}</Badge></span>}
-      </span>
-      <span data-col="age" className="whitespace-nowrap text-right tabular-nums text-muted-foreground">
-        <Tooltip side="left" content={age.at ? `${age.what} ${fmtWhen(age.at)}` : null}><span>{age.text}</span></Tooltip>
-      </span>
-      <span data-col="cost" className="text-right tabular-nums text-muted-foreground"><Cost r={r} /></span>
+      <RowDetail r={r} now={now} />
     </Row>
   );
 }
@@ -166,7 +215,7 @@ function LiveSection({ runs, open, onToggle }: { runs: RunBoardRow[]; open: bool
   if (!anyLive(runs)) return null;
   return (
     <section data-slot="live-well" aria-label="Live" className="flex flex-col gap-2">
-      <div className="flex items-center justify-between border-b border-border px-2 pb-1">
+      <div className="flex items-center justify-between border-b border-border pb-1">
         <SectionLabel as="h2" count={runs.filter((r) => r.ending === null).length}>Live</SectionLabel>
         <Button variant="ghost" size="sm" aria-expanded={open} onClick={onToggle}>
           {open ? "Hide" : "Show"} <Kbd keys="v" decorative />
@@ -232,7 +281,7 @@ export function RunsList() {
   const toggleLive = useCallback(() => setLiveOpen((o) => { writeStored(LIVE_KEY, o ? "hidden" : "open"); return !o; }), []);
   useShortcuts([{ id: "runs.live", scope: "Runs", label: "Show or hide the live view", keys: "v", keywords: "swarm field picture", disabled: !runs || !anyLive(runs), run: toggleLive }]);
 
-  if (!runs) return failed ? <Screen name="runs" title="Runs"><LoadError what="the runs" onRetry={() => void load()} /></Screen> : <ScreenLoading name="runs" title="Runs" label="Loading runs" />;
+  if (!runs) return failed ? <Screen name="runs" title="Runs" strip={false}><LoadError what="the runs" onRetry={() => void load()} /></Screen> : <ScreenLoading name="runs" title="Runs" label="Loading runs" strip={false} />;
 
   const shown = runs.filter((r) => matchesFilter(r, query));
   const groups = groupRuns(shown, now);
@@ -241,6 +290,7 @@ export function RunsList() {
     <Screen
       name="runs"
       title="Runs"
+      strip={false}
       actions={
         <>
           {runs.length > 0 && (
@@ -287,7 +337,9 @@ export function RunsList() {
       ) : (
         <div className="flex flex-col gap-5">
         <LiveSection runs={shown} open={liveOpen} onToggle={toggleLive} />
-        <div ref={nav.ref} {...nav.containerProps} className="flex flex-col gap-5">
+        {/* the rows keep 8px of their own for the selection's outline, so the list steps out by
+            that much and the glyphs sit on the pane's 32px gutter (DESIGN.md Chrome) */}
+        <div ref={nav.ref} {...nav.containerProps} className="-mx-2 flex flex-col gap-7">
           {groups.map((g) => (
             <section key={g.key} data-group={g.key} aria-label={g.label} className="flex flex-col">
               <SectionLabel as="h2" count={groupCount(g.key, g.rows)} className="border-b border-border px-2 pb-1.5">{g.label}</SectionLabel>
