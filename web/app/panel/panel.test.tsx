@@ -19,6 +19,7 @@ import { MAX_ROWS, Panel, fieldRuns, panelRows, replayWindow, runDuration, short
 import { hasBridge, post, type PanelMessage } from "./bridge";
 import { SHOWN_EVENT, decidePanelAck, useShown } from "./shown";
 import { describeSwarm } from "../swarm/field";
+import { LAST_LOOKED_KEY, RECAP_DAY_KEY, localDay } from "./recap-plan";
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -34,6 +35,9 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   document.hasFocus = realHasFocus;
   delete (window as unknown as Win).webkit;
+  // after the unmount, which writes "last looked" (HOW-155)
+  localStorage.clear();
+  delete document.documentElement.dataset.saver;
 });
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -378,5 +382,233 @@ describe("run rows: the id and the duration", () => {
     expect(runDuration({ started_at: start, last_event_at: null, ending: null }, now)).toBe("2:05");
     expect(runDuration({ started_at: start, last_event_at: "2026-12-14T11:01:02.000Z", ending: "merged" }, now)).toBe("1:01:02");
     expect(runDuration({ started_at: null, last_event_at: null, ending: null }, now)).toBeNull();
+  });
+});
+
+/**
+ * HOW-155 — the recap. A replay inside the live page: what is pinned is when it is read, when
+ * it plays by itself, that the field goes back to the live runs, and above all that a recap
+ * acknowledges nothing.
+ */
+describe("the recap", () => {
+  const HOUR = 3600_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  /** a night that ended `tailMs` ago: one run that started, asked and merged */
+  const nightReplay = (now: number, tailMs: number, initial: unknown = null) => () => json({
+    since: iso(now - 13 * HOUR), until: iso(now),
+    runs: [{
+      id: "night", graph: "implement-ticket", name: "The night's run", initial,
+      changes: [
+        { at: iso(now - tailMs - 2000), stage: "plan", status: "running", ending: null },
+        { at: iso(now - tailMs - 1000), stage: "review", status: "needs-input", ending: null },
+        { at: iso(now - tailMs), stage: "done", status: "done", ending: "merged" },
+      ],
+    }],
+  });
+  const SENTENCE = "1 run moved. 1 merged, 0 failed, 1 waited on you (0 still waiting).";
+  const replays = (calls: Call[]) => calls.filter((c) => c.url.startsWith("/api/swarm/replay"));
+  const recapLine = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-slot="recap"]');
+  const button = (el: HTMLElement, name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.trim() === name);
+  const fieldName = (el: HTMLElement) => el.querySelector("canvas")?.getAttribute("aria-label");
+  const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  const quiet = { runs: [summary("r2", { name: "Live run" })], inbox: [] };
+
+  test("the first open of the day reads the night since last looked, plays it, and settles on the live runs", async () => {
+    const now = Date.now();
+    const looked = iso(now - 13 * HOUR);
+    localStorage.setItem(LAST_LOOKED_KEY, looked);
+    // the night's last change is three seconds old: with the lead, about half a second of playing
+    // the run was already going when the panel was last looked at, so it is on the field from the first frame
+    const calls = serve({ ...quiet, replay: nightReplay(now, 3000, { stage: "plan", status: "running", ending: null }) });
+    focusTab(false);
+    const el = await render();
+    // loaded hidden, as the app loads it: nothing is read and "last looked" does not move
+    expect(replays(calls)).toHaveLength(0);
+    expect(localStorage.getItem(LAST_LOOKED_KEY)).toBe(looked);
+
+    await tellShown(true);
+    await flush();
+    expect(replays(calls).map((c) => c.url)).toEqual([`/api/swarm/replay?${new URLSearchParams({ since: looked }).toString()}`]);
+    expect(Date.parse(localStorage.getItem(LAST_LOOKED_KEY)!)).toBeGreaterThanOrEqual(now);
+    // playing: the field and the rows are the night's, and the numbers are already final
+    expect(button(el, "Skip")).toBeDefined();
+    expect(el.textContent).toContain("The night's run");
+    expect(el.textContent).not.toContain("Live run");
+    expect(recapLine(el)!.textContent).toContain(`Since `);
+    expect(recapLine(el)!.textContent).toContain(SENTENCE);
+    expect(recapLine(el)!.textContent).toContain("Playing back at 600x");
+    expect(localStorage.getItem(RECAP_DAY_KEY)).toBe(localDay(Date.now()));
+
+    await wait(900);
+    // settled: the live runs again, the sentence still there, Play offered
+    expect(button(el, "Skip")).toBeUndefined();
+    expect(button(el, "Play")).toBeDefined();
+    expect(el.textContent).toContain("Live run");
+    expect(el.textContent).not.toContain("The night's run");
+    expect(fieldName(el)).toBe("1 run: 1 in build.");
+    expect(recapLine(el)!.textContent).toContain(SENTENCE);
+    expect(replays(calls)).toHaveLength(1);
+    expect(acks(calls)).toHaveLength(0);
+  });
+
+  test("a second open the same day reads once more and does not play by itself; Play does, and Skip ends it", async () => {
+    const now = Date.now();
+    localStorage.setItem(RECAP_DAY_KEY, localDay(now));
+    const calls = serve({ ...quiet, replay: nightReplay(now, HOUR) });
+    focusTab(false);
+    const el = await render();
+    await tellShown(true);
+    await flush();
+    expect(replays(calls)).toHaveLength(1);
+    expect(button(el, "Skip")).toBeUndefined();
+    // no stored time: the last twelve hours, named by their length
+    expect(recapLine(el)!.querySelector("p")!.textContent).toBe(`In the last 13 hours: ${SENTENCE}`);
+
+    await act(async () => { button(el, "Play")!.click(); });
+    expect(button(el, "Skip")).toBeDefined();
+    // the night's run had not started yet: the field is drawn empty, never the "No runs yet" state
+    expect(el.textContent).not.toContain("Live run");
+    expect(el.textContent).not.toContain("No runs yet");
+    expect(fieldName(el)).toBe("No runs in flight.");
+    await act(async () => { button(el, "Skip")!.click(); });
+    expect(button(el, "Play")).toBeDefined();
+    expect(el.textContent).toContain("Live run");
+    expect(fieldName(el)).toBe("1 run: 1 in build.");
+    expect(replays(calls)).toHaveLength(1);
+  });
+
+  test("a standing ask outranks the recap: it does not play by itself, and the day is not spent", async () => {
+    const now = Date.now();
+    const calls = serve({ replay: nightReplay(now, HOUR) });
+    focusTab(false);
+    const el = await render();
+    await tellShown(true);
+    await flush();
+    expect(replays(calls)).toHaveLength(1);
+    expect(button(el, "Skip")).toBeUndefined();
+    expect(el.querySelector("#needs-input")).not.toBeNull();
+    expect(localStorage.getItem(RECAP_DAY_KEY)).toBeNull();
+    expect(recapLine(el)!.textContent).toContain(SENTENCE);
+  });
+
+  test("it acknowledges nothing: while it plays there is no card and no acknowledgement, and afterwards the card's own rule applies", async () => {
+    const now = Date.now();
+    const calls = serve({ replay: nightReplay(now, HOUR) });
+    // every acknowledgement fails, so the live panel tries again on each render: a recap that
+    // let one through while playing would show here
+    const inner = globalThis.fetch;
+    let fail = true;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const r = await inner(input, init);
+      return String(input) === "/api/attention/ack" && fail ? json({ error: "x" }, 500) : r;
+    }) as typeof fetch;
+    focusTab(false);
+    const el = await render();
+    await tellShown(true);
+    await flush();
+    await act(async () => { button(el, "Play")!.click(); });
+    await flush();
+    const before = acks(calls).length;
+    expect(el.querySelector("#needs-input")).toBeNull();
+    expect(el.querySelector('section[aria-label="Waiting on you"]')).toBeNull();
+    // the ask is not hidden silently: the line that counts waiting runs still says so
+    expect(el.textContent).toContain("1 more run is waiting on you.");
+    // several ticks of playing, shown the whole time
+    await wait(450);
+    expect(button(el, "Skip")).toBeDefined();
+    expect(acks(calls)).toHaveLength(before);
+
+    fail = false;
+    await act(async () => { button(el, "Skip")!.click(); });
+    await flush();
+    expect(el.querySelector("#needs-input")).not.toBeNull();
+    expect(acks(calls)).toHaveLength(before + 1);
+    expect(acks(calls).at(-1)).toMatchObject({ method: "POST", body: { ids: [RECORD] } });
+    await wait(250);
+    expect(acks(calls)).toHaveLength(before + 1);
+  });
+
+  test("it ends when the panel stops being shown, and that moment is 'last looked'", async () => {
+    const now = Date.now();
+    const calls = serve({ ...quiet, replay: nightReplay(now, HOUR) });
+    focusTab(false);
+    const el = await render();
+    await tellShown(true);
+    await flush();
+    expect(button(el, "Skip")).toBeDefined();
+    localStorage.setItem(LAST_LOOKED_KEY, iso(now - HOUR));
+    await tellShown(false);
+    await flush();
+    expect(button(el, "Skip")).toBeUndefined();
+    expect(el.textContent).toContain("Live run");
+    expect(Date.parse(localStorage.getItem(LAST_LOOKED_KEY)!)).toBeGreaterThanOrEqual(now);
+    expect(replays(calls)).toHaveLength(1);
+  });
+
+  test("reduced motion: the text and Play, nothing by itself, and the day is spent", async () => {
+    const realMatch = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q.includes("prefers-reduced-motion"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    try {
+      const now = Date.now();
+      serve({ ...quiet, replay: nightReplay(now, HOUR) });
+      focusTab(false);
+      const el = await render();
+      await tellShown(true);
+      await flush();
+      expect(button(el, "Skip")).toBeUndefined();
+      expect(button(el, "Play")).toBeDefined();
+      expect(recapLine(el)!.textContent).toContain(SENTENCE);
+      expect(localStorage.getItem(RECAP_DAY_KEY)).toBe(localDay(now));
+    } finally { window.matchMedia = realMatch; }
+  });
+
+  test("nothing moved: the zeros are printed, there is nothing to play, and the day is spent", async () => {
+    const now = Date.now();
+    serve({ ...quiet, replay: () => json({ since: iso(now - 12 * HOUR), until: iso(now), runs: [] }) });
+    focusTab(false);
+    const el = await render();
+    await tellShown(true);
+    await flush();
+    expect(recapLine(el)!.textContent).toBe("In the last 12 hours: 0 runs moved. 0 merged, 0 failed, 0 waited on you.");
+    expect(recapLine(el)!.querySelector("button")).toBeNull();
+    expect(localStorage.getItem(RECAP_DAY_KEY)).toBe(localDay(now));
+  });
+
+  test("a refused read draws nothing and the live panel is whole", async () => {
+    const calls = serve(quiet);
+    focusTab(false);
+    const el = await render();
+    await tellShown(true);
+    await flush();
+    expect(replays(calls)).toHaveLength(1);
+    expect(recapLine(el)).toBeNull();
+    expect(el.textContent).toContain("Live run");
+    expect(localStorage.getItem(RECAP_DAY_KEY)).toBeNull();
+  });
+
+  test("never in the screensaver: no read, no line, and neither key is written", async () => {
+    document.documentElement.dataset.saver = "live";
+    const now = Date.now();
+    const calls = serve({ ...quiet, replay: nightReplay(now, HOUR) });
+    focusTab(true);
+    const el = await render();
+    await flush();
+    expect(replays(calls)).toHaveLength(0);
+    expect(recapLine(el)).toBeNull();
+    expect(localStorage.getItem(LAST_LOOKED_KEY)).toBeNull();
+    expect(localStorage.getItem(RECAP_DAY_KEY)).toBeNull();
+  });
+
+  test("never in ?replay=: the replay page keeps its one read and writes neither key", async () => {
+    const now = Date.now();
+    const calls = serve({ replay: nightReplay(now, HOUR) });
+    focusTab(true);
+    const el = await render(`?replay=${iso(now - HOUR)}`);
+    await tellShown(true);
+    await flush();
+    expect(replays(calls)).toHaveLength(1);
+    expect(recapLine(el)).toBeNull();
+    expect(localStorage.getItem(LAST_LOOKED_KEY)).toBeNull();
+    expect(localStorage.getItem(RECAP_DAY_KEY)).toBeNull();
   });
 });

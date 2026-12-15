@@ -147,7 +147,7 @@ describe("the /panel bundle carries the ask card and none of the shell (HOW-148)
 
   test("it holds the panel, the viewer's own ask card, and the swarm engine", () => {
     const mods = modules(panelJs());
-    for (const m of ["web/app/panel/main.tsx", "web/app/panel/bridge.ts", "web/app/panel/shown.ts", "web/app/run/ask.tsx", "web/app/swarm/engine.ts", "web/app/swarm/field.tsx", "web/app/swarm/replay.ts", "web/public/motion/swarm.json"]) {
+    for (const m of ["web/app/panel/main.tsx", "web/app/panel/bridge.ts", "web/app/panel/shown.ts", "web/app/panel/recap-plan.ts", "web/app/panel/recap.tsx", "web/app/run/ask.tsx", "web/app/swarm/engine.ts", "web/app/swarm/field.tsx", "web/app/swarm/replay.ts", "web/public/motion/swarm.json"]) {
       expect(mods.has(m), m).toBe(true);
     }
   });
