@@ -75,6 +75,7 @@ import { writeServerRecord } from "./server-record";
 import { loadRunReport } from "./report";
 import { featureName, featuresDirOf, firstLine, handleFeatureRoute, type FeatureCtx } from "./feature";
 import { endingOf, parseReplayWindow, replayFold } from "./swarm";
+import { swarmTokens } from "./tokens";
 import { deriveDetail, deriveSummary, deriveTimeline, runDigest, snapshotIndex, sortRuns, type RunSummary, type SnapshotIndex } from "./derive";
 import { LiveGitHub, liveTargetOf, type LiveTarget } from "./live-git";
 import { softStop, steer } from "../engine/steer";
@@ -152,6 +153,9 @@ export interface ServerOpts {
   /** where prompts/, feedback/ and reviser/proposals/ live — overridable so tests that
    *  accept proposals and write feedback cannot mutate the real repo */
   repoRoot?: string;
+  /** HOW-149: the stylesheet /api/tokens is read from (default web/public/tokens.css under
+   *  assetRoot()) — a test passes a copy */
+  tokensCss?: string;
   /** the graph registry (default graphs/index.ts GRAPHS) — tests pass graphs of their own */
   graphs?: Record<string, Graph<any>>;
   /**
@@ -351,6 +355,18 @@ export function createHowdahServer(opts: ServerOpts) {
   const home = dirname(opts.runsDir);
   ensureHowdahHome(home);
   const apiToken = ensureApiToken(home);
+  /**
+   * HOW-149: read ONCE, at start. A stylesheet that lost one of the five must not take the
+   * viewer down for a menu-bar colour, so start never throws: the route answers 500 with the
+   * sentence instead (web/tokens.test.ts holds the real file to all five).
+   */
+  const swarmColours = ((): { tokens: ReturnType<typeof swarmTokens> } | { error: string } => {
+    try {
+      return { tokens: swarmTokens(readFileSync(opts.tokensCss ?? join(assetRoot(), "web", "public", "tokens.css"), "utf8")) };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    }
+  })();
   const promptStore = new PromptStore(join(root, "prompts"));
   /**
    * Built-ins plus the operator's own from `$HOWDAH_HOME`, re-read per request: local graphs
@@ -1089,6 +1105,15 @@ export function createHowdahServer(opts: ServerOpts) {
           events: board.eventsWithoutChunks,
         }));
       }
+
+      /**
+       * HOW-149: the five status colours the native menu-bar swarm draws, each as the light
+       * and dark half of its tokens.css pair (web/tokens.ts) — both, because the menu bar
+       * picks by its own appearance, not the viewer's theme. A read: no write token, and the
+       * Host rule above applies as to every route.
+       */
+      if (url.pathname === "/api/tokens" && req.method === "GET")
+        return "error" in swarmColours ? json({ error: swarmColours.error }, 500) : json(swarmColours);
 
       if (url.pathname === "/api/runs" && req.method === "POST") {
         // launch: hand off to the CLI, detached — the viewer never owns an engine loop

@@ -9,13 +9,15 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { lightDarkPair } from "../tokens";
 
 const css = readFileSync(join(import.meta.dir, "../public/tokens.css"), "utf8");
 
+/** HOW-149: the parser is web/tokens.ts's, the one /api/tokens serves from */
 function pair(name: string): [string, string] {
-  const m = css.match(new RegExp(`--${name}:\\s*light-dark\\(#([0-9A-Fa-f]{6}),\\s*#([0-9A-Fa-f]{6})\\)`));
-  if (!m || m[1] === undefined || m[2] === undefined) throw new Error(`--${name} is not a light-dark() pair of hex colours`);
-  return [m[1], m[2]];
+  const p = lightDarkPair(css, `--${name}`);
+  if (!p) throw new Error(`--${name} is not a light-dark() pair of hex colours`);
+  return [p.light.slice(1), p.dark.slice(1)];
 }
 function luminance(hex: string): number {
   const ch = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
