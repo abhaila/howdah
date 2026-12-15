@@ -15,7 +15,8 @@ import QuartzCore
 
 @MainActor
 final class PanelController: NSObject, NSWindowDelegate {
-    enum Trigger: String { case click, hotkey }
+    /// `ask` (HOW-157): the notch opening by itself for a new ask. Only the notch opens so.
+    enum Trigger: String { case click, hotkey, ask }
     private enum Phase { case closed, opening, open, closing }
 
     /// Where the status item's button is on screen; the panel hangs under it.
@@ -23,6 +24,10 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// HOW-154: a link out of the panel ("All runs", a run row) opens the app's window at this
     /// path. The path was checked against the server before this is called.
     var onOpenViewer: ((String) -> Void)?
+    /// HOW-157: with the setting on and a notched screen, the panel is shown from the notch.
+    /// The page, the bridge and what the page is told are the same either way.
+    var notch: NotchPresentation?
+    var isOpen: Bool { phase == .open || phase == .opening }
 
     private let panel = HowdahPanel()
     private let backdrop = makePanelBackdrop()
@@ -167,6 +172,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     func toggle(by trigger: Trigger) {
         switch phase {
         case .open, .opening:
+            // HOW-157: a notch that opened by itself has no keys yet; the hotkey gives it them first
+            if trigger == .hotkey, notch?.place != nil, notchKeyAction(isKey: panel.isKeyWindow) == .focus {
+                panel.makeKeyAndOrderFront(nil)
+                return
+            }
             close(reason: trigger.rawValue, animated: trigger == .click)
         case .closed, .closing:
             // the click that just took key from the panel has already closed it
@@ -178,18 +188,37 @@ final class PanelController: NSObject, NSWindowDelegate {
     func show(by trigger: Trigger) {
         let reversing = phase == .closing
         guard phase == .closed || reversing else { return }
+        // HOW-157: the style is chosen at each show; a panel on its way out keeps the one it has
+        if !reversing, case .notch(let at) = notch?.style ?? .menuBar {
+            notch?.dress(panel, backdrop: backdrop, content: [web.view, stateView], as: at)
+        }
+        let fromNotch = notch?.place != nil
+        guard trigger != .ask || fromNotch else { return }
         motion += 1
         let current = motion
-        let animated = trigger == .click && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let animated = trigger != .hotkey && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         place()
         if !reversing { panel.alphaValue = animated ? 0 : 1 }
         phase = animated ? .opening : .open
 
-        // key without activating: the app in front stays in front
-        panel.makeKeyAndOrderFront(nil)
+        if trigger == .ask {
+            // HOW-157: on screen, without the keyboard. The page answers on 1, 2 and Enter, and
+            // the operator may be typing in another app. A click in it, or the hotkey, gives it keys.
+            panel.orderFrontRegardless()
+            notch?.runCheck(in: web.view)
+            notch?.watchOutside(of: panel) { [weak self] in
+                guard let self else { return }
+                // a click on the status item is "outside" too, and must not open it again
+                self.resignedAt = ProcessInfo.processInfo.systemUptime
+                self.close(reason: "click-outside")
+            }
+        } else {
+            // key without activating: the app in front stays in front
+            panel.makeKeyAndOrderFront(nil)
+        }
         panel.makeFirstResponder(presence.page ? web.view : nil)
         presence.open = true
-        log("panel shown by=\(trigger.rawValue) frontmost=\(frontmost())")
+        log("panel shown by=\(trigger.rawValue) style=\(fromNotch ? "notch" : "menu-bar") frontmost=\(frontmost())")
         tellPage()
 
         guard animated else {
@@ -197,9 +226,10 @@ final class PanelController: NSObject, NSWindowDelegate {
             panel.alphaValue = 1
             return
         }
-        scale(from: reversing ? presentedScale() : scaleTransform(PanelController.openScale), to: CATransform3DIdentity,
-              duration: PanelController.openDuration)
-        fade(to: 1, duration: PanelController.openDuration) { [weak self] in
+        let start = fromNotch ? notch?.grownFrom(backdrop) ?? CATransform3DIdentity : scaleTransform(PanelController.openScale)
+        let duration = fromNotch ? NotchPresentation.openDuration : PanelController.openDuration
+        scale(from: reversing ? presentedScale() : start, to: CATransform3DIdentity, duration: duration)
+        fade(to: 1, duration: duration) { [weak self] in
             guard let self, self.motion == current else { return }
             self.phase = .open
             self.panel.invalidateShadow()
@@ -213,6 +243,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         motion += 1
         let current = motion
         presence.open = false
+        notch?.stopWatching()
         tellPage()
         log("panel hidden reason=\(reason) frontmost=\(frontmost())")
 
@@ -236,6 +267,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.orderOut(nil)
         backdrop.layer?.removeAnimation(forKey: "howdah.scale")
         panel.alphaValue = 1
+        notch?.undress(panel, backdrop: backdrop, content: [web.view, stateView])
+    }
+
+    /// HOW-157: a notch with the keys closes on resign-key, like the menu-bar panel.
+    func windowDidBecomeKey(_ notification: Notification) { notch?.stopWatching() }
+
+    /// HOW-157: the screens changed. A notch panel whose notch left (a closed lid) closes.
+    func screensChanged() {
+        if isOpen, notch?.stillThere == false { close(reason: "screen") }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -280,6 +320,12 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Under the status item, centred on it, inside the screen; the top edge stays where it is
     /// when the height changes.
     private func place() {
+        // HOW-157: from the notch, the frame is the notch's
+        if let frame = notch?.frame(content: pageReady ? contentHeight ?? panelDefaultHeight : panelDefaultHeight) {
+            if frame != panel.frame { panel.setFrame(frame, display: true) }
+            if panel.isVisible { panel.invalidateShadow() }
+            return
+        }
         let anchor = self.anchor()
         let screen = anchor.flatMap { rect in NSScreen.screens.first { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) } }
             ?? NSScreen.main ?? NSScreen.screens.first

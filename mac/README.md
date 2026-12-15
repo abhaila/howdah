@@ -137,6 +137,42 @@ The page and the app speak through the script message handler `howdah`
 The web view's main frame loads only `<server>/panel`. Any other link you click opens in the
 browser.
 
+## The notch
+
+On a Mac whose display has a notch, the panel can come out of the notch in place of hanging
+under the menu-bar item. Switch it on with **Show Asks from the Notch** (Settings, below). It
+is off by default. On a Mac with no notch the item is disabled and the menu-bar panel stays.
+
+It is the same panel: the same `/panel` page, the same bridge, and the same rule for `shown`.
+Only where it sits and what opens it differ.
+
+- **A new ask opens it.** When `/api/attention` lists a run that was not listed before, the
+  notch grows and shows the page. What was already waiting when HowdahBar started opens
+  nothing. The app adds no request for this: it reads the list it already polls every 5
+  seconds.
+- **It does not take the keyboard when it opens by itself.** The page answers on `1`, `2` and
+  Enter, and you may be typing. Click in it, or press the hotkey, and it has the keys. A second
+  press of the hotkey closes it.
+- **It waits for you.** An ask that arrives while the screen is locked, the display is asleep
+  or the screensaver is running opens the notch when you are back, if it is still waiting.
+- **It stays out of the way.** An ask that arrives while the app's window is focused, or while
+  the panel is already open, opens nothing.
+- **It closes** after an answer, on Esc once it has the keys, on a click anywhere else, and on
+  a click on the menu-bar item.
+- **A click on the menu-bar item and the hotkey** show the panel from the notch too, with the
+  keys, while the setting is on.
+- **The style is chosen at each show.** With the lid closed or the notched display gone, the
+  panel is the menu-bar panel again. A notch panel whose screen leaves closes.
+- **It grows** from the notch in 280ms for an ask or a click, and appears at once by hotkey.
+  With Reduce Motion on, nothing animates.
+- **It is dark,** on black, whatever the system's appearance: it is drawn as part of the notch.
+
+The notch acknowledges exactly as the panel does (see "A hidden panel acknowledges nothing"):
+only while it is open on an awake, unlocked screen. It is not a notifier. It rings nothing and
+sends nothing; it shows the page, and the page acknowledges the ask whose card it has drawn.
+That means an ask the notch showed on an awake, unlocked screen is acknowledged even if nobody
+was at the desk, which stops the reminder for it. That is why the setting is off by default.
+
 ## The window
 
 The window is the viewer, the same pages a browser tab shows, in a web view. Everything works
@@ -194,13 +230,14 @@ The Dock icon is always there while the app runs, not only while the window is o
 
 ## Settings
 
-Three settings, in the HowdahBar menu and in the status item's menu:
+Four settings, in the HowdahBar menu and in the status item's menu:
 
 | Setting | What it does |
 |---|---|
 | Launch at Login | Registers the app as a login item (`SMAppService`). The system holds this setting. You can also change it in System Settings → General → Login Items. If the system refuses, the app shows the system's own message. |
 | Live Runs on the Dock Icon | The dots on the tile. On by default. |
 | Badge Runs That Need You | The red badge. On by default. |
+| Show Asks from the Notch | The notch variant of the panel (see "The notch"). Off by default. Disabled on a Mac with no notch. |
 
 Launch at Login needs the app bundle. In a copy started as a bare binary the item is disabled.
 
@@ -299,14 +336,16 @@ The panel prints a line for each show and hide. `frontmost` is the bundle id of 
 app, and it must never be HowdahBar's: the panel does not activate the app.
 
 ```bash
-# howdahbar: panel shown by=hotkey frontmost=com.apple.Terminal
+# howdahbar: panel shown by=hotkey style=menu-bar frontmost=com.apple.Terminal
 # howdahbar: panel shown=false reason=locked
 # howdahbar: panel shown=true
 # howdahbar: panel hidden reason=page frontmost=com.apple.Terminal
 ```
 
-`by` is `click` or `hotkey`. A hide's `reason` is `page` (the page asked: an answer, or Esc),
-`open-viewer`, `click`, `hotkey`, `resign-key` (a click outside) or `escape` (Esc over the
+`by` is `click`, `hotkey` or `ask` (the notch opening for a new ask). `style` is `menu-bar` or
+`notch`. A hide's `reason` is `page` (the page asked: an answer, or Esc), `open-viewer`,
+`click`, `hotkey`, `resign-key` (a click outside), `click-outside` (a click outside a notch
+that did not have the keys), `screen` (the notch's screen left) or `escape` (Esc over the
 native state). To open the panel once at launch, as the hotkey would, pass `-showPanel YES`.
 
 The window and the Dock tile print their own lines:
@@ -328,7 +367,7 @@ of the window, and it must be `WKWebView`: the page gets the clicks there. A `fo
 line gives the reason: `locked`, `display-asleep`, `screensaver`, `app-inactive`, `not-key`,
 `closed` or `no-page`. `dock badge=` must equal `curl -s <base>/api/attention | jq length`.
 
-Four launch arguments help a check with no hands:
+Seven launch arguments help a check with no hands:
 
 | Argument | What it does |
 |---|---|
@@ -336,6 +375,14 @@ Four launch arguments help a check with no hands:
 | `-dockTilePNG <path>` | Writes what the Dock tile draws to a PNG, on every change. |
 | `-windowEval <javascript>` | Runs the script once in the first page the window loads and prints `window eval <answer>`. The script is a function body and may `await`. Wait for the app before a write: `window.fetch` carries the token only after the page's own code has started. |
 | `-inspect YES` | Lets Safari's Web Inspector attach to the window's page. |
+| `-notchAsks YES` | The notch setting, for this launch only. |
+| `-fakeNotch YES` | Treats the menu-bar screen as having a 200pt by 32pt notch, to check the notch on a Mac without one. |
+| `-notchEval <javascript>` | Runs the script once in the panel's page, one second after the notch first opens for an ask, and prints `notch eval <answer>`. The script is a function body and may `await`. |
+
+To check the notch, start the app with `-notchAsks YES -fakeNotch YES -openWindow NO`, put
+another app in front and raise a park. The line must read `panel shown by=ask style=notch`,
+with a `frontmost` that is not HowdahBar's. With `-notchAsks NO` no `by=ask` line is ever
+printed.
 
 To check that a locked screen acknowledges nothing without locking yours, post the lock
 notification yourself while the panel or the window is open, and read `acknowledged_at` in the home folder's
@@ -437,6 +484,7 @@ the server), and a setting for another home folder.
 | `Sources/HowdahBarCore/` (HOW-154) | `WindowBridge.swift`: which addresses the window may load, the messages its page sends, the three injected scripts, and what "focused" means. `DockTile.swift`: the tile's dots and badge as a pure function, and the tile's own colours and mark, which a test holds equal to `tokens.css` and `logo.svg`. |
 | `Sources/HowdahBar/` (HOW-154) | `Window.swift` (the window and its traffic lights), `WindowWeb.swift` (the web view, navigation, downloads), `WindowController.swift` (open, close, which page, what the page is told), `WindowNotifications.swift` (the notification centre), `DockTileView.swift` and `DockTileController.swift`, `AppSettings.swift`, `LoginItem.swift` and `MainMenu.swift`. |
 | `Sources/HowdahBar/` | The AppKit app: the status item and its menu, `SwarmView.swift` (the layers that draw a plan) and `SwarmConditionsMonitor.swift` (Reduce Motion, Low Power Mode, display sleep, screen lock); `Panel.swift` (the window and the native state), `PanelBridge.swift` (the web view and the `howdah` handler), `PanelController.swift` (show, hide, place, motion), `ScreenWatcher.swift` (lock, display sleep, screensaver) and `Hotkey.swift`. |
+| `Sources/HowdahBarCore/Notch.swift`, `Sources/HowdahBar/Notch*.swift` | HOW-157, the notch. The core file holds every decision: where the notch is, which style the panel takes, its frame, when a new ask opens it, and what the hotkey does to it. `NotchScreen.swift` reads the screens, `NotchPresentation.swift` dresses the panel as the notch and undresses it, and `NotchAsksController.swift` feeds the rule the attention list. |
 | `Sources/HowdahSaver/` | HOW-156, the screensaver: `HowdahSaverView.swift` (the `ScreenSaverView`, which wires the client's state to the web view) and `SaverWeb.swift` (the web view, its two guards, and what it may load). Every decision is in `HowdahBarCore/Saver.swift`. |
 | `Sources/HowdahSaverPreview/` | A window that hosts that view, for checks. |
 | `Tests/HowdahBarCoreTests/` | The tests, and `Fixtures/`, recorded from the real endpoints. |

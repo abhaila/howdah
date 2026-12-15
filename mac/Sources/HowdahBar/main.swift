@@ -24,6 +24,7 @@ final class App: NSObject, NSApplicationDelegate {
     private let settings = AppSettings()
     private var window: WindowController?
     private var dock: DockTileController?
+    private let notchAsks = NotchAsksController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let home = App.savedHome()
@@ -55,6 +56,19 @@ final class App: NSObject, NSApplicationDelegate {
         self.window = window
         self.dock = dock
         NSApp.mainMenu = makeMainMenu(settings: settings, target: self)
+
+        // HOW-157: the notch variant of the panel, and what opens it for a new ask
+        let notch = NotchPresentation(settings: settings)
+        panel.notch = notch
+        notchAsks.enabled = { [weak notch] in notch.map { $0.style != .menuBar } ?? false }
+        notchAsks.viewerFocused = { [weak window] in window?.isFocused ?? false }
+        notchAsks.panelOpen = { [weak panel] in panel?.isOpen ?? false }
+        notchAsks.open = { [weak panel] in panel?.show(by: .ask) }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak panel] _ in
+            MainActor.assumeIsolated { panel?.screensChanged() }
+        }
 
         follow(home)
         // the window opens with the app, except at login (and `-openWindow NO`, for a check)
@@ -95,6 +109,7 @@ final class App: NSObject, NSApplicationDelegate {
         panel?.reset(home: home)
         window?.reset(home: home)
         dock?.show(.connecting)
+        notchAsks.reset()
         let next = ServerClient(
             transport: URLSessionTransport(),
             locate: { locateServer(home: home) },
@@ -130,6 +145,7 @@ final class App: NSObject, NSApplicationDelegate {
         guard controller?.home == home else { return }
         controller?.showSwarm(feed)
         dock?.showSwarm(feed)
+        notchAsks.update(feed?.attention)
     }
 }
 
