@@ -15,7 +15,7 @@ import { FakeLog } from "../../slice.fixtures";
 import { GRAPHS } from "../../../graphs/index";
 import { ToastProvider } from "@/components/ui/toast";
 import { resetShortcutsForTest, pushEscapeLayer } from "@/lib/shortcuts";
-import { MAX_ROWS, Panel, fieldRuns, panelRows, replayWindow, type PanelRun } from "./main";
+import { MAX_ROWS, Panel, fieldRuns, panelRows, replayWindow, runDuration, shortRunId, type PanelRun } from "./main";
 import { hasBridge, post, type PanelMessage } from "./bridge";
 import { SHOWN_EVENT, decidePanelAck, useShown } from "./shown";
 import { describeSwarm } from "../swarm/field";
@@ -361,5 +361,22 @@ describe("pure parts", () => {
       { id: "d", status: "failed-recoverable", stage: "publish", ending: "failed" },
       { id: "e", status: "done", stage: "done", ending: "merged" },
     ])).toBe("4 runs: 1 waiting on you, 2 in build, 1 failed.");
+  });
+});
+
+describe("run rows: the id and the duration", () => {
+  test("a run id loses its graph's name and keeps the stamp, in both id shapes", () => {
+    expect(shortRunId("implement-ticket-mxnrsj0l-sscuo")).toBe("mxnrsj0l-sscuo");
+    expect(shortRunId("implement-ticket-mxmfc027")).toBe("mxmfc027");
+    expect(shortRunId("quick-task")).toBe("quick-task");
+    expect(shortRunId("7abc-def")).toBe("7abc-def");
+  });
+
+  test("a live run counts to now; an ended one stops at its last event; no start, no duration", () => {
+    const start = "2026-12-14T10:00:00.000Z";
+    const now = Date.parse("2026-12-14T10:02:05.000Z");
+    expect(runDuration({ started_at: start, last_event_at: null, ending: null }, now)).toBe("2:05");
+    expect(runDuration({ started_at: start, last_event_at: "2026-12-14T11:01:02.000Z", ending: "merged" }, now)).toBe("1:01:02");
+    expect(runDuration({ started_at: null, last_event_at: null, ending: null }, now)).toBeNull();
   });
 });

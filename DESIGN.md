@@ -35,6 +35,9 @@ Indigo: blue-tinted neutrals and one accent.
   `web/app/tokens.test.ts` proves each text token clears 4.5:1 on each ground in both.
 - Three grounds: `--bg` (the page), `--bg-raised` (a held object: card, input, menu, selected
   row), `--bg-inset` (the rail, code, wells). A hex appears only in `tokens.css`.
+- **The live well is always night** (see "The live well"): it sets `color-scheme: dark` on
+  itself, so every token inside it resolves to its dark half in both themes. It adds no colour;
+  it is the same tokens, read at night.
 
 ## Status is a shape before it is a colour
 
@@ -168,9 +171,36 @@ From the animations.dev course. Motion states a change; it never decorates.
   `ease-in`.
 - **One authored moment:** the ask card arriving (opacity, 6px rise, `scale(0.985)` → 1,
   320ms). It plays once per ask, never on navigation.
-- No looping animation except a spinner on something actually loading. No pulse. No splash.
+- No looping animation except a spinner on something actually loading, and the live well (see
+  "The live well"). No pulse. No splash.
 - Only `transform` and `opacity` animate. `prefers-reduced-motion` keeps fades and drops
   travel.
+
+## The live well
+
+Decided 2026-12-14 (HOW-145/HOW-148, then a coherence review): the swarm is the viewer's one
+window onto work in motion, and the same picture wherever it appears: on Runs, above the list,
+and in `/panel` (the Mac app's menu-bar panel, or a browser tab).
+
+- **One picture, one vocabulary.** Five stages (plan, build, review, publish, done) across the
+  top; a run is a comet whose head sits in its stage. Rows beside a well are the runs it draws,
+  in the Runs row language (ruled lines under a section label, never a box per row), and name a
+  live run's stage with the same word the well prints.
+- **It is the only exception to the rules on glow, gradient and continuous motion.** Inside the
+  well: additive glow on comet heads and dust, a radial ground, drift, and a merge burst. All of
+  it stays inside the well's border, and none of it is used anywhere else.
+- **Amber still means waiting on you.** A waiting run's head stops and blooms amber; nothing else
+  in the well is amber. A failed run stops where it failed, in its status colour, and leaves the
+  picture after a day.
+- **It moves only when it has something to say.** It draws only while a run is live, only while
+  the page is visible, and only while the engine says something moves. Under reduced motion
+  there is no drift, and a change is a fade. A board of finished runs shows no well at all.
+- **It is a preference, not a page.** On Runs it can be hidden (`v`), and stays hidden; its
+  label row stays, so the way back is on screen.
+- **What you read is text.** The stage names and counts are DOM text. The canvas is one image,
+  with a sentence for a name.
+- The motion values live in `web/public/motion/swarm.json` (numbers only). A lane move is a 900ms
+  glide that keeps its speed when retargeted, never a snap.
 
 ## Notifications and sound
 
@@ -192,7 +222,8 @@ the needs-you state. Identity lives at mark size; status lives in the glyph set.
 
 ## Do not
 
-- Amber for anything but waiting-on-you; a second accent hue; gradients; glass.
+- Amber for anything but waiting-on-you; a second accent hue; gradients or glow outside the live
+  well; glass.
 - A coloured side stripe; a box per row; a card inside a card; a shadow on a panel.
 - Uppercase labels; text under 12px; mono for labels or prose.
 - `overflow: hidden` as layout; an ellipsis without `Truncate`.

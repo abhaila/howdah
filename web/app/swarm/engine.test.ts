@@ -25,7 +25,7 @@ describe("dials", () => {
   test("swarm.json is the defaults, and holds the ticket's numbers", () => {
     const file = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "public", "motion", "swarm.json"), "utf8"));
     expect(parseDials(file)).toEqual(D);
-    expect(D).toMatchObject({ maxDots: 8, attentionScale: 1.4, attentionMs: 320, breathPeriodMs: 2400, dimAlpha: 0.6, dimSpeed: 0.4, burstMs: 600, laneSpringMs: 300, replaySpeed: 600 });
+    expect(D).toMatchObject({ maxDots: 8, attentionScale: 1.4, attentionMs: 320, breathPeriodMs: 2400, dimAlpha: 0.6, dimSpeed: 0.4, burstMs: 600, laneSpringMs: 900, replaySpeed: 600 });
   });
   test("the dials file holds numbers only: a colour is a token's, never a dial", () => {
     for (const v of Object.values(D)) expect(typeof v).toBe("number");
@@ -208,7 +208,7 @@ describe("endings", () => {
     }
   });
 
-  test("a failed run that comes back rejoins with the 300ms lane spring", () => {
+  test("a failed run that comes back rejoins with the lane glide", () => {
     const failed = end("failed-recoverable", "publish", "failed");
     const back = advance(failed, live, 9000, D, MOTION);
     const mid = dot(back, 9000 + D.laneSpringMs / 2, "m");
@@ -318,5 +318,21 @@ describe("the replay source", () => {
     expect(frame(s, 1000 + D.attentionMs, D, MOTION).dimmed).toBe(true);
     s = advance(s, at("2026-12-14T02:00:00Z"), 2000, D, MOTION);
     expect(frame(s, 2000 + D.laneSpringMs + 10, D, MOTION).bursts).toHaveLength(1);
+  });
+});
+
+describe("a lane glides: a move interrupted by the next change keeps its speed", () => {
+  test("no jump in place, no restart from rest, and it still arrives on time", () => {
+    const s0 = advance(null, [run("a", "running", "plan")], 0, D, MOTION);
+    const s1 = advance(s0, [run("a", "running", "build")], 1000, D, MOTION);
+    const mid = 1000 + D.laneSpringMs / 2;
+    const s2 = advance(s1, [run("a", "running", "review")], mid, D, MOTION);
+    // the same place at the instant of the new target
+    expect(dot(s2, mid, "a").x).toBeCloseTo(dot(s1, mid, "a").x, 6);
+    // and the same speed: 4ms on, the old move and the new one have gone the same distance
+    const step = (s: EngineState) => dot(s, mid + 4, "a").x - dot(s, mid, "a").x;
+    expect(step(s2)).toBeGreaterThan(0);
+    expect(step(s2)).toBeCloseTo(step(s1), 3);
+    expect(dot(s2, mid + D.laneSpringMs, "a").x).toBeCloseTo(0.5, 5);
   });
 });

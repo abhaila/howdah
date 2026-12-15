@@ -14,15 +14,17 @@
  * COMPUTED colour is read; the cache is dropped when the theme attribute or the OS scheme
  * changes. No colour is written in this file.
  *
- * What is READ is DOM text, not canvas text — the five stage names under the field and the
+ * What is READ is DOM text, not canvas text — the five stage names across the top of the well and the
  * cluster's count — so it is selectable, themable and measured by tools/visual like any other
  * text. The canvas itself is one image with a sentence for a name (`describeSwarm`).
  */
 import { useEffect, useMemo, useRef } from "react";
 import { advance, frame, STAGES, type Dials, type EngineState, type Frame, type SwarmRun } from "./engine";
 
-const HEAD_RADIUS = 4;
-const PAD_Y = 14;
+const HEAD_RADIUS = 3.2;
+/** the stage names sit across the top of the well; lanes start below them */
+const TOP = 34;
+const BOTTOM = 14;
 
 /** The field in words, for the canvas's accessible name. Pure. */
 export function describeSwarm(runs: readonly SwarmRun[]): string {
@@ -41,104 +43,211 @@ export function describeSwarm(runs: readonly SwarmRun[]): string {
 }
 
 type Resolve = (token: string) => string;
+type RGB = [number, number, number];
 
+/** FNV-1a → [0, 1): a deterministic number per (seed, k), so the picture holds still between frames */
+function hash(seed: string, k: number): number {
+  let h = 2166136261;
+  const s = `${seed}:${k}`;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return ((h >>> 0) % 100000) / 100000;
+}
+
+/** a computed colour ("rgb(r, g, b)" / "rgba(...)") as numbers; black when it cannot be read */
+function rgb(css: string): RGB {
+  const m = css.match(/[\d.]+/g);
+  return m && m.length >= 3 ? [Number(m[0]), Number(m[1]), Number(m[2])] : [0, 0, 0];
+}
+const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const rgba = (c: RGB, a: number): string => `rgba(${c[0] | 0}, ${c[1] | 0}, ${c[2] | 0}, ${Math.max(0, Math.min(1, a))})`;
+const WHITE: RGB = [255, 255, 255];
+
+/** the well's still dust: denser in plan, where work has not yet taken a lane */
+const STARS = Array.from({ length: 150 }, (_, k) => {
+  const left = k < 95;
+  return {
+    x: left ? Math.pow(hash("star-x", k), 1.7) * 0.32 : hash("star-x", k),
+    y: hash("star-y", k),
+    r: 0.35 + hash("star-r", k) * 0.75,
+    a: (left ? 0.22 : 0.08) + hash("star-a", k) * (left ? 0.38 : 0.16),
+  };
+});
+
+/**
+ * One frame on the well. The well is always night (its element is `color-scheme: dark`, so every
+ * token resolves to its dark half here whatever the page's theme), and light ADDS on it: lanes
+ * are dust that tightens into a comet at the run's head, the head is a core with a bloom, and a
+ * merge is a spray of rays and sparks. Everything that moves is the engine's; the scatter of a
+ * particle about its lane, its size and its brightness are fixed per particle by `hash`.
+ */
 function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, colour: Resolve, breathDepth: number): void {
-  ctx.clearRect(0, 0, w, h);
-  const px = (x: number): number => x * w;
-  const py = (y: number): number => PAD_Y + y * (h - 2 * PAD_Y);
-  // a crowded field (many runs waiting at once cannot be merged) gets smaller heads, so
-  // neighbouring lanes stay apart; the 1.4x of a waiting head is relative and is kept
-  const head = Math.max(2, Math.min(HEAD_RADIUS, ((h - 2 * PAD_Y) / Math.max(1, f.dots.length)) * 0.42));
-
-  // the four column rules
+  const ground = rgb(colour("--bg"));
+  const inset = rgb(colour("--bg-inset"));
+  const rule = rgb(colour("--border"));
+  ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
-  ctx.strokeStyle = colour("--border");
+  // the well: a faint lift in the middle, darker at the edges
+  const g = ctx.createRadialGradient(w * 0.55, h * 0.55, 0, w * 0.55, h * 0.55, Math.max(w, h) * 0.75);
+  g.addColorStop(0, rgba(mix(ground, inset, 0.55), 1));
+  g.addColorStop(1, rgba(mix(ground, [0, 0, 0], 0.35), 1));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+
+  const laneTop = TOP;
+  const laneH = h - TOP - BOTTOM;
+  const px = (x: number): number => 8 + x * (w - 16);
+  const py = (y: number): number => laneTop + y * laneH;
+  // the panel's well is ~224px tall; a browser tab's can be three times that, and every mark
+  // grows with it so a big field is not the small one with more empty space
+  const k = Math.max(1, Math.min(2.6, h / 224));
+  const gap = laneH / Math.max(1, f.dots.length);
+  const head = Math.max(1.8, Math.min(HEAD_RADIUS * k, gap * 0.3));
+  const spreadMax = Math.min(12 * k, gap * 0.38);
+
+  // the four stage rules, dashed and faint
+  ctx.strokeStyle = rgba(rule, 0.9);
   ctx.lineWidth = 1;
+  ctx.setLineDash([2, 4]);
   for (let c = 1; c < f.columns.length; c++) {
     const x = Math.round((c / f.columns.length) * w) + 0.5;
     ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
+    ctx.moveTo(x, TOP - 6);
+    ctx.lineTo(x, h - 8);
     ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  ctx.globalCompositeOperation = "lighter";
+  const dust = rgb(colour("--status-running"));
+  for (const s of STARS) {
+    ctx.fillStyle = rgba(dust, s.a * (f.dimmed ? 0.6 : 1));
+    ctx.beginPath();
+    ctx.arc(s.x * w, TOP - 4 + s.y * (h - TOP), s.r * Math.sqrt(k), 0, Math.PI * 2);
+    ctx.fill();
   }
 
   ctx.lineCap = "round";
   for (const d of f.dots) {
     const x = px(d.x);
     const y = py(d.y);
-    const ink = colour(d.colour);
-    // the lane: a hairline from the left edge to the head
-    ctx.globalAlpha = d.alpha * 0.28;
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(x, y);
-    ctx.stroke();
-    // its particles, each a streak as long as it is fast
-    ctx.globalAlpha = d.alpha * 0.9;
-    ctx.lineWidth = 2;
-    for (const p of d.particles) {
+    const ink = mix(rgb(colour(d.colourFrom)), rgb(colour(d.colourTo)), d.colourMix);
+    const hot = mix(ink, WHITE, 0.3);
+    const len = Math.max(1, x - 8);
+
+    // the lane: dust drifting toward the head, pulled into a thin stream as it arrives
+    d.particles.forEach((p, n) => {
+      const t = Math.min(1, Math.max(0, (p.x * (w - 16)) / len));
+      const along = 1 - Math.pow(1 - t, 2.2);
+      const xx = 8 + along * len;
+      const spread = spreadMax * Math.pow(1 - along, 0.7) + 0.8;
+      const yy = y + (hash(d.id, n) - 0.5) * 2 * spread;
+      const a = d.alpha * (0.1 + 0.8 * Math.pow(along, 1.5));
+      const size = (0.55 + hash(d.id, n + 999) * 0.9) * Math.sqrt(k);
+      const streak = (p.x - p.tail) * (w - 16) * (0.2 + 0.5 * along);
+      if (streak > 0.5) {
+        ctx.strokeStyle = rgba(ink, a * 0.3);
+        ctx.lineWidth = size * 0.8;
+        ctx.beginPath();
+        ctx.moveTo(xx - streak, yy);
+        ctx.lineTo(xx, yy);
+        ctx.stroke();
+      }
+      ctx.fillStyle = rgba(along > 0.95 ? hot : ink, a);
       ctx.beginPath();
-      ctx.moveTo(px(p.tail), y);
-      ctx.lineTo(px(p.x), y);
-      ctx.stroke();
-    }
-    // the head — cross-faded between the token it was and the token it is becoming
-    const r = head * d.scale * (1 + breathDepth * d.breath);
-    const disc = (token: string, alpha: number): void => {
-      if (alpha <= 0) return;
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = colour(token);
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.arc(xx, yy, size, 0, Math.PI * 2);
       ctx.fill();
-    };
-    disc(d.colourFrom, d.alpha * (1 - d.colourMix));
-    disc(d.colourTo, d.alpha * d.colourMix);
-    if (d.breathing) {
-      ctx.globalAlpha = d.alpha * (0.3 + 0.14 * d.breath);
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 1.5;
+    });
+
+    // the comet: a tight body just behind the head that shimmers as the lane moves
+    const phase = d.particles[0] ? d.particles[0].x : 0;
+    const body = Math.min(72 * k, len) * (0.6 + 0.4 * d.scale);
+    // a lane that has barely left plan has a short comet, and fewer grains, or they pile into a bar
+    const grains = Math.round(40 * Math.sqrt(k) * Math.min(1, len / (90 * k)));
+    for (let g = 0; g < grains; g++) {
+      const u = Math.pow((hash(d.id, g + 500) + phase * 3) % 1, 1.8);
+      const xx = x - u * body;
+      const yy = y + (hash(d.id, g + 700) - 0.5) * 2 * (0.8 + Math.sqrt(u) * spreadMax * 0.7);
+      ctx.fillStyle = rgba(u < 0.15 ? hot : ink, d.alpha * (0.8 - 0.65 * u));
       ctx.beginPath();
-      ctx.arc(x, y, r + 3.5 + 1.5 * d.breath, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.arc(xx, yy, (0.5 + (1 - u) * 0.8) * Math.sqrt(k), 0, Math.PI * 2);
+      ctx.fill();
     }
+
+    // the head: a bloom, then a core
+    const r = head * d.scale * (1 + breathDepth * d.breath);
+    const amber = d.colourTo === "--attention" ? d.colourMix : d.colourFrom === "--attention" ? 1 - d.colourMix : 0;
+    const bloom = r * (6 + 3.5 * amber) * (1 + 0.15 * d.breath);
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, bloom);
+    halo.addColorStop(0, rgba(ink, d.alpha * (0.42 + 0.4 * amber)));
+    halo.addColorStop(0.3, rgba(ink, d.alpha * (0.16 + 0.12 * amber)));
+    halo.addColorStop(1, rgba(ink, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, bloom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = rgba(ink, d.alpha);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = rgba(WHITE, d.alpha * 0.6);
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.35, 0, Math.PI * 2);
+    ctx.fill();
     if (d.kind === "cluster") {
-      ctx.globalAlpha = d.alpha * 0.55;
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = rgba(ink, d.alpha * 0.55);
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(x, y, r + 3, 0, Math.PI * 2);
+      ctx.arc(x, y, r + 4, 0, Math.PI * 2);
       ctx.stroke();
     }
   }
 
+  // a merge: rays of uneven length and sparks flung past them, fading together
   for (const b of f.bursts) {
     const x = px(b.x);
     const y = py(b.y);
-    const inner = head + b.progress * 16;
-    const outer = inner + 7 * (1 - b.progress) + 1;
-    ctx.globalAlpha = 1 - b.progress;
-    ctx.strokeStyle = colour(b.colour);
-    ctx.lineWidth = 1.5;
-    for (let k = 0; k < b.rays; k++) {
-      const a = (k / b.rays) * Math.PI * 2;
+    const ink = rgb(colour("--status-running"));
+    const fade = 1 - b.progress;
+    const rays = Math.max(b.rays, 24);
+    for (let r = 0; r < rays; r++) {
+      const a = (r / rays) * Math.PI * 2 + hash(b.id, r) * 0.2;
+      const reach = (10 + hash(b.id, r + 40) * 22) * k * (0.35 + 0.65 * Math.sqrt(b.progress));
+      const inner = head + reach * 0.35;
+      const grad = ctx.createLinearGradient(x + Math.cos(a) * inner, y + Math.sin(a) * inner, x + Math.cos(a) * reach, y + Math.sin(a) * reach);
+      grad.addColorStop(0, rgba(mix(ink, WHITE, 0.4), fade * 0.9));
+      grad.addColorStop(1, rgba(ink, 0));
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
       ctx.moveTo(x + Math.cos(a) * inner, y + Math.sin(a) * inner);
-      ctx.lineTo(x + Math.cos(a) * outer, y + Math.sin(a) * outer);
+      ctx.lineTo(x + Math.cos(a) * reach, y + Math.sin(a) * reach);
       ctx.stroke();
+      const spark = reach * (1.15 + hash(b.id, r + 80) * 0.5);
+      ctx.fillStyle = rgba(ink, fade * 0.7);
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(a) * spark, y + Math.sin(a) * spark, 0.7, 0, Math.PI * 2);
+      ctx.fill();
     }
+    const core = ctx.createRadialGradient(x, y, 0, x, y, 14 * k * (1 - 0.5 * b.progress));
+    core.addColorStop(0, rgba(WHITE, fade * 0.8));
+    core.addColorStop(1, rgba(ink, 0));
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(x, y, 14 * k, 0, Math.PI * 2);
+    ctx.fill();
   }
+  ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
 }
 
-export function SwarmField({ runs, dials, visible, reducedMotion }: {
+export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }: {
   runs: readonly SwarmRun[];
   dials: Dials;
   /** draw at all: the page is on screen (and, in the Mac app, the panel is shown) */
   visible: boolean;
   reducedMotion: boolean;
+  /** a browser tab: the well takes most of the window's height instead of the panel's 224px */
+  tall?: boolean;
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -190,9 +299,9 @@ export function SwarmField({ runs, dials, visible, reducedMotion }: {
           const text = `${cluster.count} runs`;
           if (label.textContent !== text) label.textContent = text;
           label.hidden = false;
-          const x = cluster.x * w;
+          const x = 8 + cluster.x * (w - 16);
           const left = x + 14 + label.offsetWidth > w ? x - 14 - label.offsetWidth : x + 14;
-          label.style.transform = `translate(${Math.round(left)}px, ${Math.round(PAD_Y + cluster.y * (h - 2 * PAD_Y) - label.offsetHeight / 2)}px)`;
+          label.style.transform = `translate(${Math.round(left)}px, ${Math.round(TOP + cluster.y * (h - TOP - BOTTOM) - label.offsetHeight / 2)}px)`;
         }
       }
       if (f.moving) kick.current();
@@ -232,15 +341,17 @@ export function SwarmField({ runs, dials, visible, reducedMotion }: {
 
   const label = useMemo(() => describeSwarm(runs), [runs]);
   return (
-    <div data-slot="swarm-field" className="flex flex-col gap-1">
-      <div ref={wrap} className="relative h-44 w-full">
-        <canvas ref={canvas} role="img" aria-label={label} className="absolute inset-0 size-full" />
-        <span ref={count} hidden className="pointer-events-none absolute top-0 left-0 text-xs text-muted-foreground" />
-        <span ref={probe} hidden aria-hidden />
-      </div>
-      <div className="grid grid-cols-5 text-center text-xs text-muted-foreground" aria-hidden>
+    <div
+      data-slot="swarm-field"
+      ref={wrap}
+      className={`relative ${tall ? "h-[clamp(14rem,58dvh,44rem)]" : "h-56"} w-full overflow-hidden rounded-[var(--radius-card)] border border-border bg-background [color-scheme:dark]`}
+    >
+      <canvas ref={canvas} role="img" aria-label={label} className="absolute inset-0 size-full" />
+      <div className="pointer-events-none absolute inset-x-0 top-0 grid grid-cols-5 pt-2 text-center text-xs text-muted-foreground" aria-hidden>
         {STAGES.map((stage) => <span key={stage}>{stage}</span>)}
       </div>
+      <span ref={count} hidden className="pointer-events-none absolute top-0 left-0 text-xs text-muted-foreground" />
+      <span ref={probe} hidden aria-hidden />
     </div>
   );
 }

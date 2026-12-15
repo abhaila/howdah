@@ -22,7 +22,7 @@
  * run's head, which stands in the column of its stage. A run that starts waiting on the
  * operator stops, swells, turns `--attention` and breathes, and every other lane dims and
  * slows. `merged` runs into done and bursts; `finished` settles; `closed`/`aborted` fade;
- * `failed` stops in its status colour and stays, and rejoins with the lane spring if it comes
+ * `failed` stops in its status colour and stays, and rejoins with the lane glide if it comes
  * back. Above `maxDots` the running, queued and waiting lanes are ONE cluster dot with a count;
  * a needs-input run is never merged, and neither is a failed one. Under reduced motion nothing
  * drifts, there are no trails, bursts or breath, and every change is a fade: the dot dips
@@ -70,8 +70,9 @@ const MERGEABLE: ReadonlySet<RunStatus> = new Set<RunStatus>(["running", "queued
 
 // ---- eased values -----------------------------------------------------------------------
 
-type Ease = "smooth" | "spring" | "linear";
-interface Tween { from: number; to: number; at: number; dur: number; ease: Ease }
+type Ease = "smooth" | "spring" | "glide" | "linear";
+/** `v0` (glide only): the velocity, in units per ms, the value had when it was given this target */
+interface Tween { from: number; to: number; at: number; dur: number; ease: Ease; v0?: number }
 interface ColourTween { from: string; to: string; at: number; dur: number }
 
 const clamp01 = (u: number): number => (u < 0 ? 0 : u > 1 ? 1 : u);
@@ -85,13 +86,27 @@ const still = (v: number, now: number): Tween => ({ from: v, to: v, at: now, dur
 function valueOf(t: Tween, now: number, step = false): number {
   const u = progress(t, now);
   if (step) return u < 0.5 ? t.from : t.to;
+  if (t.ease === "glide") {
+    // a cubic Hermite from (from, v0) to (to, at rest): it leaves at the speed it already had
+    // and arrives exactly at `dur`, so a move interrupted by the next change never jerks
+    const v = (t.v0 ?? 0) * t.dur;
+    return t.from + (t.to - t.from) * (3 * u * u - 2 * u * u * u) + v * (u - 2 * u * u + u * u * u);
+  }
   const e = t.ease === "smooth" ? smooth(u) : t.ease === "spring" ? spring(u) : u;
   return t.from + (t.to - t.from) * e;
 }
 
+/** how fast the value is moving now, in units per ms (0 once it has arrived) */
+function velocityOf(t: Tween, now: number): number {
+  const u = progress(t, now);
+  if (u <= 0 || u >= 1 || t.dur <= 0) return 0;
+  const dt = Math.min(4, now - t.at);
+  return dt <= 0 ? 0 : (valueOf(t, now) - valueOf(t, now - dt)) / dt;
+}
+
 function retarget(t: Tween, to: number, now: number, dur: number, ease: Ease, step = false): Tween {
   if (t.to === to) return t;
-  return { from: valueOf(t, now, step), to, at: now, dur, ease };
+  return { from: valueOf(t, now, step), to, at: now, dur, ease, v0: ease === "glide" && !step ? velocityOf(t, now) : 0 };
 }
 
 function recolour(t: ColourTween, to: string, now: number, dur: number): ColourTween {
@@ -244,7 +259,7 @@ export function advance(prev: EngineState | null, runs: readonly SwarmRun[], now
         x: still(x, now), scale: still(dials.clusterScale, now),
       };
     }
-    cluster = { ...cluster, count: members.length, x: retarget(cluster.x, x, now, dials.laneSpringMs, "spring", rm) };
+    cluster = { ...cluster, count: members.length, x: retarget(cluster.x, x, now, dials.laneSpringMs, "glide", rm) };
   } else cluster = null;
 
   // the dots that are drawn, in lane order; the cluster stands where its first member stood
@@ -261,7 +276,7 @@ export function advance(prev: EngineState | null, runs: readonly SwarmRun[], now
     const y = (index + 0.5) / shown.length;
     const isAsking = asking(l) && l.leftAt === null;
     const stopped = isAsking || failed(l);
-    // a failed run coming back rejoins with the ordinary lane spring, not the attention ease
+    // a failed run coming back rejoins with the ordinary lane glide, not the attention ease
     const dur = l.rejoin ? dials.laneSpringMs : dials.attentionMs;
     const speedTo = stopped ? 0 : attention ? dials.dimSpeed : 1;
     if (l.speed.to !== speedTo) {
@@ -275,8 +290,8 @@ export function advance(prev: EngineState | null, runs: readonly SwarmRun[], now
       l.speed = { ...still(speedTo, now), ease: "smooth" };
       return;
     }
-    l.x = l.id === CLUSTER_ID ? l.x : retarget(l.x, stageX(l.stage), now, dials.laneSpringMs, "spring", rm);
-    l.y = retarget(l.y, y, now, dials.laneSpringMs, "spring", rm);
+    l.x = l.id === CLUSTER_ID ? l.x : retarget(l.x, stageX(l.stage), now, dials.laneSpringMs, "glide", rm);
+    l.y = retarget(l.y, y, now, dials.laneSpringMs, "glide", rm);
     l.alpha = retarget(l.alpha, attention && !isAsking ? dials.dimAlpha : 1, now, dials.attentionMs, rm ? "linear" : "smooth");
     l.scale = retarget(l.scale, isAsking ? dials.attentionScale : l.id === CLUSTER_ID ? dials.clusterScale : 1, now, dials.attentionMs, "smooth", rm);
     l.colour = recolour(l.colour, baseColour(l), now, dur);

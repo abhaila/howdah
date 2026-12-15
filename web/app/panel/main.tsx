@@ -30,8 +30,8 @@ import "../globals.css";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { InboxItem } from "../../../engine/attention-inbox";
-import type { RunDetail, RunStatus, RunSummary } from "../../derive";
-import type { Replay, Stage } from "../../swarm";
+import type { RunDetail, RunSummary } from "../../derive";
+import type { Replay } from "../../swarm";
 import { getJSON, installApiToken } from "@/lib/net";
 import { ackAttention } from "@/lib/attention-ack";
 import { useMediaQuery } from "@/lib/hooks";
@@ -41,37 +41,21 @@ import { ScrollPane } from "@/components/ui/scroll-pane";
 import { ToastProvider } from "@/components/ui/toast";
 import { Truncate } from "@/components/ui/truncate";
 import { StandingAsk } from "../run/ask";
+import { Mark } from "../brand";
+import { SectionLabel } from "@/components/ui/section-label";
 import { STATUS_LABEL, StatusGlyph } from "../status";
 import { DEFAULT_DIALS, type SwarmRun } from "../swarm/engine";
 import { SwarmField } from "../swarm/field";
 import { replayClock, runsAt } from "../swarm/replay";
+import { fieldRuns, panelRows, runDuration, shortRunId, STAGE_WORD, type PanelRun } from "../swarm/runs";
 import { hasBridge, post } from "./bridge";
 import { decidePanelAck, useShown } from "./shown";
 
 const POLL_MS = 5000;
-export const MAX_ROWS = 4;
-/** a run that failed and was left: after a day it is history, not part of the live picture */
-const FAILED_LINGER_MS = 24 * 3600_000;
 
-/** what a row and the field need of a run — a live summary and a replayed state both have it */
-export interface PanelRun extends SwarmRun { name: string | null; last_event_at: string | null }
-
-const RANK: Record<RunStatus, number> = {
-  "needs-input": 0, "failed-recoverable": 1, "harness-dead": 1, running: 2, queued: 3, waiting: 3, "failed-terminal": 4, done: 5,
-};
-
-/** The rows: waiting on you first, then failed, then running, then the rest — newest first within each. Pure. */
-export function panelRows<R extends Pick<PanelRun, "status" | "last_event_at">>(runs: readonly R[], max = MAX_ROWS): R[] {
-  const when = (r: R): number => (r.last_event_at ? Date.parse(r.last_event_at) : 0);
-  return [...runs].sort((a, b) => RANK[a.status] - RANK[b.status] || when(b) - when(a)).slice(0, max);
-}
-
-/** The runs the field draws: everything live, and a failed run only while it is recent. Pure. */
-export function fieldRuns<R extends PanelRun>(runs: readonly R[], nowMs: number): R[] {
-  return runs.filter((r) => r.ending !== "failed" || r.last_event_at === null || nowMs - Date.parse(r.last_event_at) < FAILED_LINGER_MS);
-}
-
-const ROW = "flex min-h-8 items-center gap-2 rounded-[var(--radius-sm)] px-2 text-sm text-foreground no-underline hover:bg-card active:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
+// the pure helpers moved to swarm/runs.ts so the Runs screen can share them; kept importable here
+export { fieldRuns, MAX_ROWS, panelRows, runDuration, shortRunId, type PanelRun } from "../swarm/runs";
+const ROW = "flex min-h-9 items-center gap-3 border-b border-border px-2 py-1.5 text-sm text-foreground no-underline hover:bg-card active:bg-accent focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:-outline-offset-2";
 const LINK = "rounded-[var(--radius-sm)] text-sm text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--ring)] focus-visible:outline-offset-2";
 
 /**
@@ -99,25 +83,35 @@ function ViewerLink({ path, className, children, label }: { path: string; classN
 }
 
 const runName = (r: { id: string; name: string | null }): string => r.name ?? r.id;
-const STAGE_WORD: Record<Stage, string> = { plan: "Plan", build: "Build", review: "Review", publish: "Publish", done: "Done" };
-
+/**
+ * The rows, in the Runs screen's language (screens/runs.tsx): ruled lines under a section
+ * label, never a box per row. The columns are the approved panel's — glyph, name, where it
+ * is, the run's stamp, how long — and the rows are the runs the field above them draws.
+ */
 function RunRows({ runs, total }: { runs: readonly PanelRun[]; total: number }) {
+  const now = Date.now();
   return (
     <nav aria-label="Runs" className="flex flex-col">
+      <SectionLabel as="h2" className="border-b border-border px-2 pb-1.5">Runs</SectionLabel>
       <ul className="m-0 flex list-none flex-col p-0">
-        {runs.map((r) => (
-          <li key={r.id}>
-            <ViewerLink path={`/run/${encodeURIComponent(r.id)}`} className={ROW}>
-              <StatusGlyph status={r.status} />
-              <Truncate className="min-w-0 flex-1">{runName(r)}</Truncate>
-              <span className="shrink-0 text-xs text-muted-foreground">{r.ending === null ? STAGE_WORD[r.stage] : STATUS_LABEL[r.status]}</span>
-            </ViewerLink>
-          </li>
-        ))}
+        {runs.map((r) => {
+          const took = runDuration(r, now);
+          return (
+            <li key={r.id}>
+              <ViewerLink path={`/run/${encodeURIComponent(r.id)}`} className={ROW}>
+                <StatusGlyph status={r.status} />
+                <Truncate className="min-w-0 flex-1 font-medium">{runName(r)}</Truncate>
+                <span className="w-16 shrink-0 text-muted-foreground">{r.ending === null ? STAGE_WORD[r.stage] : STATUS_LABEL[r.status]}</span>
+                <span className="w-32 shrink-0 text-right font-mono text-code text-muted-foreground" aria-label={`run ${r.id}`}>{shortRunId(r.id)}</span>
+                {took !== null && <span className="w-14 shrink-0 text-right text-muted-foreground tabular-nums">{took}</span>}
+              </ViewerLink>
+            </li>
+          );
+        })}
       </ul>
       <ViewerLink path="/" className={`${ROW} text-muted-foreground`}>
         <span className="flex-1">All runs</span>
-        <span className="text-xs">{total}</span>
+        <span className="tabular-nums">{total}</span>
       </ViewerLink>
     </nav>
   );
@@ -194,9 +188,12 @@ function useReplay(window: { since: string; until: string | null } | null): Repl
         const at = replayClock(replay, performance.now() - began, DEFAULT_DIALS.replaySpeed);
         const runs = runsAt(replay, at);
         const key = JSON.stringify(runs);
-        // a new array only when something changed, or the field would re-fold on every tick
-        setState((s) => (key === last ? { ...s, at } : { runs: runs.map((r) => ({ ...r, name: names.get(r.id) ?? null, last_event_at: null })), at, error: null }));
+        // a new array only when something changed, or the field would re-fold on every tick —
+        // decided HERE, not inside the updater: React runs an updater later, by which time
+        // `last` already holds this key, and the replay froze on whatever it first drew
+        const changed = key !== last;
         last = key;
+        setState((s) => (changed ? { runs: runs.map((r) => ({ ...r, name: names.get(r.id) ?? null, last_event_at: null })), at, error: null } : { ...s, at }));
         if (at >= Date.parse(replay.until) && timer !== undefined) clearInterval(timer);
       };
       timer = setInterval(tick, 100);
@@ -222,10 +219,13 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
   const replay = useReplay(replaying);
   const { shown, visible } = useShown();
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  // in the app the native panel is the frame; in a browser tab the page draws one like it
+  const hosted = useMemo(() => hasBridge(), []);
 
   const all: PanelRun[] | null = replaying ? replay.runs : live.runs;
   const field = useMemo(() => fieldRuns(all ?? [], Date.now()), [all]);
-  const rows = useMemo(() => panelRows(all ?? []), [all]);
+  // the rows are the runs the field draws: a run in the list and missing from the picture reads as a bug
+  const rows = useMemo(() => panelRows(field), [field]);
 
   // ---- acknowledgement: the drawn card's record, while shown, once ----------------------
   const asking = replaying ? null : live.asking;
@@ -280,14 +280,28 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
   return (
     <div className="flex max-h-dvh flex-col">
       <ScrollPane label="Panel">
-        <main ref={content} data-slot="panel" data-shown={shown || undefined} className="mx-auto flex w-full max-w-[440px] flex-col gap-3 p-3">
-          <h1 className="sr-only">Howdah</h1>
+        <main
+          ref={content}
+          data-slot="panel"
+          data-shown={shown || undefined}
+          className={hosted
+            ? "flex w-full flex-col gap-3 p-3"
+            : "mx-auto flex w-[min(1120px,94vw)] flex-col gap-5 py-[3dvh]"}
+        >
+          {hosted ? <h1 className="sr-only">Howdah</h1> : (
+            // in a tab the page says whose it is, as the viewer's rail does; in the app the menu bar does
+            <header className="flex items-center gap-2">
+              <Mark className="size-5 text-foreground" />
+              <h1 className="m-0 flex-1 text-body font-semibold">Howdah</h1>
+              <ViewerLink path="/" className={`${LINK} inline-flex min-h-6 items-center text-muted-foreground`}>Open the viewer</ViewerLink>
+            </header>
+          )}
           {empty && !replaying ? (
             <EmptyState title="No runs yet" actions={<ViewerLink path="/new" className={`${LINK} inline-flex min-h-6 items-center`}>Start a run</ViewerLink>}>
               Runs appear here as they move from plan to done.
             </EmptyState>
           ) : (
-            <SwarmField runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} />
+            <SwarmField runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} tall={!hosted} />
           )}
           {replaying && (
             <p className="m-0 text-xs text-muted-foreground" role={replay.error ? "alert" : undefined}>
