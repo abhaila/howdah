@@ -52,7 +52,33 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
+      # depth 2: on a pull request the checkout is the merge commit, so HEAD^1 is the base and
+      # the filter below can read the PR's own files
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      # HOW-153: the Mac app (mac/, a Swift package) is built and tested here, but only when a
+      # pull request touches mac/, web/ (the panel and web/public/motion/ are what the app hosts)
+      # or this file. A push to main and a manual run always do: a push of several commits has no
+      # single base to compare with. A diff that cannot be read runs the steps, so a broken filter
+      # never skips the check without saying so.
+      - name: "Mac app: does this change need it?"
+        id: mac
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            if files=$(git diff --name-only HEAD^1 HEAD); then
+              if ! printf '%s\n' "$files" | grep -Eq '^(mac|web)/|^\.github/workflows/ci\.yml$'; then
+                run=false
+              fi
+            else
+              echo "could not read the change's files; running the Mac app steps"
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Mac app steps: run=$run"
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
@@ -60,3 +86,13 @@ jobs:
       # many tests build throwaway git repos and commit in them
       - run: git config --global user.name ci && git config --global user.email ci@localhost && git config --global init.defaultBranch main
       - run: bun test
+      # HOW-153: `!cancelled()` so a red `bun test` does not hide the Swift result. `swift build`
+      # compiles every target, the AppKit app included. The tests go through mac/test.sh, not a
+      # bare `swift test`: it fails unless a swift-testing run actually passed.
+      - name: "Mac app: swift build"
+        if: ${{ !cancelled() && steps.mac.outputs.run == 'true' }}
+        working-directory: mac
+        run: swift build
+      - name: "Mac app: swift test"
+        if: ${{ !cancelled() && steps.mac.outputs.run == 'true' }}
+        run: mac/test.sh
