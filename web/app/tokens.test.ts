@@ -97,10 +97,21 @@ describe("tokens.css contrast (WCAG 2.2 AA)", () => {
 });
 
 describe("tokens.css type", () => {
-  test("six sizes, and nothing below 12px", () => {
+  // HOW-159: the viewer takes the window's design. DESIGN.md names the face, the six steps and
+  // `--night`; before the ticket the sheet held DM Sans, a 12-28 scale and no night ground.
+  test("HOW-159: Atkinson Hyperlegible Next, six sizes 13-28 with nothing below 13px, and --night", () => {
     const sizes = [...css.matchAll(/--type-[\w]+:\s*([\d.]+)px/g)].map((m) => Number(m[1]));
-    expect(Math.min(...sizes)).toBe(12);
-    expect([...new Set(sizes)].sort((a, b) => a - b)).toEqual([12, 13, 14, 16, 20, 28]);
+    expect(Math.min(...sizes)).toBe(13);
+    expect([...new Set(sizes)].sort((a, b) => a - b)).toEqual([13, 14, 15, 18, 22, 28]);
+
+    // Everything read is set in Atkinson Hyperlegible Next, and the face is bundled.
+    const display = /--font-display:\s*([^;]+);/.exec(css)?.[1] ?? "";
+    expect(display.trim().startsWith('"Atkinson Hyperlegible Next"')).toBe(true);
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"Atkinson Hyperlegible Next"[^}]*url\("\/fonts\/[^"]+\.woff2"\)/);
+
+    // `--night` is the ground of the well and the strip: ONE colour, the same in both themes.
+    const night = /--night:\s*([^;]+);/.exec(css)?.[1]?.trim() ?? "";
+    expect(night).toMatch(/^#[0-9a-fA-F]{6}$/);
   });
 
   test("fonts are bundled: no stylesheet or font is fetched from another origin", () => {
