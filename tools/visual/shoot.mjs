@@ -152,7 +152,9 @@ const AUDIT = () => {
   // ellipsis with no way to read the value
   const truncated = [];
   for (const e of document.body.querySelectorAll("*")) {
-    if (!vis(e)) continue;
+    // far up a long transcript the browser skips the row (content-visibility: auto), so its
+    // Truncate has not measured yet; it does the moment the row is scrolled to
+    if (!vis(e) || (e.checkVisibility && !e.checkVisibility({ contentVisibilityAuto: true }))) continue;
     const s = getComputedStyle(e);
     const single = s.textOverflow === "ellipsis" && e.scrollWidth > e.clientWidth + 1;
     const clamp = s.webkitLineClamp !== "none" && e.scrollHeight > e.clientHeight + 1;
@@ -267,7 +269,7 @@ function mk(page, theme, suffix = "") {
     if (opts.audit) { try { audits[full] = await page.evaluate(AUDIT); } catch (e) { failures.push(`${full}: audit ${e.message.slice(0, 120)}`); } }
     if (opts.focus) { try { audits[full].focus = await focusAudit(page, opts.focus === true ? 40 : opts.focus); } catch (e) { failures.push(`${full}: focus ${e.message.slice(0, 120)}`); } }
   };
-  const step = async (name, fn) => { if (stepRe && !stepRe.test(name)) return; try { await fn(); } catch (e) { failures.push(`${theme}-${name}${suffix}: ${String(e.message).split("\n")[0].slice(0, 220)}`); } };
+  const step = async (name, fn) => { if (stepRe && !stepRe.test(name)) return; try { await fn(); } catch (e) { if (process.env.STEP_DEBUG) console.error(`${theme}-${name}${suffix}:\n${e.message}`); failures.push(`${theme}-${name}${suffix}: ${String(e.message).split("\n")[0].slice(0, 220)}`); } };
   // HOW-159: a run shows four tabs (Chat, Plan, Build, Report) and the rest under More, so a pane
   // that is not in the strip is opened from that menu
   const tab = async (name) => {

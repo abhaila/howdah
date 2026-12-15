@@ -63,11 +63,7 @@ export function Truncate({ children, text, mono = false, middle = false, classNa
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    // a face that arrives after the first measure widens the text without resizing its box, so
-    // no observer fires: measure again once the fonts are in (HOW-159, seen at 1024px)
-    let live = true;
-    void document.fonts?.ready?.then(() => { if (live) measure(); });
-    return () => { live = false; ro.disconnect(); };
+    return () => ro.disconnect();
   }, [full]);
 
   // inside a focus stop: show the value while THAT has keyboard focus, add no stop of our own
