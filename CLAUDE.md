@@ -1348,8 +1348,10 @@ Design section. Its five rules are each held by something that fails:
   and the way out; it is kept for the session (`sessionStorage`), not as a preference. The
   Plan pane is one scroller around an 880px column, with the acceptance contract and the
   answer box beside it, sticky, once the PANE is 1160px wide.
-- **One voice.** DM Sans for everything read, DM Mono only for what you would paste; six sizes
-  (12/13/14/16/20/28), nothing under 12px, no uppercase labels. `web/public/tokens.css` is the
+- **One voice.** Atkinson Hyperlegible Next for everything read (DESIGN.md, decided 2026-12-15
+  for the Mac window; the viewer moves to it with HOW-154 — until then it is DM Sans), DM Mono
+  only for what you would paste; six sizes (13/14/15/18/22/28), nothing under 13px, no
+  uppercase labels. `web/public/tokens.css` is the
   single token source — every colour one `light-dark()` pair, the ONLY place a hex or a
   `font-size: Npx` may appear, fonts bundled under `web/public/fonts/` — and `app/globals.css`
   re-exports it to Tailwind. `app/tokens.test.ts` proves each text token is 4.5:1 on each

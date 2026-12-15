@@ -38,6 +38,10 @@ Indigo: blue-tinted neutrals and one accent.
 - **The live well is always night** (see "The live well"): it sets `color-scheme: dark` on
   itself, so every token inside it resolves to its dark half in both themes. It adds no colour;
   it is the same tokens, read at night.
+- **`--night` is the ground of every live surface**, and the same value in both themes: the
+  well on Runs, the live strip in the window's toolbar, the menu-bar panel's field and the Dock
+  tile. It is the only token that does not change with the theme, because it is the one place
+  that is always the same picture. Nothing that is not live sits on it.
 
 ## Status is a shape before it is a colour
 
@@ -47,15 +51,18 @@ Colour is the second channel. Never emoji or dingbats.
 
 ## Type
 
-- **DM Sans** for everything read: headings, names, prose, labels, buttons, tables.
+- **Atkinson Hyperlegible Next** for everything read: headings, names, prose, labels,
+  buttons, tables. It was drawn for legibility, so the operator reads a row in the glance they
+  give a side window. (DM Sans until 2026-12-15.)
 - **DM Mono** only for what you would paste or match exactly: run and node ids, paths,
   branches, commands, hashes, code, diffs, raw JSON. A label is never mono. A number that is
   read (a duration, a cost, a count) is sans with `tabular-nums`.
-- Six sizes: 12 timestamps and ids · 13 controls and rows · 14 body and transcript prose ·
-  16 run name and screen heading · 20 section heading · 28 page title. **Nothing below 12.**
+- Six sizes: 13 timestamps, ids and section labels · 14 controls and rows · 15 body and
+  transcript prose · 18 headings and the ask's question · 22 screen title and run name · 28
+  page title. **Nothing below 13.** Fewer things at a larger size, not more things smaller.
 - Three weights: 400, 500 for names and selected things, 600 for headings and the primary
   action. Hierarchy comes from weight and these steps, not from uppercase or letter-spacing:
-  **no uppercase micro-labels.** A section label is 12px/600 in `--fg-muted`.
+  **no uppercase micro-labels.** A section label is 13px/600 in `--fg-muted`.
 - Prose measure 65–75ch (the transcript column is 720px). A **plan** is a reference document
   you scan — headings, lists, tables, code — so its column runs to about 110ch (880px) and
   uses the width its pane has. Line height 1.5 for prose, 1.4 in rows.
@@ -92,10 +99,15 @@ Colour is the second channel. Never emoji or dingbats.
 
 ## Chrome
 
-Density comes from removing chrome, not from shrinking text.
+Density comes from removing chrome, not from shrinking text. Less is more: a screen shows what
+the operator decides on, and everything else is one step away.
 
-- **Rows are rows.** A hairline and spacing separate them; no box per row. Row height 36px in
-  lists you act on, 28px in dense read-only lists (logs, context).
+- **A row is its status, its name and its time.** The stage, the graph and the run id live on
+  the run (and in the row's tooltip), not in columns.
+- **Rows are rows.** A hairline and spacing separate them; no box per row. Row height 46px in
+  lists you act on, 28px in dense read-only lists (logs, context). Content sits 32px in from
+  the pane's edge.
+- A run shows four tabs — Chat, Plan, Build, Report — and the rest under More.
 - The selected row is `--bg-raised` with a 1px `--border-strong` outline. Never a coloured
   side stripe: no `border-left` wider than 1px anywhere.
 - Radius: 8 controls and cards, 6 small controls and rows, 4 chips, 12 the composer only.
@@ -203,6 +215,30 @@ in `/panel` (the Mac app's menu-bar panel, or a browser tab), and in the overnig
 - The motion values live in `web/public/motion/swarm.json` (numbers only). A lane move is a 900ms
   glide that keeps its speed when retargeted, never a snap.
 
+## The window
+
+Decided 2026-12-15 (HOW-154, a design session): the Mac app's window carries the well's
+vocabulary — night, five stages, a head that marks now — through every screen, so the live
+picture and the rest of the app are one system. The reference is `docs/designs/mac-window/`.
+
+- **A native full-height sidebar** with the system's vibrancy: the app's one translucent layer.
+  It lists Runs, Needs you (with the amber count), Features and Graphs, with Settings at its
+  foot; the traffic lights sit inset at its top. Nothing else is translucent.
+- **A unified toolbar, 60px**, carrying the screen title at 22, the back control on a run, and
+  the one primary action.
+- **The live strip**: the swarm in one row on `--night`, in the toolbar of every screen except
+  Runs (which has the well). It says how many run and how many ask in words, and opens Runs. It
+  can be switched off in Settings.
+- **The stage track** under a run's toolbar: the five stages as stops on one rule, those passed
+  in `--primary`, the current one marked. When the run asks, its head is amber and breathes
+  (the live well's breath, 2.4s); that is the run screen's only motion besides the ask arriving.
+- **Stage dividers** in the transcript: a small mark and the stage's word on a hairline, where
+  the run entered that stage. The ask card sits under its stage.
+- **The details drawer starts closed** (`⌘I`).
+- **The Dock tile** is the mark on a `--night` tile, with the live runs as dots in their stage
+  lanes along its foot, and the system's red badge counting runs that need you. The badge is the
+  platform's, not amber: the Dock is the OS's surface. Each can be switched off in Settings.
+
 ## Notifications and sound
 
 - The viewer posts a real browser notification for a run that newly starts waiting: its name,
@@ -224,9 +260,9 @@ the needs-you state. Identity lives at mark size; status lives in the glyph set.
 ## Do not
 
 - Amber for anything but waiting-on-you; a second accent hue; gradients or glow outside the live
-  well; glass.
+  well; glass anywhere but the window's sidebar.
 - A coloured side stripe; a box per row; a card inside a card; a shadow on a panel.
-- Uppercase labels; text under 12px; mono for labels or prose.
+- Uppercase labels; text under 13px; mono for labels or prose.
 - `overflow: hidden` as layout; an ellipsis without `Truncate`.
 - A control under 24px; a focus stop with no ring; a `title=` as a tooltip.
 - A modal for something that is not an interruption.
