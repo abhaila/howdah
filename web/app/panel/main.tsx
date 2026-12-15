@@ -25,6 +25,11 @@
  *
  * `?replay=<since>[&until=<iso>]` feeds the same field from GET /api/swarm/replay at the
  * dial's speed (about 600x) instead of the live poll: no ask, no acknowledgement.
+ *
+ * THE RECAP (HOW-155, panel/recap-plan.ts and recap.tsx) is that same replay inside the LIVE page:
+ * the night since the panel was last looked at, played through the field with a sentence under
+ * it, by Play and on the first open of the day. While it plays no ask card is drawn, so nothing
+ * is acknowledged; when it ends the field gets the live runs back.
  */
 import "../globals.css";
 import { createRoot } from "react-dom/client";
@@ -50,6 +55,8 @@ import { replayClock, runsAt } from "../swarm/replay";
 import { fieldRuns, panelRows, runDuration, shortRunId, STAGE_WORD, type PanelRun } from "../swarm/runs";
 import { hasBridge, post } from "./bridge";
 import { decidePanelAck, useShown } from "./shown";
+import { recapDisabled } from "./recap-plan";
+import { RecapLine, useRecap } from "./recap";
 
 const POLL_MS = 5000;
 
@@ -222,13 +229,19 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
   // in the app the native panel is the frame; in a browser tab the page draws one like it
   const hosted = useMemo(() => hasBridge(), []);
 
-  const all: PanelRun[] | null = replaying ? replay.runs : live.runs;
+  // never in ?replay= and never in the screensaver, which marks the page before it loads
+  const recapOn = useMemo(() => replaying === null && !recapDisabled(), [replaying]);
+  // an ask outranks the recap; null until the live poll has answered, so it is not guessed
+  const recap = useRecap({ enabled: recapOn, shown, askStanding: live.runs === null ? null : live.inbox.length > 0, reducedMotion });
+
+  const all: PanelRun[] | null = replaying ? replay.runs : recap.runs ?? live.runs;
   const field = useMemo(() => fieldRuns(all ?? [], Date.now()), [all]);
   // the rows are the runs the field draws: a run in the list and missing from the picture reads as a bug
   const rows = useMemo(() => panelRows(field), [field]);
 
   // ---- acknowledgement: the drawn card's record, while shown, once ----------------------
-  const asking = replaying ? null : live.asking;
+  // a recap that is playing draws no card, so it acknowledges nothing; the "N more" line still says an ask stands
+  const asking = replaying || recap.playing ? null : live.asking;
   const ask = asking?.detail.ask ?? null;
   const recordId = asking && ask ? `${asking.item.run}:${ask.node}:${ask.visit}` : null;
   const sent = useRef(new Set<string>());
@@ -296,7 +309,7 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
               <ViewerLink path="/" className={`${LINK} inline-flex min-h-6 items-center text-muted-foreground`}>Open the viewer</ViewerLink>
             </header>
           )}
-          {empty && !replaying ? (
+          {empty && !replaying && !recap.playing ? (
             <EmptyState title="No runs yet" actions={<ViewerLink path="/new" className={`${LINK} inline-flex min-h-6 items-center`}>Start a run</ViewerLink>}>
               Runs appear here as they move from plan to done.
             </EmptyState>
@@ -308,6 +321,7 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
               {replay.error ?? (replay.at === null ? "Loading the replay" : `Replay at ${DEFAULT_DIALS.replaySpeed}x: ${WHEN.format(replay.at)}`)}
             </p>
           )}
+          {recapOn && <RecapLine recap={recap} />}
           {live.error && !replaying && <p className="m-0 text-sm text-muted-foreground" role="status">Howdah is not answering. Trying again.</p>}
           {asking && ask && (
             <section aria-label="Waiting on you" className="flex flex-col gap-2">

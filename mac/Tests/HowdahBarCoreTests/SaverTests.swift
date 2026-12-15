@@ -165,6 +165,17 @@ private let base = URL(string: "http://127.0.0.1:4711")!
 }
 
 @Suite struct SaverStyleTests {
+    /// HOW-155: the panel's morning recap reads the mark `saverStyleScript` sets at document
+    /// start, so a screensaver never plays one, never moves "last looked" and never spends the
+    /// day's automatic recap.
+    @Test func theRecapStandsDownOnTheSaversMark() throws {
+        #expect(saverStyleScript.contains("root.dataset.saver ="))
+        let recap = try repoFile("web/app/panel/recap-plan.ts")
+        #expect(recap.contains("document.documentElement.dataset.saver !== undefined"))
+        let page = try repoFile("web/app/panel/main.tsx")
+        #expect(page.contains("replaying === null && !recapDisabled()"))
+    }
+
     @Test func thePageStillHasTheHooksTheStyleNames() throws {
         let page = try repoFile("web/app/panel/main.tsx") + (try repoFile("web/app/swarm/field.tsx"))
         for hook in saverPageHooks { #expect(page.contains(hook), "\(hook)") }
