@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en" data-font="atkinson" data-density="quiet">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Howdah — the window, v2 (design preview)</title>
+<style>
+@font-face { font-family: "Schibsted Grotesk"; font-weight: 400 900; src: url("fonts/schibsted-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "Hanken Grotesk"; font-weight: 100 900; src: url("fonts/hanken-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "Onest"; font-weight: 100 900; src: url("fonts/onest.woff2") format("woff2"); }
+@font-face { font-family: "Mona Sans"; font-weight: 200 900; src: url("fonts/mona-sans.woff2") format("woff2"); }
+@font-face { font-family: "Instrument Sans"; font-weight: 400 700; src: url("fonts/instrument-sans.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; src: url("fonts/atkinson-hyperlegible-next.woff2") format("woff2"); }
+@font-face { font-family: "Bricolage Grotesque"; font-weight: 200 800; src: url("fonts/bricolage-grotesque.woff2") format("woff2"); }
+@font-face { font-family: "Familjen Grotesk"; font-weight: 400 700; src: url("fonts/familjen-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "DM Sans"; font-weight: 100 1000; src: url("fonts/dm-sans.woff2") format("woff2"); }
+@font-face { font-family: "DM Mono"; font-weight: 400; src: url("fonts/dm-mono-400.woff2") format("woff2"); }
+
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#F5F6FA, #0D0E14);
+  --bg-raised: light-dark(#FFFFFF, #15161F);
+  --bg-inset: light-dark(#E8EAF3, #1D1F2B);
+  --fg: light-dark(#171927, #E7E8F2);
+  --fg-muted: light-dark(#4C5069, #A2A6C0);
+  --fg-faint: light-dark(#5E6285, #8589A6);
+  --border: light-dark(#E1E3EE, #222432);
+  --border-strong: light-dark(#BBC0D8, #393C52);
+  --primary: light-dark(#4347C9, #A5A8FF);
+  --primary-fg: light-dark(#FFFFFF, #0D0E14);
+  --attention: light-dark(#8A5A00, #F2A93B);
+  --attention-fg: light-dark(#7A4E00, #F6C570);
+  --attention-bg: light-dark(#FBF1DC, #2A2112);
+  --attention-border: light-dark(#D9A441, #8F6A24);
+  --failed: light-dark(#B3261E, #F2796B);
+  --done: light-dark(#4C5069, #A2A6C0);
+  --sidebar: light-dark(rgba(232, 234, 243, 0.72), rgba(29, 31, 43, 0.66));
+  --float-shadow-color: light-dark(rgba(23, 25, 39, 0.18), rgba(0, 0, 0, 0.6));
+  --window-shadow: 0 30px 70px -18px var(--float-shadow-color), 0 4px 14px -4px var(--float-shadow-color);
+  --night: #0D0E14; --night-raised: #15161F; --night-fg: #E7E8F2; --night-muted: #A2A6C0;
+  --mono: "DM Mono", ui-monospace, Menlo, monospace;
+  /* the larger scale: 13 · 14 · 15 · 18 · 22 · 28 */
+  --t-meta: 13px; --t-row: 14px; --t-body: 15px; --t-head: 18px; --t-title: 22px; --t-page: 28px;
+}
+:root[data-font="schibsted"] { --font: "Schibsted Grotesk", "Helvetica Neue", sans-serif; }
+:root[data-font="hanken"] { --font: "Hanken Grotesk", "Helvetica Neue", sans-serif; }
+:root[data-font="onest"] { --font: "Onest", "Helvetica Neue", sans-serif; }
+:root[data-font="mona"] { --font: "Mona Sans", "Helvetica Neue", sans-serif; }
+:root[data-font="instrument"] { --font: "Instrument Sans", "Helvetica Neue", sans-serif; }
+:root[data-font="atkinson"] { --font: "Atkinson Hyperlegible Next", "Helvetica Neue", sans-serif; }
+:root[data-font="bricolage"] { --font: "Bricolage Grotesque", "Helvetica Neue", sans-serif; }
+:root[data-font="familjen"] { --font: "Familjen Grotesk", "Helvetica Neue", sans-serif; }
+:root[data-font="dm"] { --font: "DM Sans", "Helvetica Neue", sans-serif; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font: 400 var(--t-body)/1.55 var(--font); color: var(--fg);
+  background:
+    radial-gradient(1200px 700px at 15% 0%, light-dark(#C9D3E6, #1B2236), transparent 70%),
+    radial-gradient(900px 600px at 90% 40%, light-dark(#D8D2E2, #20192A), transparent 70%),
+    light-dark(#B7C1D4, #10131C);
+  min-height: 100vh; padding: 40px 48px 80px;
+}
+.num { font-variant-numeric: tabular-nums; }
+
+/* ---------- the preview's own controls ---------- */
+.intro { max-width: 1180px; margin: 0 auto 8px; display: flex; gap: 24px; align-items: flex-start; justify-content: space-between; }
+.intro h1 { font-size: var(--t-page); font-weight: 600; margin: 0; white-space: nowrap; letter-spacing: -0.015em; }
+.controls { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; }
+.seg { display: flex; gap: 3px; background: var(--bg-inset); padding: 3px; border-radius: 9px; border: 1px solid var(--border); }
+.seg button { font: 500 var(--t-meta) var(--font); color: var(--fg-muted); background: none; border: 0; padding: 7px 12px; border-radius: 6px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--bg-raised); color: var(--fg); box-shadow: 0 0 0 1px var(--border-strong); }
+.seg button[data-f="schibsted"] { font-family: "Schibsted Grotesk"; } .seg button[data-f="hanken"] { font-family: "Hanken Grotesk"; }
+.seg button[data-f="onest"] { font-family: "Onest"; } .seg button[data-f="dm"] { font-family: "DM Sans"; }
+.seg button[data-f="mona"] { font-family: "Mona Sans"; } .seg button[data-f="instrument"] { font-family: "Instrument Sans"; } .seg button[data-f="atkinson"] { font-family: "Atkinson Hyperlegible Next"; } .seg button[data-f="bricolage"] { font-family: "Bricolage Grotesque"; } .seg button[data-f="familjen"] { font-family: "Familjen Grotesk"; } 
+.fontseg { flex-wrap: wrap; max-width: 760px; justify-content: flex-end; }
+.lede { max-width: 1180px; margin: 0 auto; color: var(--fg-muted); font-size: var(--t-row); }
+.caption { max-width: 1180px; margin: 56px auto 14px; }
+.caption h2 { font-size: var(--t-title); font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
+.caption p { margin: 0; color: var(--fg-muted); max-width: 72ch; font-size: var(--t-row); }
+
+/* ---------- a Mac window ---------- */
+.win { max-width: 1180px; margin: 0 auto; height: 700px; border-radius: 12px; overflow: hidden;
+  border: 1px solid light-dark(rgba(0,0,0,0.14), rgba(255,255,255,0.12)); box-shadow: var(--window-shadow);
+  display: grid; grid-template-columns: 196px 1fr; }
+.win.small { height: 520px; max-width: 760px; margin: 0; }
+.side { background: var(--sidebar); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  border-right: 1px solid var(--border); padding: 14px 12px; display: flex; flex-direction: column; gap: 4px; }
+.lights { display: flex; gap: 8px; padding: 2px 6px 28px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+.lights i:nth-child(1) { background: #FF5F57; } .lights i:nth-child(2) { background: #FEBC2E; } .lights i:nth-child(3) { background: #28C840; }
+.nav { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 10px; border-radius: 8px; font-size: var(--t-row); color: var(--fg-muted); }
+.nav svg { width: 17px; height: 17px; flex: none; }
+.nav.on { background: light-dark(rgba(23,25,39,0.07), rgba(231,232,242,0.08)); color: var(--fg); font-weight: 500; }
+.nav .count { margin-left: auto; color: var(--attention); font-weight: 600; font-size: var(--t-meta); display: flex; gap: 5px; align-items: center; }
+.side .bottom-nav { margin-top: auto; }
+
+.main { background: var(--bg); display: flex; flex-direction: column; min-width: 0; }
+.toolbar { height: 60px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 20px 0 32px; }
+.toolbar h3 { font-size: var(--t-title); font-weight: 600; margin: 0; white-space: nowrap; letter-spacing: -0.01em; }
+.toolbar .back { color: var(--fg-muted); display: grid; place-items: center; width: 28px; height: 28px; margin-left: -8px; }
+.spacer { flex: 1; }
+.btn { font: 600 var(--t-row) var(--font); height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-raised); color: var(--fg); display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.btn.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; }
+
+.strip { color-scheme: dark; width: 300px; height: 34px; flex: none; position: relative;
+  background: radial-gradient(120% 140% at 50% 120%, var(--night-raised), var(--night));
+  border-radius: 9px; border: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; overflow: hidden; }
+.strip canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.strip .say { position: relative; margin-left: auto; font-size: var(--t-meta); color: var(--night-muted); white-space: nowrap; display: flex; gap: 6px; align-items: center;
+  background: linear-gradient(90deg, transparent, var(--night) 26%); padding: 0 12px 0 30px; height: 100%; }
+.strip .say b { color: #F2A93B; font-weight: 600; }
+
+.well { color-scheme: dark; position: relative; height: 200px; margin: 4px 32px 0; border-radius: 12px; overflow: hidden; flex: none;
+  background: radial-gradient(90% 120% at 50% 110%, #191B28, var(--night) 70%); border: 1px solid rgba(255,255,255,0.08); }
+.well canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.well .stages { position: absolute; inset: 14px 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); text-align: center; font-size: var(--t-meta); color: var(--night-muted); }
+
+.scroll { overflow-y: auto; flex: 1; min-height: 0; padding-bottom: 24px; }
+.section { padding: 28px 32px 0; }
+.section h4 { font-size: var(--t-meta); font-weight: 600; color: var(--fg-muted); margin: 0 0 6px; }
+.row { display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 14px; height: 46px; border-bottom: 1px solid var(--border); font-size: var(--t-row); }
+.row .name { white-space: nowrap; overflow: hidden; }
+.row .t { color: var(--fg-muted); font-variant-numeric: tabular-nums; font-size: var(--t-meta); }
+.row .t.attn { color: var(--attention); font-weight: 600; }
+.g { width: 17px; height: 17px; display: block; }
+.g.attn { color: var(--attention); } .g.run { color: var(--primary); } .g.fail { color: var(--failed); } .g.done { color: var(--done); }
+.quiet { color: var(--fg-muted); font-size: var(--t-meta); padding: 12px 0 0; }
+
+/* ---------- a run ---------- */
+.status-line { font-size: var(--t-row); color: var(--attention); font-weight: 600; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.track { flex: none; display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; padding: 6px 32px 18px; }
+.track .stop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: var(--t-meta); color: var(--fg-faint); }
+.track .stop::before { content: ""; position: absolute; top: 5px; left: -50%; right: 50%; height: 2px; background: var(--border-strong); }
+.track .stop:first-child::before { display: none; }
+.track .stop.past::before, .track .stop.now::before { background: var(--primary); }
+.track .dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--bg); position: relative; z-index: 1; }
+.track .past .dot { background: var(--primary); border-color: var(--primary); }
+.track .past { color: var(--fg-muted); }
+.track .now { color: var(--attention); font-weight: 600; }
+.track .now .dot { border-color: var(--attention); background: var(--attention); box-shadow: 0 0 0 5px var(--attention-bg); animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(1.18); } }
+.tabs { flex: none; display: flex; gap: 4px; padding: 0 24px; border-bottom: 1px solid var(--border); height: 44px; align-items: stretch; }
+.tab { font-size: var(--t-row); color: var(--fg-muted); padding: 0 12px; display: flex; align-items: center; border-bottom: 2px solid transparent; }
+.tab.on { color: var(--fg); font-weight: 500; border-bottom-color: var(--primary); }
+.transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 32px 32px; }
+.col { max-width: 680px; margin: 0 auto; }
+.divider { display: flex; align-items: center; gap: 10px; margin: 30px 0 12px; font-size: var(--t-meta); font-weight: 600; color: var(--fg-muted); }
+.divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.divider .mark { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
+.prose { margin: 0 0 8px; }
+.did { color: var(--fg-muted); font-size: var(--t-row); margin: 0; }
+.ask { margin-top: 20px; background: var(--attention-bg); border: 1px solid var(--attention-border); border-radius: 12px; padding: 20px 22px; }
+.ask .who { font-size: var(--t-meta); font-weight: 600; color: var(--attention-fg); display: flex; gap: 6px; align-items: center; }
+.ask .q { font-size: var(--t-head); font-weight: 500; margin: 10px 0 18px; line-height: 1.4; letter-spacing: -0.005em; }
+.ask .opts { display: flex; gap: 10px; flex-wrap: wrap; }
+
+/* ---------- settings ---------- */
+.form { padding: 12px 32px; max-width: 560px; }
+.field { display: grid; grid-template-columns: 1fr auto; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--border); align-items: center; font-size: var(--t-row); }
+.toggle { width: 36px; height: 22px; border-radius: 11px; background: var(--border-strong); position: relative; }
+.toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; }
+.toggle.on { background: var(--primary); } .toggle.on::after { left: 16px; }
+
+/* ---------- the Dock ---------- */
+.bottom { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: 760px 1fr; gap: 40px; align-items: start; }
+.dock { background: light-dark(rgba(255,255,255,0.4), rgba(30,32,44,0.5)); backdrop-filter: blur(24px); border: 1px solid light-dark(rgba(255,255,255,0.6), rgba(255,255,255,0.1)); border-radius: 22px; padding: 16px 18px 12px; display: flex; gap: 20px; justify-content: center; }
+.tile-wrap { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: var(--t-meta); color: var(--fg-muted); }
+.tile { width: 96px; height: 96px; border-radius: 22px; position: relative; overflow: hidden; background: radial-gradient(110% 100% at 50% 100%, #1C1F31, #0D0E14 70%); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1), 0 8px 18px -6px rgba(0,0,0,0.5); }
+.tile svg.mark { position: absolute; left: 18px; top: 10px; width: 60px; height: 60px; color: #E7E8F2; }
+.tile canvas { position: absolute; left: 0; right: 0; bottom: 0; width: 96px; height: 26px; }
+.badge { position: absolute; top: -6px; right: -6px; min-width: 26px; height: 26px; border-radius: 13px; background: #FF3B30; color: #fff; font: 600 15px var(--font); display: grid; place-items: center; }
+.specimen { margin-top: 28px; }
+.specimen .big { font-size: var(--t-page); font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; }
+.specimen .body { font-size: var(--t-body); color: var(--fg-muted); margin-top: 8px; }
+.specimen .nums { font-size: var(--t-head); font-variant-numeric: tabular-nums; margin-top: 10px; }
+
+/* density: Airy (even less) · Quiet · Fuller (some detail back) */
+.more { display: none; color: var(--fg-muted); font-size: var(--t-meta); white-space: nowrap; }
+.more.mono { font-family: var(--mono); font-size: 12px; }
+:root[data-density="fuller"] .row { grid-template-columns: 24px 1fr 200px 100px 80px; height: 40px; }
+:root[data-density="fuller"] .more { display: block; }
+:root[data-density="fuller"] .section { padding-top: 20px; }
+:root[data-density="fuller"] .tabs .tab.extra { display: flex; }
+.tab.extra { display: none; }
+:root[data-density="airy"] .row { height: 54px; }
+:root[data-density="airy"] .section { padding-top: 36px; }
+:root[data-density="airy"] .today, :root[data-density="airy"] .strip .say, :root[data-density="airy"] .did { display: none; }
+:root[data-density="airy"] .well { height: 150px; }
+:root[data-density="airy"] .track { padding-bottom: 26px; }
+@media (prefers-reduced-motion: reduce) { .track .now .dot { animation: none; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="mark" viewBox="0 0 64 64"><path d="M 52 46 C 57 38 57 24 48 18 L 41 18 L 41 11 L 28 11 L 28 18 L 22 18 C 13 20 9 27 9 33 C 9 41 7 47 11 53 C 13 56 18 56 19 52" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="tri" viewBox="0 0 16 16"><path d="M8 2.4 L14.2 13.2 L1.8 13.2 Z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+  <symbol id="half" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 2.4 A5.6 5.6 0 0 1 8 13.6 Z" fill="currentColor"/></symbol>
+  <symbol id="ring" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="cross" viewBox="0 0 16 16"><path d="M4.2 4.2 L11.8 11.8 M11.8 4.2 L4.2 11.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="check" viewBox="0 0 16 16"><path d="M3.2 8.6 L6.6 11.8 L12.8 4.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-runs" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 16 16"><path d="M2 9l2-6h8l2 6v4H2z M2 9h4l1 2h2l1-2h4" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linejoin="round"/></symbol>
+  <symbol id="i-feat" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4" fill="none"/><rect x="9" y="9" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M7 4.5h3.5V9" stroke="currentColor" stroke-width="1.4" fill="none"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 16 16"><circle cx="4" cy="4" r="2" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="12" cy="8" r="2" stroke="currentColor" stroke-width="1.4" fill="none"/><circle cx="4" cy="12" r="2" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M6 4.5l4 2.5M6 11.5l4-2.5" stroke="currentColor" stroke-width="1.4"/></symbol>
+  <symbol id="i-prompt" viewBox="0 0 16 16"><path d="M3 2h7l3 3v9H3z M10 2v3h3" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linejoin="round"/></symbol>
+  <symbol id="i-set" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+</svg>
+
+
+<header class="intro">
+  <h1>Howdah, quieter</h1>
+  <div class="controls">
+    <div class="seg fontseg" role="group" aria-label="Typeface">
+      <button data-f="schibsted" aria-pressed="false">Schibsted Grotesk</button>
+      <button data-f="hanken" aria-pressed="false">Hanken Grotesk</button>
+      <button data-f="onest" aria-pressed="false">Onest</button>
+      <button data-f="mona" aria-pressed="false">Mona Sans</button>
+      <button data-f="instrument" aria-pressed="false">Instrument Sans</button>
+      <button data-f="atkinson" aria-pressed="true">Atkinson Hyperlegible</button>
+      <button data-f="bricolage" aria-pressed="false">Bricolage Grotesque</button>
+      <button data-f="familjen" aria-pressed="false">Familjen Grotesk</button>
+      <button data-f="dm" aria-pressed="false">DM Sans (today)</button>
+    </div>
+    <div class="seg" role="group" aria-label="Density">
+      <button data-d="airy" aria-pressed="false">Airy</button>
+      <button data-d="quiet" aria-pressed="true">Quiet</button>
+      <button data-d="fuller" aria-pressed="false">Fuller</button>
+    </div>
+    <div class="seg" role="group" aria-label="Theme">
+      <button data-t="system" aria-pressed="true">System</button>
+      <button data-t="light" aria-pressed="false">Light</button>
+      <button data-t="dark" aria-pressed="false">Dark</button>
+    </div>
+  </div>
+</header>
+<p class="lede">Larger type, fewer things. A row is its status, its name and its time; everything else is one click away on the run.</p>
+
+<!-- ======================= Runs ======================= -->
+<div class="caption"><h2>Runs</h2><p>The well, then three short lists.</p></div>
+<section class="win">
+  <aside class="side">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="nav on"><svg><use href="#i-runs"/></svg>Runs</div>
+    <div class="nav"><svg><use href="#i-inbox"/></svg>Needs you<span class="count"><svg class="g" style="width:12px;height:12px"><use href="#tri"/></svg>1</span></div>
+    <div class="nav"><svg><use href="#i-feat"/></svg>Features</div>
+    <div class="nav"><svg><use href="#i-graph"/></svg>Graphs</div>
+    <div class="nav bottom-nav"><svg><use href="#i-set"/></svg>Settings</div>
+  </aside>
+  <div class="main">
+    <div class="toolbar"><h3>Runs</h3><span class="spacer"></span><span class="btn primary">New run</span></div>
+    <div class="well" data-field="well"><canvas></canvas>
+      <div class="stages"><span>plan</span><span>build</span><span>review</span><span>publish</span><span>done</span></div>
+    </div>
+    <div class="scroll">
+      <div class="section"><h4>Needs you</h4>
+        <div class="row"><svg class="g attn"><use href="#tri"/></svg><div class="name">The morning recap</div><span class="more">review · implement-ticket</span><span class="more mono">mxp3k1aa</span><div class="t attn">asks · 12m</div></div>
+      </div>
+      <div class="section"><h4>Running</h4>
+        <div class="row"><svg class="g run"><use href="#half"/></svg><div class="name">The app window and Dock badge</div><span class="more">build · implement-ticket</span><span class="more mono">mxp2z0q4</span><div class="t">41m</div></div>
+        <div class="row"><svg class="g run"><use href="#half"/></svg><div class="name">The notch variant</div><span class="more">build · implement-ticket</span><span class="more mono">mxp2y8rr</span><div class="t">1h 06m</div></div>
+        <div class="row"><svg class="g run"><use href="#half"/></svg><div class="name">Morning recap copy</div><span class="more">plan · write-doc</span><span class="more mono">mxp3m2bc</span><div class="t">3m</div></div>
+      </div>
+      <div class="section today"><h4>Today</h4>
+        <div class="row"><svg class="g done"><use href="#check"/></svg><div class="name">The panel</div><span class="more">implement-ticket</span><span class="more mono">daof7</span><div class="t">merged</div></div>
+        <div class="row"><svg class="g fail"><use href="#cross"/></svg><div class="name">Ack reminders</div><span class="more">failed in build</span><span class="more mono">mxm23sdf</span><div class="t">failed</div></div>
+        <p class="quiet">and 4 more</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= A run ======================= -->
+<div class="caption"><h2>A run waiting on you</h2><p>The question is the largest thing on the screen. The details drawer starts closed (⌘I).</p></div>
+<section class="win">
+  <aside class="side">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="nav on"><svg><use href="#i-runs"/></svg>Runs</div>
+    <div class="nav"><svg><use href="#i-inbox"/></svg>Needs you<span class="count"><svg class="g" style="width:12px;height:12px"><use href="#tri"/></svg>1</span></div>
+    <div class="nav"><svg><use href="#i-feat"/></svg>Features</div>
+    <div class="nav"><svg><use href="#i-graph"/></svg>Graphs</div>
+    <div class="nav bottom-nav"><svg><use href="#i-set"/></svg>Settings</div>
+  </aside>
+  <div class="main">
+    <div class="toolbar">
+      <span class="back"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M10 3L5 8l5 5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></span>
+      <h3>The morning recap</h3>
+      <span class="spacer"></span>
+      <div class="strip" data-field="strip"><canvas></canvas><span class="say">4 running · <b>1 asking</b></span></div>
+    </div>
+    <div class="track">
+      <div class="stop past"><span class="dot"></span>plan</div>
+      <div class="stop past"><span class="dot"></span>build</div>
+      <div class="stop now"><span class="dot"></span>review</div>
+      <div class="stop"><span class="dot"></span>publish</div>
+      <div class="stop"><span class="dot"></span>done</div>
+    </div>
+    <div class="tabs"><span class="tab on">Chat</span><span class="tab">Plan</span><span class="tab">Build</span><span class="tab">Report</span><span class="tab extra">Graph</span><span class="tab extra">Logs</span></div>
+    <div class="transcript"><div class="col">
+      <div class="divider"><span class="mark"></span>plan</div>
+      <p class="prose">A sheet shown once each morning: what finished overnight, what failed, what is waiting.</p>
+      <div class="divider"><span class="mark"></span>build</div>
+      <p class="did">2 files written · tests pass</p>
+      <div class="divider"><span class="mark" style="background:var(--attention)"></span>review</div>
+      <div class="ask">
+        <div class="who"><svg class="g attn" style="width:14px;height:14px"><use href="#tri"/></svg>Asks you</div>
+        <div class="q">Show the recap at the first wake after 6am, or only when you open the window?</div>
+        <div class="opts"><span class="btn primary">First wake after 6am</span><span class="btn">When I open the window</span></div>
+      </div>
+    </div></div>
+  </div>
+</section>
+
+<!-- ======================= Settings + Dock ======================= -->
+<div class="caption"><h2>Settings, and the Dock</h2><p>One line per setting.</p></div>
+<div class="bottom">
+  <section class="win small">
+    <aside class="side">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <div class="nav"><svg><use href="#i-runs"/></svg>Runs</div>
+      <div class="nav"><svg><use href="#i-feat"/></svg>Features</div>
+      <div class="nav"><svg><use href="#i-graph"/></svg>Graphs</div>
+      <div class="nav on bottom-nav"><svg><use href="#i-set"/></svg>Settings</div>
+    </aside>
+    <div class="main">
+      <div class="toolbar"><h3>Settings</h3><span class="spacer"></span><div class="strip" data-field="strip" style="width:200px"><canvas></canvas><span class="say">4 · <b>1</b></span></div></div>
+      <div class="scroll"><div class="form">
+        <div class="field">Live strip in the toolbar<span class="toggle on"></span></div>
+        <div class="field">Live runs on the Dock icon<span class="toggle on"></span></div>
+        <div class="field">Badge runs that need you<span class="toggle on"></span></div>
+        <div class="field">Sound for a new ask<span class="toggle"></span></div>
+      </div></div>
+    </div>
+  </section>
+  <div>
+    <div class="dock">
+      <div class="tile-wrap"><div class="tile" data-field="tile" data-ask="1"><svg class="mark"><use href="#mark"/></svg><canvas></canvas></div><span class="badge">1</span>1 asking</div>
+      <div class="tile-wrap"><div class="tile" data-field="tile" data-ask="0"><svg class="mark"><use href="#mark"/></svg><canvas></canvas></div>running</div>
+      <div class="tile-wrap"><div class="tile"><svg class="mark" style="opacity:.8"><use href="#mark"/></svg></div>quiet</div>
+    </div>
+    <div class="specimen">
+      <div class="big">Show the recap at the first wake after 6am?</div>
+      <div class="body">Four runs are working. One is waiting on you; it has been waiting twelve minutes.</div>
+      <div class="nums">41m · 1h 06m · $1.84 · 0123456789</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const press = (sel, el) => document.querySelectorAll(sel).forEach(x => x.setAttribute("aria-pressed", x === el));
+document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { press("[data-t]", b);
+  if (b.dataset.t === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = b.dataset.t; });
+document.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { press("[data-d]", b); document.documentElement.dataset.density = b.dataset.d; });
+document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { press("[data-f]", b); document.documentElement.dataset.font = b.dataset.f; });
+
+// the swarm, faked: five lanes, a few runs, one waiting. Night colours in every theme.
+const STAGES = 5;
+const RUNS = [ { s: 0, c: "#A5A8FF" }, { s: 1, c: "#A5A8FF" }, { s: 1, c: "#A5A8FF" }, { s: 2, c: "#F2A93B", ask: true } ];
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const fields = [...document.querySelectorAll("[data-field]")].map(el => {
+  const kind = el.dataset.field, canvas = el.querySelector("canvas");
+  const runs = kind === "tile" && el.dataset.ask === "0" ? RUNS.filter(r => !r.ask) : RUNS;
+  const dust = Array.from({ length: kind === "well" ? 220 : kind === "strip" ? 70 : 24 }, () => ({ x: Math.random(), y: Math.random(), v: 0.2 + Math.random() * 0.8, a: 0.15 + Math.random() * 0.35 }));
+  const heads = runs.map((r, i) => ({ ...r, phase: i * 1.7, jitter: (i % 2 ? 1 : -1) * 0.18 }));
+  return { kind, canvas, dust, heads };
+});
+function size(f) { const r = f.canvas.getBoundingClientRect(), d = devicePixelRatio || 1; f.canvas.width = r.width * d; f.canvas.height = r.height * d; f.w = r.width; f.h = r.height; f.d = d; }
+fields.forEach(size); addEventListener("resize", () => fields.forEach(size));
+function draw(t) {
+  for (const f of fields) {
+    const g = f.canvas.getContext("2d"); g.setTransform(f.d, 0, 0, f.d, 0, 0); g.clearRect(0, 0, f.w, f.h);
+    const lane = f.w / STAGES, top = f.kind === "well" ? 36 : 0;
+    // lane rules
+    g.strokeStyle = "rgba(162,166,192,0.12)"; g.lineWidth = 1;
+    for (let i = 1; i < STAGES; i++) { g.beginPath(); g.moveTo(i * lane + 0.5, top + 4); g.lineTo(i * lane + 0.5, f.h - 4); g.stroke(); }
+    // dust drifts upward slowly
+    for (const p of f.dust) {
+      const y = reduce ? p.y : (p.y - t * 0.00002 * p.v) % 1;
+      g.fillStyle = `rgba(165,168,255,${p.a * 0.5})`; g.fillRect(p.x * f.w, top + ((y + 1) % 1) * (f.h - top), 1, 1);
+    }
+    // heads: each in its stage lane, a short trail behind (left), the waiting one stopped and breathing
+    const anyAsk = f.heads.some(h => h.ask);
+    f.heads.forEach((h, i) => {
+      const cx = (h.s + 0.5) * lane + h.jitter * lane, base = top + (f.h - top) * ((i + 1) / (f.heads.length + 1));
+      const bob = h.ask || reduce ? 0 : Math.sin(t / 1400 + h.phase) * Math.min(6, (f.h - top) * 0.08);
+      const x = cx + (h.ask || reduce ? 0 : Math.sin(t / 2300 + h.phase) * lane * 0.08), y = base + bob;
+      const k = f.kind === "well" ? 1 : f.kind === "strip" ? 0.6 : 0.5;
+      const breath = h.ask && !reduce ? 1 + 0.12 * Math.sin((t / 2400) * Math.PI * 2) : 1;
+      const dim = anyAsk && !h.ask ? 0.6 : 1;
+      g.globalCompositeOperation = "lighter";
+      // the run's lane: fine particles streaming left to right into its head (the approved motion)
+      const n = f.kind === "well" ? 46 : f.kind === "strip" ? 18 : 8;
+      for (let j = 0; j < n; j++) {
+        const u = reduce ? j / n : ((j / n) + (h.ask ? 0 : t * 0.00006 * (1 + (i % 3) * 0.3))) % 1;
+        const px = u * x, py = y + Math.sin(j * 12.9 + i) * (f.kind === "well" ? 2.2 : 1);
+        const a = Math.pow(u, 2.2) * (h.ask ? 0.5 : 0.85) * dim;
+        g.fillStyle = h.ask ? `rgba(242,169,59,${a})` : `rgba(190,192,255,${a})`;
+        g.fillRect(px, py, f.kind === "well" ? 1.6 : 1.2, f.kind === "well" ? 1.6 : 1.2);
+      }
+      if (!h.ask) { const tr = g.createLinearGradient(x - lane * 0.5 * k, y, x, y); tr.addColorStop(0, "rgba(165,168,255,0)"); tr.addColorStop(1, `rgba(165,168,255,${0.45 * dim})`); g.strokeStyle = tr; g.lineWidth = 1.5 * k + 0.5; g.beginPath(); g.moveTo(x - lane * 0.5 * k, y); g.lineTo(x, y); g.stroke(); }
+      const r = (h.ask ? 5.5 : 3.5) * k * breath + 0.5, halo = g.createRadialGradient(x, y, 0, x, y, r * 4);
+      halo.addColorStop(0, h.ask ? "rgba(242,169,59,0.55)" : `rgba(165,168,255,${0.4 * dim})`); halo.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = halo; g.beginPath(); g.arc(x, y, r * 4, 0, 7); g.fill();
+      g.globalCompositeOperation = "source-over"; g.globalAlpha = dim; g.fillStyle = h.c; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.globalAlpha = 1;
+    });
+  }
+  if (!reduce) requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+</script>
+</body>
+</html>
