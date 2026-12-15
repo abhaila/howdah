@@ -1,0 +1,71 @@
+// HOW-150: HowdahBar — Howdah in the menu bar. An accessory app: a status item, no Dock icon,
+// no window. It finds the viewer server from the Howdah home folder (ServerLocator) and
+// follows it (ServerClient); this file only wires the two to the status item.
+//
+// The one setting is the home folder, kept in UserDefaults under `home`. Foundation reads
+// the command line as defaults too, so `HowdahBar -home /some/home` overrides it for one
+// launch. Each change of state is also one line on stderr, which is how the README's checks
+// (and anything without eyes on the menu bar) can tell what the item shows.
+import AppKit
+import HowdahBarCore
+
+@MainActor
+final class App: NSObject, NSApplicationDelegate {
+    private var controller: StatusItemController?
+    private var client: ServerClient?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let home = App.savedHome()
+        let controller = StatusItemController(home: home)
+        controller.onHomeChosen = { [weak self] chosen in
+            UserDefaults.standard.set(chosen.path, forKey: "home")
+            self?.follow(chosen)
+        }
+        self.controller = controller
+        follow(home)
+    }
+
+    static func savedHome() -> URL {
+        let saved = UserDefaults.standard.string(forKey: "home") ?? ""
+        let path = saved.isEmpty ? "~/.howdah" : saved
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    /// Start following the server of this home folder, in place of any other.
+    private func follow(_ home: URL) {
+        let previous = client
+        log("home \(home.path)")
+        controller?.show(.connecting)
+        let next = ServerClient(
+            transport: URLSessionTransport(),
+            locate: { locateServer(home: home) },
+            onChange: { state in
+                log(state.logLine)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { (NSApp.delegate as? App)?.show(state, from: home) }
+                }
+            }
+        )
+        client = next
+        Task {
+            await previous?.stop()
+            await next.start()
+        }
+    }
+
+    private func show(_ state: ClientState, from home: URL) {
+        // a report from a client that has since been replaced is not drawn
+        guard controller?.home == home else { return }
+        controller?.show(state)
+    }
+}
+
+func log(_ line: String) {
+    FileHandle.standardError.write(Data("howdahbar: \(line)\n".utf8))
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

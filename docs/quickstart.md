@@ -121,6 +121,9 @@ Open <http://localhost:4711>. Set `HOWDAH_PORT` to use another port. The Runs li
 run and its status. A run's page shows what the agent said and did (Build), and its steps,
 pull request and timeline (Details).
 
+On a Mac, HowdahBar puts the count of live runs and of runs that need you in the menu bar. It
+is built from source; see [mac/README.md](../mac/README.md).
+
 ## 7. Parks, and how to answer one
 
 A **park** is a run that stopped to wait for you, and says why. It is normal, not a crash.
