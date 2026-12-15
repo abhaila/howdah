@@ -1,5 +1,5 @@
 // HOW-150: HowdahBar — Howdah in the menu bar. An accessory app: a status item, no Dock icon,
-// no window. It finds the viewer server from the Howdah home folder (ServerLocator) and
+// no Dock window. It finds the viewer server from the Howdah home folder (ServerLocator) and
 // follows it (ServerClient); this file only wires the two to the status item.
 //
 // The one setting is the home folder, kept in UserDefaults under `home`. Foundation reads
@@ -14,6 +14,8 @@ final class App: NSObject, NSApplicationDelegate {
     private var controller: StatusItemController?
     private var client: ServerClient?
     private let conditions = SwarmConditionsMonitor()
+    private var panel: PanelController?
+    private var hotkey: Hotkey?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let home = App.savedHome()
@@ -25,7 +27,24 @@ final class App: NSObject, NSApplicationDelegate {
         self.controller = controller
         controller.showSwarm(conditions: conditions.conditions)
         conditions.onChange = { [weak self] now in self?.controller?.showSwarm(conditions: now) }
+
+        // HOW-152: the panel exists from launch, so its page is loaded before it is first shown
+        let panel = PanelController(home: home)
+        panel.anchor = { [weak controller] in controller?.buttonFrameOnScreen }
+        let hotkey = Hotkey { [weak panel] in panel?.toggle(by: .hotkey) }
+        controller.onTogglePanel = { [weak panel] in panel?.toggle(by: .click) }
+        controller.onSetShortcut = { [weak hotkey] in hotkey?.showSettings() }
+        self.panel = panel
+        self.hotkey = hotkey
+
         follow(home)
+        // `-showPanel YES`: open the panel once, as the hotkey would, for a check with no keyboard
+        // (a moment after launch, once the menu bar has given the item its place)
+        if UserDefaults.standard.bool(forKey: "showPanel") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                MainActor.assumeIsolated { panel.show(by: .hotkey) }
+            }
+        }
     }
 
     static func savedHome() -> URL {
@@ -39,6 +58,7 @@ final class App: NSObject, NSApplicationDelegate {
         let previous = client
         log("home \(home.path)")
         controller?.show(.connecting)
+        panel?.reset(home: home)
         let next = ServerClient(
             transport: URLSessionTransport(),
             locate: { locateServer(home: home) },
@@ -65,6 +85,7 @@ final class App: NSObject, NSApplicationDelegate {
         // a report from a client that has since been replaced is not drawn
         guard controller?.home == home else { return }
         controller?.show(state)
+        panel?.update(state)
     }
 
     private func showSwarm(_ feed: SwarmFeed?, from home: URL) {

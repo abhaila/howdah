@@ -2,17 +2,23 @@
 
 Howdah in the Mac menu bar. HowdahBar is an accessory app: it has a menu-bar item and no Dock
 icon. It finds the Howdah viewer server on this machine and shows its live runs as a swarm: one
-small dot per run, amber when a run needs you. It only reads. It sends no write and holds no
-token.
+small dot per run, amber when a run needs you. A click on the item, or a hotkey you set, opens a
+panel under it where you can answer a run's question without leaving the app you are in.
 
-The foundation is HOW-150 and the swarm is HOW-151. The panel and hotkey (HOW-152) and CI for
-this folder (HOW-153) are later tickets.
+The native code only reads. It sends no write and holds no token. The panel hosts the viewer's
+own `/panel` page, and that page carries the write token and sends the answer, exactly as it
+does in a browser tab.
+
+The foundation is HOW-150, the swarm is HOW-151, the panel and hotkey are HOW-152 and CI for
+this folder is HOW-153.
 
 ## Requirements
 
 - macOS 14 or later.
 - A Swift 6 toolchain. The Command Line Tools are enough (`xcode-select --install`); Xcode is
   not needed.
+- The network, for the first build: SwiftPM fetches one dependency, KeyboardShortcuts (see The
+  hotkey).
 
 Nothing here is part of the bun suite. `bun test` and `bun run check` do not read `mac/`.
 
@@ -78,8 +84,67 @@ Every other state is a title:
 
 The tooltip and the menu's first line always say the counts in words. A live run there is a
 row whose `ending` is null, and runs that need you are the rows of `GET /api/attention`, which
-is the count in the viewer's navigation. The menu also shows the address in use, and has Open
-Howdah (the viewer, in your browser), Howdah Home Folder… and Quit.
+is the count in the viewer's navigation.
+
+A left click opens the panel. A right click or a control-click opens the menu. The menu also shows
+the address in use, and has Open Howdah (the viewer, in your browser), Howdah Home Folder…,
+Set Shortcut… and Quit.
+
+## The panel
+
+The panel shows the viewer's `/panel` page: the swarm, the run that is waiting on you with its
+options numbered, and a few run rows.
+
+- **It never takes focus from your app.** It is a non-activating panel. It takes keys (`1`,
+  `2`, Enter, Esc) while the app you were in stays the active app. When it closes, your app has
+  focus again.
+- **It is ready before you ask.** The page is loaded when HowdahBar finds the server and is
+  kept alive, so showing the panel waits on nothing.
+- **It closes** after an answer, on Esc, on a click outside it, and on a second click or a
+  second press of the hotkey.
+- **Links leave the panel.** "All runs" and each run row open the viewer in your browser.
+- **Its height** follows the page, up to 640pt or the room under the menu bar.
+- **By hotkey it appears at once.** By click it opens in 150ms and closes in 100ms. With Reduce
+  Motion on, nothing animates.
+- **When Howdah isn't running,** the panel says so and shows the home folder. It never shows a
+  broken page. The same view says "Looking for Howdah" until the page has loaded. A page that
+  fails to load is tried again every 2 seconds while the server is there.
+
+### A hidden panel acknowledges nothing
+
+The page acknowledges an ask only while the app tells it that it is shown. The app sends
+`shown: true` when the panel opens and `shown: false` when it closes. It also sends `false`
+when the screen locks, the display sleeps or the screensaver starts, and `true` again on
+return if the panel is still open. So an ask that arrives behind a locked screen still rings.
+The app sends the current value again after every page load, because a page that has just
+loaded has heard nothing.
+
+### The bridge
+
+The page and the app speak through the script message handler `howdah`
+(`web/app/panel/bridge.ts` is the page's side).
+
+| Direction | Message | What the app does |
+|---|---|---|
+| App to page | `window` event `howdah:shown`, `detail: {shown}` | See above. |
+| Page to app | `{type: "close"}` | Closes the panel. |
+| Page to app | `{type: "openViewer", path}` | Opens `<server><path>` in the default browser and closes the panel. A path that would leave the server is refused. |
+| Page to app | `{type: "size", height}` | Fits the panel to the content. |
+
+The web view's main frame loads only `<server>/panel`. Any other link you click opens in the
+browser.
+
+## The hotkey
+
+There is no default hotkey, so it cannot collide with a system shortcut. Choose Set Shortcut…
+from the menu (right click the item), click the field and press the keys. The shortcut is kept
+in the app's preferences.
+
+The hotkey uses [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts), pinned
+to exactly 1.15.0. Later versions use `#Preview` macros, which need Xcode, and this package is
+built with the Command Line Tools alone. The recorder's strings are read from SwiftPM's build
+folder (`.build/`), because copying that resource bundle into the app breaks the ad-hoc
+signature. This is one more reason the built app is for the machine that built it.
 
 ## How it finds the server
 
@@ -134,6 +199,31 @@ and `drift=on` means something is moving (a drift or a breath). It ends with `co
 while the server's colours have not arrived. With Reduce Motion or Low Power Mode on it reads
 `drift=off`.
 
+The panel prints a line for each show and hide. `frontmost` is the bundle id of the active
+app, and it must never be HowdahBar's: the panel does not activate the app.
+
+```bash
+# howdahbar: panel shown by=hotkey frontmost=com.apple.Terminal
+# howdahbar: panel shown=false reason=locked
+# howdahbar: panel shown=true
+# howdahbar: panel hidden reason=page frontmost=com.apple.Terminal
+```
+
+`by` is `click` or `hotkey`. A hide's `reason` is `page` (the page asked: an answer, or Esc),
+`open-viewer`, `click`, `hotkey`, `resign-key` (a click outside) or `escape` (Esc over the
+native state). To open the panel once at launch, as the hotkey would, pass `-showPanel YES`.
+
+To check that a locked screen acknowledges nothing without locking yours, post the lock
+notification yourself while the panel is open, and read `acknowledged_at` in the home folder's
+`attention/` records:
+
+```bash
+swift -e 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("com.apple.screenIsLocked"), object: nil, userInfo: nil, deliverImmediately: true)'
+# howdahbar: panel shown=false reason=locked
+```
+
+Post `com.apple.screenIsUnlocked` the same way afterwards. Other apps hear these too.
+
 Compare `live` and `needs` with the server's own answers:
 
 ```bash
@@ -145,8 +235,8 @@ curl -s http://127.0.0.1:4711/api/attention | jq length
 
 | Path | What |
 |---|---|
-| `Sources/HowdahBarCore/` | Foundation only, and everything the tests cover: finding the server, one decoder per response, the event-stream parser, the ten-second rule, and `ServerClient`, the loop. For the swarm: `SwarmPlan.swift` (which runs get a dot, the cluster, amber, and what may move, as a pure function), `SwarmDials.swift` and `SwarmTokens.swift`. |
-| `Sources/HowdahBar/` | The AppKit app: the status item and its menu, `SwarmView.swift` (the layers that draw a plan) and `SwarmConditionsMonitor.swift` (Reduce Motion, Low Power Mode, display sleep, screen lock). |
+| `Sources/HowdahBarCore/` | Foundation only, and everything the tests cover: finding the server, one decoder per response, the event-stream parser, the ten-second rule, and `ServerClient`, the loop. For the swarm: `SwarmPlan.swift` (which runs get a dot, the cluster, amber, and what may move, as a pure function), `SwarmDials.swift` and `SwarmTokens.swift`. For the panel: `PanelBridge.swift`, every decision the panel makes (the bridge's messages, which address a path may open, what "shown" means, the height, page or native state). |
+| `Sources/HowdahBar/` | The AppKit app: the status item and its menu, `SwarmView.swift` (the layers that draw a plan) and `SwarmConditionsMonitor.swift` (Reduce Motion, Low Power Mode, display sleep, screen lock); `Panel.swift` (the window and the native state), `PanelBridge.swift` (the web view and the `howdah` handler), `PanelController.swift` (show, hide, place, motion), `ScreenWatcher.swift` (lock, display sleep, screensaver) and `Hotkey.swift`. |
 | `Tests/HowdahBarCoreTests/` | The tests, and `Fixtures/`, recorded from the real endpoints. |
 | `Info.plist` | The bundle's: `LSUIElement` (no Dock icon) and `NSAllowsLocalNetworking`. |
 
