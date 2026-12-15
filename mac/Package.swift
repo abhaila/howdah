@@ -7,6 +7,10 @@ import PackageDescription
 let package = Package(
     name: "HowdahBar",
     platforms: [.macOS(.v14)],
+    products: [
+        // HOW-156: the screensaver's binary. `build-saver.sh` wraps it into Howdah.saver.
+        .library(name: "HowdahSaver", type: .dynamic, targets: ["HowdahSaver"]),
+    ],
     dependencies: [
         // HOW-152: the global hotkey. Pinned EXACTLY: every tag from 1.16.0 carries #Preview
         // macros that need Xcode's PreviewsMacros plugin, and this package is built with the
@@ -17,6 +21,10 @@ let package = Package(
         // Everything that can be tested without a window server: Foundation only.
         .target(name: "HowdahBarCore"),
         .executableTarget(name: "HowdahBar", dependencies: ["HowdahBarCore", "KeyboardShortcuts"]),
+        // HOW-156: the screensaver, its own target and files: a ScreenSaverView that hosts the
+        // viewer's /panel page. HowdahSaverPreview shows that view in a window, for checks.
+        .target(name: "HowdahSaver", dependencies: ["HowdahBarCore"]),
+        .executableTarget(name: "HowdahSaverPreview", dependencies: ["HowdahSaver"]),
         .testTarget(name: "HowdahBarCoreTests", dependencies: ["HowdahBarCore"], resources: [.copy("Fixtures")]),
     ]
 )

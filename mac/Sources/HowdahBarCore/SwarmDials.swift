@@ -27,6 +27,9 @@ public struct SwarmDials: Equatable, Sendable {
     /// loops per millisecond at full speed
     public var driftSpeed: Double = 0.00012
     public var clusterScale: Double = 1.25
+    /// HOW-156: how many times faster than the night a replay plays; the screensaver times
+    /// its loop by it
+    public var replaySpeed: Double = 600
 
     public init() {}
 }
@@ -55,5 +58,6 @@ public func decodeDials(_ data: Data) -> SwarmDials {
     set("fadeMs", \.fadeMs)
     set("driftSpeed", \.driftSpeed)
     set("clusterScale", \.clusterScale)
+    set("replaySpeed", \.replaySpeed)
     return dials
 }

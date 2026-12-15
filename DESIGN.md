@@ -180,7 +180,8 @@ From the animations.dev course. Motion states a change; it never decorates.
 
 Decided 2026-12-14 (HOW-145/HOW-148, then a coherence review): the swarm is the viewer's one
 window onto work in motion, and the same picture wherever it appears: on Runs, above the list,
-and in `/panel` (the Mac app's menu-bar panel, or a browser tab).
+in `/panel` (the Mac app's menu-bar panel, or a browser tab), and in the overnight screensaver
+(HOW-156), which is that page's well over the whole screen and nothing else.
 
 - **One picture, one vocabulary.** Five stages (plan, build, review, publish, done) across the
   top; a run is a comet whose head sits in its stage. Rows beside a well are the runs it draws,

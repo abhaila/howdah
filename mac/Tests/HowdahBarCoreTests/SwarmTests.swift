@@ -207,7 +207,7 @@ func plan(_ runs: [RunSummary], attention: [InboxItem] = [], dials: SwarmDials =
         #expect(decodeDials(data) == SwarmDials())
         // and the file does carry every dial the menu bar reads, so that is not a fallback
         let file = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        for key in ["maxDots", "attentionScale", "attentionMs", "breathPeriodMs", "breathDepth", "dimAlpha", "dimSpeed", "laneSpringMs", "fadeMs", "driftSpeed", "clusterScale"] {
+        for key in ["maxDots", "attentionScale", "attentionMs", "breathPeriodMs", "breathDepth", "dimAlpha", "dimSpeed", "laneSpringMs", "fadeMs", "driftSpeed", "clusterScale", "replaySpeed"] {
             #expect(file[key] is NSNumber, "swarm.json has no \(key)")
         }
         #expect(SwarmDials().maxDots == 8)
