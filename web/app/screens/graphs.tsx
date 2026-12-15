@@ -379,7 +379,8 @@ export function GraphTuner({ shape, onSaved }: { shape: GraphShapeDto; onSaved: 
               {classes.map((c) => <option key={c} value={`class:${c}`}>{c} class</option>)}
             </Select>
           </Label>
-          <div className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-3">
+          {/* two columns: at 14px a model name does not fit a third of this panel beside its picker */}
+          <div className="grid grid-cols-1 gap-3 min-[720px]:grid-cols-2">
             <Label>
               Harness
               <Select value={bulkConfig.harness ?? ""} onChange={(e) => setBulkConfig({ ...bulkConfig, harness: e.target.value || undefined })}>
@@ -388,7 +389,7 @@ export function GraphTuner({ shape, onSaved }: { shape: GraphShapeDto; onSaved: 
             </Label>
             <Label>
               Model
-              <Input mono list="model-suggestions" value={bulkConfig.model ?? ""} placeholder="current" onChange={(e) => setBulkConfig({ ...bulkConfig, model: e.target.value || undefined })} />
+              <Input mono list="model-suggestions" value={bulkConfig.model ?? ""} placeholder="keep current" onChange={(e) => setBulkConfig({ ...bulkConfig, model: e.target.value || undefined })} />
             </Label>
             <Label>
               Effort
