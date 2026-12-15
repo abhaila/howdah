@@ -10,7 +10,8 @@ own `/panel` page, and that page carries the write token and sends the answer, e
 does in a browser tab.
 
 The foundation is HOW-150, the swarm is HOW-151, the panel and hotkey are HOW-152 and CI for
-this folder is HOW-153.
+this folder is HOW-153. The screensaver (HOW-156) is a second product of the same package; see
+The screensaver.
 
 ## Requirements
 
@@ -231,13 +232,90 @@ curl -s http://127.0.0.1:4711/api/runs | jq '[.[] | select(.ending == null)] | l
 curl -s http://127.0.0.1:4711/api/attention | jq length
 ```
 
+## The screensaver
+
+HOW-156. `Howdah.saver` is the swarm as a macOS screensaver, so a glance at a sleeping Mac
+shows whether the runs are still working. It is its own target (`Sources/HowdahSaver/`) and
+hosts the viewer's own `/panel` page in a web view, so there is one swarm engine.
+
+```bash
+./build-saver.sh             # release build, wrapped into build/Howdah.saver
+./build-saver.sh --install   # and copy it to ~/Library/Screen Savers/
+```
+
+Then choose Howdah in System Settings > Screen Saver, under Other. Like the app, the bundle is
+signed ad hoc and is for the machine that built it. It follows the server of `~/.howdah`.
+
+What it draws:
+
+| The server | The screensaver |
+|---|---|
+| is up and has live runs | the live swarm (`/panel`), over the whole screen |
+| is up and has no live run | the last 12 hours, replayed and looped (`/panel?replay=…&until=…`), with the page's one caption line saying it is a replay |
+| is not there | a quiet field: the night ground and nothing else, never an error page |
+
+Of the page it shows only the field. The ask card, the run rows and the header are hidden, and
+nothing in it can be pressed.
+
+### It acknowledges nothing
+
+Nobody is in front of a screensaver, so an ask it happens to draw must still ring through the
+OS. The `/panel` page acknowledges the ask it draws while it believes it is shown, and without
+the app's `howdah:shown` event it falls back to "visible and focused". Telling it `shown:
+false` would also stop the field drawing. So the saver tells the page nothing and stops the
+write itself:
+
+- A WebKit content rule blocks every request to `/api/attention/ack`. Until it has compiled the
+  live page is not loaded, and if it cannot compile the replay is shown in its place (a replay
+  has no ask and no acknowledgement).
+- A script at document start makes the page read-only: `fetch`, `XMLHttpRequest` and
+  `sendBeacon` refuse everything but GET and HEAD. So no reply and no other write leaves the
+  page either.
+- There is no `howdah` message handler, the web view takes no clicks and opens no window, and
+  it keeps nothing on disk.
+
+The native code sends only GETs and holds no token, as in the app.
+
+### Checking it without locking the screen
+
+`HowdahSaverPreview` shows the screensaver's view in a window and prints one line per change:
+
+```bash
+swift build
+.build/debug/HowdahSaverPreview -home /path/to/home
+# howdahsaver: home /path/to/home
+# howdahsaver: live base=http://127.0.0.1:4711
+# howdahsaver: replay base=http://127.0.0.1:4711
+# howdahsaver: replay window replay=2026-12-14T20:00:00Z&until=2026-12-15T08:00:00Z
+# howdahsaver: quiet
+```
+
+To see that nothing is acknowledged, run it over a home with waiting runs (the demo home under
+Re-recording the fixtures has some), leave its window in front for over a minute, and count
+the records that carry a stamp. The count does not move:
+
+```bash
+grep -l acknowledged_at /path/to/home/attention/* | wc -l
+```
+
+Under the real screensaver host the saver runs inside that host's sandbox. It can read
+`~/.howdah/server.json` and reach the loopback server, but it cannot ask whether another
+process is alive, so there a `server.json` left by a dead server reads as live and the saver
+stays on the quiet field until a server starts.
+
+Not here yet: a replay while the server is down (both the replay and the engine are served by
+the server), and a setting for another home folder.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `Sources/HowdahBarCore/` | Foundation only, and everything the tests cover: finding the server, one decoder per response, the event-stream parser, the ten-second rule, and `ServerClient`, the loop. For the swarm: `SwarmPlan.swift` (which runs get a dot, the cluster, amber, and what may move, as a pure function), `SwarmDials.swift` and `SwarmTokens.swift`. For the panel: `PanelBridge.swift`, every decision the panel makes (the bridge's messages, which address a path may open, what "shown" means, the height, page or native state). |
 | `Sources/HowdahBar/` | The AppKit app: the status item and its menu, `SwarmView.swift` (the layers that draw a plan) and `SwarmConditionsMonitor.swift` (Reduce Motion, Low Power Mode, display sleep, screen lock); `Panel.swift` (the window and the native state), `PanelBridge.swift` (the web view and the `howdah` handler), `PanelController.swift` (show, hide, place, motion), `ScreenWatcher.swift` (lock, display sleep, screensaver) and `Hotkey.swift`. |
+| `Sources/HowdahSaver/` | HOW-156, the screensaver: `HowdahSaverView.swift` (the `ScreenSaverView`, which wires the client's state to the web view) and `SaverWeb.swift` (the web view, its two guards, and what it may load). Every decision is in `HowdahBarCore/Saver.swift`. |
+| `Sources/HowdahSaverPreview/` | A window that hosts that view, for checks. |
 | `Tests/HowdahBarCoreTests/` | The tests, and `Fixtures/`, recorded from the real endpoints. |
+| `Saver-Info.plist`, `build-saver.sh` | The screensaver bundle's plist (`NSPrincipalClass` is `HowdahSaverView`) and the script that lays the bundle out. |
 | `Info.plist` | The bundle's: `LSUIElement` (no Dock icon) and `NSAllowsLocalNetworking`. |
 
 ## Measuring energy
