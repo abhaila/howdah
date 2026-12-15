@@ -13,6 +13,7 @@ import HowdahBarCore
 final class App: NSObject, NSApplicationDelegate {
     private var controller: StatusItemController?
     private var client: ServerClient?
+    private let conditions = SwarmConditionsMonitor()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let home = App.savedHome()
@@ -22,6 +23,8 @@ final class App: NSObject, NSApplicationDelegate {
             self?.follow(chosen)
         }
         self.controller = controller
+        controller.showSwarm(conditions: conditions.conditions)
+        conditions.onChange = { [weak self] now in self?.controller?.showSwarm(conditions: now) }
         follow(home)
     }
 
@@ -44,6 +47,11 @@ final class App: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { (NSApp.delegate as? App)?.show(state, from: home) }
                 }
+            },
+            onSwarm: { feed in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { (NSApp.delegate as? App)?.showSwarm(feed, from: home) }
+                }
             }
         )
         client = next
@@ -57,6 +65,11 @@ final class App: NSObject, NSApplicationDelegate {
         // a report from a client that has since been replaced is not drawn
         guard controller?.home == home else { return }
         controller?.show(state)
+    }
+
+    private func showSwarm(_ feed: SwarmFeed?, from home: URL) {
+        guard controller?.home == home else { return }
+        controller?.showSwarm(feed)
     }
 }
 

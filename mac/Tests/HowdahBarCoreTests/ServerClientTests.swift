@@ -13,13 +13,23 @@ final class FakeTransport: Transport, @unchecked Sendable {
     private var gets: [String: Int] = [:]
     private var methodsSeen = 0
     private var streams: [AsyncThrowingStream<Data, Error>.Continuation] = []
-    private let runs: Data
-    private let attention: Data
+    private var runs: Data
+    private var attention: Data
+    /// HOW-151: nil is a server from before `/api/tokens` and `/motion/swarm.json`
+    private var look: (tokens: Data, dials: Data)?
 
-    init(up: URL?) throws {
+    init(up: URL?, look: Bool = true) throws {
         self.up = up
         runs = try fixture("runs.json")
         attention = try fixture("attention.json")
+        self.look = look ? (try fixture("tokens.json"), try repoSwarmJSON()) : nil
+    }
+
+    func serve(runs: Data? = nil, attention: Data? = nil) {
+        lock.withLock {
+            if let runs { self.runs = runs }
+            if let attention { self.attention = attention }
+        }
     }
 
     func set(up base: URL?) {
@@ -50,6 +60,8 @@ final class FakeTransport: Transport, @unchecked Sendable {
             switch url.path {
             case "/api/runs": return runs
             case "/api/attention": return attention
+            case "/api/tokens": if let look { return look.tokens } else { throw TransportError.status(404) }
+            case "/motion/swarm.json": if let look { return look.dials } else { throw TransportError.status(404) }
             default: throw TransportError.status(404)
             }
         }

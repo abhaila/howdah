@@ -10,6 +10,13 @@
 //  - After 10 seconds with no answer the state is `notRunning` (Presence). A watch task
 //    wakes at that deadline, so the change does not wait for a request to time out.
 //
+// HOW-151: the swarm's feed. Once connected the client also reports the rows themselves, with
+// the colours (`GET /api/tokens`) and the dials (`/motion/swarm.json`) the swarm is drawn
+// from. Those two are fetched once per connection and their failure is NOT a failure of the
+// connection: a server from before them still connects, with no colours and the built-in
+// dials, and the app keeps its count. Colours that did not arrive are asked for again at
+// each refresh.
+//
 // The board stream has no keep-alive, so the stream is given no idle timeout and a server
 // that hangs is noticed by the attention poll.
 import Foundation
@@ -37,6 +44,22 @@ public enum ClientState: Equatable, Sendable {
     }
 }
 
+/// What the swarm is drawn from, while connected. `colours` is nil until the server has
+/// given all five tokens.
+public struct SwarmFeed: Equatable, Sendable {
+    public let runs: [RunSummary]
+    public let attention: [InboxItem]
+    public let colours: SwarmColours?
+    public let dials: SwarmDials
+
+    public init(runs: [RunSummary], attention: [InboxItem], colours: SwarmColours?, dials: SwarmDials) {
+        self.runs = runs
+        self.attention = attention
+        self.colours = colours
+        self.dials = dials
+    }
+}
+
 public struct Timing: Sendable {
     public var attentionEvery: TimeInterval = 5
     public var refreshEvery: TimeInterval = 60
@@ -53,29 +76,37 @@ public actor ServerClient {
     private let timing: Timing
     private let now: @Sendable () -> Date
     private let onChange: @Sendable (ClientState) -> Void
+    private let onSwarm: (@Sendable (SwarmFeed?) -> Void)?
 
     private var presence: Presence
     private var backoff: Backoff
     private var base: URL?
     private var runs: [RunSummary]?
     private var attention: [InboxItem]?
+    private var colours: SwarmColours?
+    private var dials = SwarmDials()
     private var last: ClientState = .connecting
+    private var lastFeed: SwarmFeed?
     private var tasks: [Task<Void, Never>] = []
     private var stopped = false
 
-    /// `onChange` is called on each CHANGE of state, starting from `connecting`.
+    /// `onChange` is called on each CHANGE of state, starting from `connecting`. `onSwarm` is
+    /// called on each change of the feed while connected, and with nil when the state leaves
+    /// connected; a state and the feed that goes with it are reported in that order.
     public init(
         transport: Transport,
         locate: @escaping @Sendable () -> ServerLocation,
         timing: Timing = Timing(),
         now: @escaping @Sendable () -> Date = { Date() },
-        onChange: @escaping @Sendable (ClientState) -> Void
+        onChange: @escaping @Sendable (ClientState) -> Void,
+        onSwarm: (@Sendable (SwarmFeed?) -> Void)? = nil
     ) {
         self.transport = transport
         self.locate = locate
         self.timing = timing
         self.now = now
         self.onChange = onChange
+        self.onSwarm = onSwarm
         self.presence = Presence(launchedAt: now(), limit: timing.notRunningAfter)
         self.backoff = Backoff(first: timing.backoffFirst, cap: timing.backoffCap)
     }
@@ -103,6 +134,8 @@ public actor ServerClient {
                 base = location.base
                 runs = nil
                 attention = nil
+                colours = nil
+                dials = SwarmDials()
             }
             await session(location.base)
             if Task.isCancelled { return }
@@ -135,6 +168,7 @@ public actor ServerClient {
         do {
             try await fetchRuns(base)
             try await fetchAttention(base)
+            await fetchLook(base)
             var sinceRefresh: TimeInterval = 0
             while true {
                 try await Task.sleep(for: .seconds(timing.attentionEvery))
@@ -142,6 +176,7 @@ public actor ServerClient {
                 if sinceRefresh >= timing.refreshEvery {
                     sinceRefresh = 0
                     try await fetchRuns(base)
+                    if colours == nil { await fetchLook(base) }
                 }
                 try await fetchAttention(base)
             }
@@ -161,6 +196,17 @@ public actor ServerClient {
         try Task.checkCancellation()
         attention = list
         contact()
+    }
+
+    /// The colours and the dials. Neither failing fails the connection, and neither counts
+    /// as contact: only the two endpoints every Howdah server has say that it is there.
+    private func fetchLook(_ base: URL) async {
+        let tokens = try? decodeTokens(try await transport.get(base.appendingPathComponent("api/tokens")))
+        let motion = try? await transport.get(base.appendingPathComponent("motion/swarm.json"))
+        if Task.isCancelled { return }
+        if let tokens { colours = tokens }
+        if let motion { dials = decodeDials(motion) }
+        publish()
     }
 
     private func watch() async {
@@ -197,9 +243,18 @@ public actor ServerClient {
                 state = .connecting
             }
         }
-        guard state != last else { return }
-        last = state
-        onChange(state)
+        if state != last {
+            last = state
+            onChange(state)
+        }
+        var feed: SwarmFeed?
+        if case .connected = state, let runs, let attention {
+            feed = SwarmFeed(runs: runs, attention: attention, colours: colours, dials: dials)
+        }
+        if feed != lastFeed {
+            lastFeed = feed
+            onSwarm?(feed)
+        }
     }
 }
 
