@@ -27,6 +27,17 @@ final class StatusItemController: NSObject {
     /// HOW-152: a left click asks for the panel; the menu is on a right or control click.
     var onTogglePanel: (() -> Void)?
     var onSetShortcut: (() -> Void)?
+    /// HOW-154: Open Howdah is the app's window, not the browser.
+    var onOpenViewer: (() -> Void)?
+    /// HOW-154: the three settings, shown in this menu too.
+    var settings: AppSettings? {
+        didSet {
+            guard let settings, oldValue == nil else { return }
+            let at = menu.index(of: setShortcutItem) + 1
+            for (offset, entry) in ([.separator()] + settings.menuItems()).enumerated() { menu.insertItem(entry, at: at + offset) }
+        }
+    }
+    private let setShortcutItem = NSMenuItem(title: "Set Shortcut…", action: #selector(setShortcut), keyEquivalent: "")
 
     /// Asked for a new Howdah home folder; the app restarts the client on it.
     var onHomeChosen: ((URL) -> Void)?
@@ -42,7 +53,7 @@ final class StatusItemController: NSObject {
         let chooseHome = NSMenuItem(title: "Howdah Home Folder…", action: #selector(chooseHome), keyEquivalent: "")
         chooseHome.target = self
         let quit = NSMenuItem(title: "Quit HowdahBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let setShortcut = NSMenuItem(title: "Set Shortcut…", action: #selector(setShortcut), keyEquivalent: "")
+        let setShortcut = setShortcutItem
         setShortcut.target = self
         for entry in [summary, address, .separator(), open, chooseHome, setShortcut, .separator(), quit] { menu.addItem(entry) }
         // HOW-152: no `item.menu`, or every click would open the menu and none would reach `clicked`
@@ -82,7 +93,8 @@ final class StatusItemController: NSObject {
         item.button?.setAccessibilityLabel("Howdah: \(sentence)")
         summary.title = sentence
         address.title = base.map { "At \($0.absoluteString)" } ?? "Home folder: \(home.path)"
-        open.isEnabled = base != nil
+        // HOW-154: the window has a state of its own for a server that is not there
+        open.isEnabled = true
     }
 
     /// The rows the swarm is drawn from; nil when not connected.
@@ -133,6 +145,7 @@ final class StatusItemController: NSObject {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             // the menu is attached only for this one click, so the next left click is the panel's again
+            settings?.refresh()
             item.menu = menu
             item.button?.performClick(nil)
             item.menu = nil
@@ -146,7 +159,7 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func openViewer() {
-        if let base { NSWorkspace.shared.open(base) }
+        onOpenViewer?()
     }
 
     @objc private func chooseHome() {

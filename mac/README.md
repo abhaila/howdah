@@ -1,17 +1,19 @@
 # HowdahBar
 
-Howdah in the Mac menu bar. HowdahBar is an accessory app: it has a menu-bar item and no Dock
-icon. It finds the Howdah viewer server on this machine and shows its live runs as a swarm: one
+Howdah as a Mac app. HowdahBar has a menu-bar item, a window and a Dock icon. It finds the
+Howdah viewer server on this machine and shows its live runs as a swarm in the menu bar: one
 small dot per run, amber when a run needs you. A click on the item, or a hotkey you set, opens a
-panel under it where you can answer a run's question without leaving the app you are in.
+panel under it where you can answer a run's question without leaving the app you are in. The
+window is the whole viewer. The Dock icon shows the live runs too, and a badge that counts the
+runs that need you.
 
 The native code only reads. It sends no write and holds no token. The panel hosts the viewer's
-own `/panel` page, and that page carries the write token and sends the answer, exactly as it
-does in a browser tab.
+own `/panel` page and the window hosts the viewer itself. Those pages carry the write token and
+send the answers, exactly as they do in a browser tab.
 
-The foundation is HOW-150, the swarm is HOW-151, the panel and hotkey are HOW-152 and CI for
-this folder is HOW-153. The screensaver (HOW-156) is a second product of the same package; see
-The screensaver.
+The foundation is HOW-150, the swarm is HOW-151, the panel and hotkey are HOW-152, CI for this
+folder is HOW-153, and the window, the Dock tile, launch at login and notifications are HOW-154.
+The screensaver (HOW-156) is a second product of the same package; see The screensaver.
 
 ## Requirements
 
@@ -88,8 +90,8 @@ row whose `ending` is null, and runs that need you are the rows of `GET /api/att
 is the count in the viewer's navigation.
 
 A left click opens the panel. A right click or a control-click opens the menu. The menu also shows
-the address in use, and has Open Howdah (the viewer, in your browser), Howdah Home Folder…,
-Set Shortcut… and Quit.
+the address in use, and has Open Howdah (the app's window), Howdah Home Folder…, Set Shortcut…,
+the three settings (see Settings) and Quit.
 
 ## The panel
 
@@ -103,7 +105,7 @@ options numbered, and a few run rows.
   kept alive, so showing the panel waits on nothing.
 - **It closes** after an answer, on Esc, on a click outside it, and on a second click or a
   second press of the hotkey.
-- **Links leave the panel.** "All runs" and each run row open the viewer in your browser.
+- **Links leave the panel.** "All runs" and each run row open the app's window at that page.
 - **Its height** follows the page, up to 640pt or the room under the menu bar.
 - **By hotkey it appears at once.** By click it opens in 150ms and closes in 100ms. With Reduce
   Motion on, nothing animates.
@@ -129,11 +131,104 @@ The page and the app speak through the script message handler `howdah`
 |---|---|---|
 | App to page | `window` event `howdah:shown`, `detail: {shown}` | See above. |
 | Page to app | `{type: "close"}` | Closes the panel. |
-| Page to app | `{type: "openViewer", path}` | Opens `<server><path>` in the default browser and closes the panel. A path that would leave the server is refused. |
+| Page to app | `{type: "openViewer", path}` | Closes the panel and opens the app's window at `<server><path>`. A path that would leave the server is refused. |
 | Page to app | `{type: "size", height}` | Fits the panel to the content. |
 
 The web view's main frame loads only `<server>/panel`. Any other link you click opens in the
 browser.
+
+## The window
+
+The window is the viewer, the same pages a browser tab shows, in a web view. Everything works
+as it does in a tab, writes included: the page carries the write token.
+
+- **It opens** when the app starts, on a click on the Dock icon, from Open Howdah in the
+  status menu, from Window → Howdah (⌘0), and from every link in the panel. It does not open
+  when macOS starts the app at login.
+- **Closing it does not quit.** The menu-bar item and the Dock icon stay. Closing it unloads
+  the page, as closing a tab does. It opens again where it was.
+- **Its chrome is native.** There is no title bar. The traffic lights sit over the top of the
+  viewer's sidebar, and the sidebar starts below them. Empty space in the top 40 points of the
+  page moves the window, and a double click there zooms it. A button, link or field there keeps
+  its click.
+- **Links that leave the viewer** (a pull request, a ticket, anything that opens a new tab)
+  open in your browser. A link with `download` saves into your Downloads folder.
+- **When Howdah isn't running,** the window says so and shows the home folder. It loads the
+  page when the server is back, and again when the server moves to another address.
+- **Keys.** The viewer's own shortcuts work. The Edit menu gives its text fields ⌘C, ⌘V, ⌘X,
+  ⌘A and ⌘Z. ⌘R reloads the page, ⌘W closes the window.
+
+The viewer page is not changed for the app. The app injects three small scripts before the
+page's own code runs (`Sources/HowdahBarCore/WindowBridge.swift`, where the tests run them):
+
+| Script | What it does |
+|---|---|
+| chrome | Sets `data-host="mac"` on `<html>`, adds the sidebar's top padding, and reports a press on empty space in the top strip. |
+| focus | Makes `document.hasFocus()` the app's answer. See below. |
+| notifications | Gives the page a `Notification`. See Notifications. |
+
+The chrome script names the shell's own classes (`.shell`, `.sidebar`, `main`). A test reads
+`web/app/main.tsx` and fails if they are renamed.
+
+### A window nobody is looking at acknowledges nothing
+
+The viewer acknowledges every ask it lists while its page is visible and focused. A web view
+behind a locked screen still says it has focus. So the app answers `document.hasFocus()`
+itself: true only while the window is open, key, in the active app, and the screen is not
+locked, asleep or under the screensaver. A page that has just loaded reads false until the app
+has told it, and the app tells it again after every load.
+
+## The Dock icon
+
+The Dock icon is always there while the app runs, not only while the window is open.
+
+- **The tile** is the mark on the night ground (`#0D0E14`, in both themes).
+- **Live runs** are dots along its foot, in five columns: plan, build, review, publish, done.
+  Which runs get a dot, which are amber and which merge into one larger dot are the menu-bar
+  swarm's rules. A column draws at most six dots. Nothing on the tile moves, and it is redrawn
+  only when the dots or the badge change. The colours are the dark halves of the server's
+  (`GET /api/tokens`); without them there are no dots.
+- **The badge** is the system's red badge. It counts the runs that need you: the length of
+  `GET /api/attention`, which is the count in the viewer's navigation. There is no badge at
+  zero, or while the app is not connected.
+
+## Settings
+
+Three settings, in the HowdahBar menu and in the status item's menu:
+
+| Setting | What it does |
+|---|---|
+| Launch at Login | Registers the app as a login item (`SMAppService`). The system holds this setting. You can also change it in System Settings → General → Login Items. If the system refuses, the app shows the system's own message. |
+| Live Runs on the Dock Icon | The dots on the tile. On by default. |
+| Badge Runs That Need You | The red badge. On by default. |
+
+Launch at Login needs the app bundle. In a copy started as a bare binary the item is disabled.
+
+## Notifications
+
+The app adds no notifier of its own. The viewer already has one for a browser tab, with rules
+that keep one ask to one notification. A web view has no `Notification`, so the app gives the
+page one that posts through the system's notification centre. The viewer's rules then apply
+unchanged:
+
+- **Permission** is asked from the viewer's Settings page, on a click. Never on launch.
+- **The viewer claims delivery only after you confirm a test.** Settings sends a test
+  notification and asks "Did it appear?". Until you answer yes, the server's own OS
+  notification rings as before.
+- **Once confirmed,** a run that starts waiting while the window is open but not in front of
+  you posts one banner from HowdahBar, and the server's OS notification stands down for that
+  first ring. A click on the banner opens the window at the ask.
+- **Each ask the viewer showed is acknowledged** to the server. An ask left to the viewer and
+  not acknowledged within a minute is rung again by the watchdog, through the OS.
+- **Reminders always go through the OS.**
+- **While the window is closed** there is no page, so nothing claims delivery and the OS
+  notification rings.
+
+A banner has no sound. Sound is the viewer's own setting. A banner replaces an earlier one for
+the same run.
+
+Notifications need the app bundle. A bare binary installs no `Notification`, the page reads
+"unsupported", and the OS notification keeps ringing.
 
 ## The hotkey
 
@@ -214,8 +309,36 @@ app, and it must never be HowdahBar's: the panel does not activate the app.
 `open-viewer`, `click`, `hotkey`, `resign-key` (a click outside) or `escape` (Esc over the
 native state). To open the panel once at launch, as the hotkey would, pass `-showPanel YES`.
 
+The window and the Dock tile print their own lines:
+
+```bash
+# howdahbar: window shown by=launch
+# howdahbar: window page url=http://127.0.0.1:4711/
+# howdahbar: window page loaded strip=WKWebView
+# howdahbar: window focused=true
+# howdahbar: window focused=false reason=locked
+# howdahbar: window closed
+# howdahbar: dock badge=3 dots=5 amber=3
+# howdahbar: notify permission=granted
+# howdahbar: notify posted tag=<run id>
+```
+
+A window's `by` is `launch`, `dock`, `menu`, `panel` or `notification`. `strip` is the view under the top
+of the window, and it must be `WKWebView`: the page gets the clicks there. A `focused=false`
+line gives the reason: `locked`, `display-asleep`, `screensaver`, `app-inactive`, `not-key`,
+`closed` or `no-page`. `dock badge=` must equal `curl -s <base>/api/attention | jq length`.
+
+Four launch arguments help a check with no hands:
+
+| Argument | What it does |
+|---|---|
+| `-openWindow NO` | Does not open the window at launch. |
+| `-dockTilePNG <path>` | Writes what the Dock tile draws to a PNG, on every change. |
+| `-windowEval <javascript>` | Runs the script once in the first page the window loads and prints `window eval <answer>`. The script is a function body and may `await`. Wait for the app before a write: `window.fetch` carries the token only after the page's own code has started. |
+| `-inspect YES` | Lets Safari's Web Inspector attach to the window's page. |
+
 To check that a locked screen acknowledges nothing without locking yours, post the lock
-notification yourself while the panel is open, and read `acknowledged_at` in the home folder's
+notification yourself while the panel or the window is open, and read `acknowledged_at` in the home folder's
 `attention/` records:
 
 ```bash
@@ -311,12 +434,14 @@ the server), and a setting for another home folder.
 | Path | What |
 |---|---|
 | `Sources/HowdahBarCore/` | Foundation only, and everything the tests cover: finding the server, one decoder per response, the event-stream parser, the ten-second rule, and `ServerClient`, the loop. For the swarm: `SwarmPlan.swift` (which runs get a dot, the cluster, amber, and what may move, as a pure function), `SwarmDials.swift` and `SwarmTokens.swift`. For the panel: `PanelBridge.swift`, every decision the panel makes (the bridge's messages, which address a path may open, what "shown" means, the height, page or native state). |
+| `Sources/HowdahBarCore/` (HOW-154) | `WindowBridge.swift`: which addresses the window may load, the messages its page sends, the three injected scripts, and what "focused" means. `DockTile.swift`: the tile's dots and badge as a pure function, and the tile's own colours and mark, which a test holds equal to `tokens.css` and `logo.svg`. |
+| `Sources/HowdahBar/` (HOW-154) | `Window.swift` (the window and its traffic lights), `WindowWeb.swift` (the web view, navigation, downloads), `WindowController.swift` (open, close, which page, what the page is told), `WindowNotifications.swift` (the notification centre), `DockTileView.swift` and `DockTileController.swift`, `AppSettings.swift`, `LoginItem.swift` and `MainMenu.swift`. |
 | `Sources/HowdahBar/` | The AppKit app: the status item and its menu, `SwarmView.swift` (the layers that draw a plan) and `SwarmConditionsMonitor.swift` (Reduce Motion, Low Power Mode, display sleep, screen lock); `Panel.swift` (the window and the native state), `PanelBridge.swift` (the web view and the `howdah` handler), `PanelController.swift` (show, hide, place, motion), `ScreenWatcher.swift` (lock, display sleep, screensaver) and `Hotkey.swift`. |
 | `Sources/HowdahSaver/` | HOW-156, the screensaver: `HowdahSaverView.swift` (the `ScreenSaverView`, which wires the client's state to the web view) and `SaverWeb.swift` (the web view, its two guards, and what it may load). Every decision is in `HowdahBarCore/Saver.swift`. |
 | `Sources/HowdahSaverPreview/` | A window that hosts that view, for checks. |
 | `Tests/HowdahBarCoreTests/` | The tests, and `Fixtures/`, recorded from the real endpoints. |
 | `Saver-Info.plist`, `build-saver.sh` | The screensaver bundle's plist (`NSPrincipalClass` is `HowdahSaverView`) and the script that lays the bundle out. |
-| `Info.plist` | The bundle's: `LSUIElement` (no Dock icon) and `NSAllowsLocalNetworking`. |
+| `Info.plist` | The bundle's: `NSAllowsLocalNetworking`. There is no `LSUIElement`: the app has a Dock icon. |
 
 ## Measuring energy
 

@@ -1,6 +1,11 @@
-// HOW-150: HowdahBar — Howdah in the menu bar. An accessory app: a status item, no Dock icon,
-// no Dock window. It finds the viewer server from the Howdah home folder (ServerLocator) and
-// follows it (ServerClient); this file only wires the two to the status item.
+// HOW-150: HowdahBar — Howdah in the menu bar. It finds the viewer server from the Howdah home
+// folder (ServerLocator) and follows it (ServerClient); this file only wires that to what
+// draws it: the status item, the panel, and (HOW-154) the window and the Dock tile.
+//
+// HOW-154: the app is an ordinary app now, with a Dock icon that is ALWAYS there, not only
+// while the window is open: the badge and the live dots matter most while the window is
+// closed, and "open it from the Dock" needs an icon to click. Closing the window does not
+// quit; the menu-bar item and the Dock tile stay.
 //
 // The one setting is the home folder, kept in UserDefaults under `home`. Foundation reads
 // the command line as defaults too, so `HowdahBar -home /some/home` overrides it for one
@@ -16,6 +21,9 @@ final class App: NSObject, NSApplicationDelegate {
     private let conditions = SwarmConditionsMonitor()
     private var panel: PanelController?
     private var hotkey: Hotkey?
+    private let settings = AppSettings()
+    private var window: WindowController?
+    private var dock: DockTileController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let home = App.savedHome()
@@ -37,7 +45,21 @@ final class App: NSObject, NSApplicationDelegate {
         self.panel = panel
         self.hotkey = hotkey
 
+        // HOW-154: the window, the Dock tile and the menu bar
+        let window = WindowController(home: home)
+        let dock = DockTileController(settings: settings)
+        settings.onChange = { [weak dock] in dock?.refresh() }
+        controller.settings = settings
+        controller.onOpenViewer = { [weak window] in window?.open(by: "menu") }
+        panel.onOpenViewer = { [weak window] path in window?.open(path: path, by: "panel") }
+        self.window = window
+        self.dock = dock
+        NSApp.mainMenu = makeMainMenu(settings: settings, target: self)
+
         follow(home)
+        // the window opens with the app, except at login (and `-openWindow NO`, for a check)
+        let asked = UserDefaults.standard.object(forKey: "openWindow") == nil || UserDefaults.standard.bool(forKey: "openWindow")
+        if asked, opensWindowAtLaunch(asLoginItem: LoginItem.launchedAtLogin) { window.open(by: "launch") }
         // `-showPanel YES`: open the panel once, as the hotkey would, for a check with no keyboard
         // (a moment after launch, once the menu bar has given the item its place)
         if UserDefaults.standard.bool(forKey: "showPanel") {
@@ -46,6 +68,18 @@ final class App: NSObject, NSApplicationDelegate {
             }
         }
     }
+
+    /// A click on the Dock icon: the window, wherever it was left.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        window?.open(by: "dock")
+        return false
+    }
+
+    /// Closing the window is not quitting: the menu-bar item and the Dock tile stay.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    @objc func openWindow() { window?.open(by: "menu") }
+    @objc func reloadWindow() { window?.reload() }
 
     static func savedHome() -> URL {
         let saved = UserDefaults.standard.string(forKey: "home") ?? ""
@@ -59,6 +93,8 @@ final class App: NSObject, NSApplicationDelegate {
         log("home \(home.path)")
         controller?.show(.connecting)
         panel?.reset(home: home)
+        window?.reset(home: home)
+        dock?.show(.connecting)
         let next = ServerClient(
             transport: URLSessionTransport(),
             locate: { locateServer(home: home) },
@@ -86,11 +122,14 @@ final class App: NSObject, NSApplicationDelegate {
         guard controller?.home == home else { return }
         controller?.show(state)
         panel?.update(state)
+        window?.update(state)
+        dock?.show(state)
     }
 
     private func showSwarm(_ feed: SwarmFeed?, from home: URL) {
         guard controller?.home == home else { return }
         controller?.showSwarm(feed)
+        dock?.showSwarm(feed)
     }
 }
 
@@ -101,5 +140,5 @@ func log(_ line: String) {
 let app = NSApplication.shared
 let delegate = App()
 app.delegate = delegate
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.regular)
 app.run()

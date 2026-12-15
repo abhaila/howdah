@@ -20,6 +20,9 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     /// Where the status item's button is on screen; the panel hangs under it.
     var anchor: () -> NSRect? = { nil }
+    /// HOW-154: a link out of the panel ("All runs", a run row) opens the app's window at this
+    /// path. The path was checked against the server before this is called.
+    var onOpenViewer: ((String) -> Void)?
 
     private let panel = HowdahPanel()
     private let backdrop = makePanelBackdrop()
@@ -264,8 +267,8 @@ final class PanelController: NSObject, NSWindowDelegate {
                 return
             }
             log("panel openViewer \(url.absoluteString)")
-            NSWorkspace.shared.open(url)
             close(reason: "open-viewer")
+            if let onOpenViewer { onOpenViewer(path) } else { NSWorkspace.shared.open(url) }
         case .size(let height):
             contentHeight = height
             place()
