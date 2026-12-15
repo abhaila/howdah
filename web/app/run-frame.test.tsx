@@ -290,27 +290,46 @@ describe("the run's frame: one header row, one tab strip, Details in a drawer", 
     const status = head.querySelector(".run-status-line") as HTMLButtonElement;
     expect(status.textContent).toContain("Waiting on you");
     expect(status.getAttribute("aria-label")).toContain("go to what the run is asking");
-    // from another tab it brings you back to Build, where the card is
-    act(() => tabs(el).find((t) => t.textContent!.startsWith("Logs"))!.click());
-    expect(selectedTab(el)).toContain("Logs");
+    // from another tab it brings you back to Chat, where the card is
+    act(() => tabs(el).find((t) => t.textContent!.startsWith("Plan"))!.click());
+    expect(selectedTab(el)).toContain("Plan");
     await act(async () => { status.click(); await new Promise((r) => setTimeout(r, 10)); });
-    expect(selectedTab(el)).toContain("Build");
+    expect(selectedTab(el)).toContain("Chat");
     expect(document.activeElement).toBe(el.querySelector("#needs-input"));
   });
 
-  test("the seven tabs print their number keys, and 1–7 switch between them", async () => {
+  // HOW-159 (DESIGN.md Chrome): four tabs — Chat, Plan, Build, Report — and the rest under More
+  test("four tabs print their number keys, the rest are under More, and 1–7 switch between all seven", async () => {
     const el = await open(acceptancePark());
-    expect(tabs(el).map((t) => t.textContent)).toEqual(["Plan1", "Build2", "Report3", "Steps4", "Context5", "Logs6", "Graph7"]);
-    expect(selectedTab(el)).toBe("Build2");
-    press("4");
-    expect(selectedTab(el)).toBe("Steps4");
-    press("2");
-    expect(selectedTab(el)).toBe("Build2");
+    const pane = () => el.querySelector(".run-body")!;
+    const more = () => el.querySelector('.run-tabs [data-slot="tabs-more"]') as HTMLElement;
+    expect(tabs(el).map((t) => t.textContent)).toEqual(["Chat1", "Plan2", "Build3", "Report4"]);
+    expect(selectedTab(el)).toBe("Chat1");
+    expect(more().textContent).toBe("More");
+    expect(more().getAttribute("data-on")).toBeNull();
+    press("3");
+    expect(selectedTab(el)).toBe("Build3");
+    expect(pane().getAttribute("data-tab")).toBe("steps"); // the value did not move, only the word
+    press("1");
+    expect(selectedTab(el)).toBe("Chat1");
+    expect(pane().getAttribute("data-tab")).toBe("chat");
+    // a pane behind More: no tab is selected, the trigger names it, and it is what labels the pane
+    press("6");
+    expect(pane().getAttribute("data-tab")).toBe("logs");
+    expect(selectedTab(el)).toBeUndefined();
+    expect(more().textContent).toBe("Logs");
+    expect(more().getAttribute("data-on")).toBe("true");
+    expect(more().getAttribute("aria-label")).toBe("Logs, the open pane. More panes");
+    expect(pane().getAttribute("aria-labelledby")).toBe(more().id);
+    press("5");
+    expect(pane().getAttribute("data-tab")).toBe("context");
+    press("7");
+    expect(pane().getAttribute("data-tab")).toBe("graph");
   });
 
   test("Details is closed at this width, ⌘I opens it, and Esc closes it again", async () => {
     const el = await open(acceptancePark());
-    expect(drawer(el)).toBeNull(); // happy-dom's window is 1024px wide: below the 1280px default
+    expect(drawer(el)).toBeNull(); // HOW-159: the drawer starts closed at every width
     const toggle = [...el.querySelectorAll(".run-head button")].find((b) => b.textContent!.startsWith("Details")) as HTMLButtonElement;
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     press("i", MOD);
@@ -333,7 +352,8 @@ describe("the run's frame: one header row, one tab strip, Details in a drawer", 
     await open(acceptancePark());
     const mine = allShortcuts().filter((s) => s.scope === "A run");
     const byKeys = Object.fromEntries(mine.filter((s) => s.keys !== undefined).map((s) => [String(s.keys), s.label]));
-    expect(byKeys["1"]).toBe("Show Plan");
+    expect(byKeys["1"]).toBe("Show Chat");
+    expect(byKeys["3"]).toBe("Show Build");
     expect(byKeys["7"]).toBe("Show Graph");
     expect(byKeys["mod+i"]).toBe("Show details");
     expect(byKeys["r"]).toBe("Reply to the run");
@@ -549,8 +569,8 @@ describe("D26: a dead run's interrupted step is not drawn running, and it says i
     const notices = [...el.querySelectorAll(".run-notice")].map((n) => n.textContent);
     expect(notices).toEqual(["The runner stopped before the current step finished. Resume to pick the run back up."]);
     expect(el.textContent).not.toContain("The process died inside this turn");
-    // Steps says the same thing the drawer says
-    act(() => tabs(el).find((t) => t.textContent!.startsWith("Steps"))!.click());
+    // Build (the step list) says the same thing the drawer says
+    act(() => tabs(el).find((t) => t.textContent!.startsWith("Build"))!.click());
     await settle();
     expect(el.querySelector(".step-row[data-status='interrupted']")).not.toBeNull();
     expect(el.querySelector(".step-row[data-status='running']")).toBeNull();

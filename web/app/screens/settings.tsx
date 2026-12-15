@@ -36,7 +36,10 @@ import { PRESENCE_CHANGED } from "@/lib/presence";
 import { notifyConfirmed, notifyPermission, requestNotifyPermission, sendTestNotification, setNotifyConfirmed, type NotifyPermission } from "@/lib/notify";
 import { getJSON } from "@/lib/net";
 import { useShortcuts, useSingleKeys } from "@/lib/shortcuts";
-import { Button } from "@/components/ui/button";
+import { PROPOSALS_CHANGED } from "@/lib/types";
+import type { ProposalView } from "../../../prompts/proposals";
+import { useLiveStrip } from "../swarm/live-strip";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +52,27 @@ import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
 import { CODE, FieldError, Hint, LoadError, Screen, ScreenLoading, Section } from "./frame";
 import { HarnessesSection, draftChain, unusableInChain } from "./settings-harnesses";
+
+/** the two prompt screens, with how many drafts are waiting to be looked at (quiet: a draft can wait) */
+function PromptLibrary() {
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    const count = () => getJSON<ProposalView[]>("/api/proposals").then((ps) => setPending(ps.filter((p) => p.status === "pending").length)).catch(() => setPending(0));
+    void count();
+    window.addEventListener(PROPOSALS_CHANGED, count);
+    return () => window.removeEventListener(PROPOSALS_CHANGED, count);
+  }, []);
+  return (
+    <Section title="Prompt library" description="Every instruction an agent step is given, and the revisions drafted for them.">
+      <div className="flex flex-wrap items-center gap-2">
+        <a className={buttonVariants({ variant: "outline" })} href="/prompts">Prompts<Kbd keys="g p" decorative /></a>
+        <a className={buttonVariants({ variant: "outline" })} href="/proposals" data-slot="settings-proposals">
+          Proposals{pending > 0 && <span className="font-normal tabular-nums text-muted-foreground">{pending} pending</span>}<Kbd keys="g o" decorative />
+        </a>
+      </div>
+    </Section>
+  );
+}
 
 export function GithubRepoPicker({ onAdded }: { onAdded: () => void }) {
   const [repos, setRepos] = useState<GhRepoDto[] | null>(null);
@@ -262,6 +286,7 @@ export function Settings() {
   // the question came from — "Send a test notification" — not to <body>
   const testButton = useRef<HTMLButtonElement | null>(null);
   const [singleKeys, setSingleKeys] = useSingleKeys();
+  const [strip, setStrip] = useLiveStrip();
   const { toast } = useToast();
   const loadWs = () => getJSON<Workspaces>("/api/workspaces").then(setWs).catch(() => {});
   const removeWs = async (name: string) => {
@@ -432,6 +457,20 @@ export function Settings() {
           command, and <Kbd keys="?" /> lists them. Applies at once, in this browser.
         </Hint>
       </Section>
+
+      {/* HOW-159 (DESIGN.md The window): the strip "can be switched off in Settings". A preference
+          about this window, kept in this browser like the one above — never in config.json. */}
+      <Section title="Live strip">
+        <Checkbox label="Show the live strip in the header" checked={strip} onChange={(e) => setStrip(e.target.checked)} />
+        <Hint>
+          The runs in flight, drawn in one row at the top of every screen but Runs, with how many are running and how many are
+          asking. It opens Runs. It is only drawn while something is live. Applies at once, in this browser.
+        </Hint>
+      </Section>
+
+      {/* HOW-159: Prompts and Proposals left the rail (the window's sidebar has four places and
+          Settings); this is their way in, beside the palette and `g p` / `g o` */}
+      <PromptLibrary />
 
       <HarnessesSection
         s={s}

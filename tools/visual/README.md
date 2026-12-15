@@ -24,8 +24,8 @@ Re-seed after changing app code: the server runs the copy, not the working tree.
 `HOWDAH_VISUAL_PORT` moves both viewers (the empty home is always the next port).
 
 **`analyze.py` is the gate.** It writes `shots/audit-summary.md` and ends with a
-`STANDARDS: PASS/FAIL` block — font sizes off the six-step scale, faces other than DM Sans / DM
-Mono, an ellipsis with no way to read it, targets under 24px, focus stops with no ring, clipped
+`STANDARDS: PASS/FAIL` block — font sizes off the six-step scale, faces other than Atkinson
+Hyperlegible Next / DM Mono, an ellipsis with no way to read it, targets under 24px, focus stops with no ring, clipped
 or unreachable content, contrast failures on live text, requests that left 127.0.0.1 (HOW-110:
 every request of every page in the session is checked, so a font, an embed or a CDN fallback
 cannot slip out), and capture steps that failed — and exits 1 unless every count is zero. Three things are measured and deliberately not counted:

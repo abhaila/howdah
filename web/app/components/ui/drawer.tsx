@@ -38,8 +38,8 @@
  *
  * `useDrawer(key)` is the remembered open/closed state, stored with the same wrapped
  * localStorage access as every pane preference (`lib/panel.ts`): a preference that cannot be
- * stored is not an error. Until the operator has chosen, it is open at 1280px and wider and
- * closed below.
+ * stored is not an error. Until the operator has chosen, it is CLOSED at every width (HOW-159,
+ * DESIGN.md The window: "the details drawer starts closed"; it used to start open from 1280px).
  */
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
@@ -51,8 +51,6 @@ import { Kbd } from "./kbd";
 import { ScrollPane } from "./scroll-pane";
 import { Tooltip } from "./tooltip";
 
-/** DESIGN.md Layout: the drawer starts closed below this width */
-export const DRAWER_OPEN_FROM = 1280;
 /** a resizable drawer's stops: never narrower than this, never more than this share of the room */
 export const DRAWER_MIN = 280;
 export const DRAWER_MAX_SHARE = 0.5;
@@ -68,7 +66,7 @@ export interface DrawerState {
 export function useDrawer(key: string): DrawerState {
   const storeKey = `${key}.open`;
   const [open, setOpenState] = useState(() =>
-    readStored(storeKey, typeof window !== "undefined" && window.innerWidth >= DRAWER_OPEN_FROM, (raw) => (raw === "1" ? true : raw === "0" ? false : null)),
+    readStored(storeKey, false, (raw) => (raw === "1" ? true : raw === "0" ? false : null)),
   );
   const setOpen = useCallback((v: boolean) => {
     setOpenState(v);

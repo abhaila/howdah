@@ -295,4 +295,4 @@ Claude or Codex limits are reached: use run-level harness/model overrides, or co
 
 Howdah is released under the [MIT License](LICENSE).
 
-Third-party material bundled in this repository keeps its own licence: the DM Sans and DM Mono fonts are under the SIL Open Font License 1.1 ([`web/public/fonts/OFL.txt`](web/public/fonts/OFL.txt)), and the files copied from shadcn/ui are under the MIT License. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each one with its notice.
+Third-party material bundled in this repository keeps its own licence: the Atkinson Hyperlegible Next and DM Mono fonts are under the SIL Open Font License 1.1 ([`web/public/fonts/OFL.txt`](web/public/fonts/OFL.txt)), and the files copied from shadcn/ui are under the MIT License. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists each one with its notice.

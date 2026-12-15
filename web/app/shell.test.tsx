@@ -82,10 +82,14 @@ describe("the rail", () => {
   test("every item is a named link with its key printed, and labels cannot wrap", async () => {
     const el = await at("/dev/components");
     const items = [...el.querySelectorAll("nav a.nav")] as HTMLAnchorElement[];
-    expect(items.map((a) => a.getAttribute("aria-label"))).toEqual(["Runs", "Needs you", "New run", "Features", "Graphs", "Prompts", "Proposals", "Settings"]);
-    expect(items.map((a) => a.getAttribute("href"))).toEqual(["/", "/attention", "/new", "/features", "/graphs", "/prompts", "/proposals", "/settings"]);
+    // HOW-159 (DESIGN.md The window): Runs, Needs you, Features and Graphs, with Settings at the foot
+    expect(items.map((a) => a.getAttribute("aria-label"))).toEqual(["Runs", "Needs you", "Features", "Graphs", "Settings"]);
+    expect(items.map((a) => a.getAttribute("href"))).toEqual(["/", "/attention", "/features", "/graphs", "/settings"]);
     expect([...items[0]!.querySelectorAll("kbd")].map((k) => k.textContent)).toEqual(["G", "R"]);
-    expect([...items[2]!.querySelectorAll("kbd")].map((k) => k.textContent)).toEqual(["C"]);
+    // Settings sits below the spacer, at the rail's foot
+    const spacer = el.querySelector("nav .spacer")!;
+    expect(spacer.compareDocumentPosition(items[3]!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(spacer.compareDocumentPosition(items[4]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const css = await Bun.file(new URL("../public/howdah.css", import.meta.url)).text();
     expect(css.match(/\.sidebar a\.nav\s*\{([^}]*)\}/)?.[1] ?? "").toContain("white-space: nowrap");
   });
@@ -103,9 +107,10 @@ describe("the rail", () => {
     const badges = [...needs.querySelectorAll(".nav-badge")];
     expect(badges.map((b) => [b.textContent, b.classList.contains("quiet")])).toEqual([["2", false], ["1", true]]);
     // a pending proposal can wait: it is a plain count, never the alarm colour
-    const proposals = el.querySelector('nav a[href="/proposals"]') as HTMLAnchorElement;
-    expect(proposals.getAttribute("aria-label")).toBe("Proposals, 1 pending");
-    expect(proposals.querySelector(".nav-badge")!.classList.contains("quiet")).toBe(true);
+    // HOW-159: Proposals left the rail, and its count rides on Settings so the number is not lost
+    const settings = el.querySelector('nav a[href="/settings"]') as HTMLAnchorElement;
+    expect(settings.getAttribute("aria-label")).toBe("Settings, 1 proposal pending");
+    expect(settings.querySelector(".nav-badge")!.classList.contains("quiet")).toBe(true);
   });
 
   test("the foot offers the palette, and there is a skip link to the content", async () => {

@@ -996,9 +996,9 @@ Break one of these and the design stops working, so check them before changing t
   and save") covers every `permission` advice by construction.
 
 - **The run report is derived, and the agent contributes data, not HTML (HOW-78).** A run's
-  central home is three tabs — Plan (the plan + its acceptance contract; a comment is a steer
-  to a live steerable turn, else a jump back to `implementation.plan` carrying it), Build (the
-  transcript) and Report. The report is ONE self-contained HTML page, laid out as a system map
+  central home is its tab strip — Plan (the plan + its acceptance contract; a comment is a steer
+  to a live steerable turn, else a jump back to `implementation.plan` carrying it), Chat (the
+  transcript; it was labelled Build until HOW-159) and Report, with Build (the step list). The report is ONE self-contained HTML page, laid out as a system map
   OF THE CHANGE — request path on the left, lanes of new/changed/reused/external components in
   the centre with a token that plays the flow, "What it does" / "How it's built" per component on
   the right, then a worked example and the folded run history; evidence and plan collapse below
@@ -1146,7 +1146,7 @@ Break one of these and the design stops working, so check them before changing t
 | `engine/` | `run.ts` (loop, routing, pinning, effects, attribution), `replay.ts`, `reconcile.ts` (git probes + worktree fingerprint), `attention.ts`, `control.ts` (replies, decisions, runner lock), `slice-decision.ts`, `slice-map.ts`, `executors/` (HOW-57 adds `await.ts` `runs:await`, `restack.ts` `git:restack` and the leaf `git.ts`; HOW-117 adds `qa.ts` — `qa:replay` and the browser step's wrapper — over `qa-lock.ts`, `preview.ts` and `qa-browser-mcp.ts`) |
 | `cli/` | `main.ts` verbs, `new-graph.ts` scaffolder (writes into `$HOWDAH_HOME`) |
 | `config/` | `config.json` workspaces + settings, `tuning.json` overlay, GitHub repo registration |
-| `web/` | Bun server (read model + reply/launch/control writes, SSE), `derive.ts` read model, `draft.ts` (HOW-65: a draft-graph run's draft, its Save, and the builder's provenance rule), `swarm.ts` (HOW-146: the step-to-stage table, the rule for how a run ended, and the replay fold behind `GET /api/swarm/replay` — `deriveSummary` puts `stage` and `ending` on every run summary through it), `copilot.ts` (HOW-126: the co-pilot's read model and `pressCopilot`), `feature.ts` (HOW-114: `$HOWDAH_HOME/features/<id>/` — the feature log, gzipped scenes and images stored once by hash, every decided write under the log lock, and `/api/features`), `/panel` in `app/panel/` (HOW-148: `main.tsx` the page, `bridge.ts` the three messages to the Mac app, `shown.ts` the shown/acknowledge rule) over the swarm in `app/swarm/` (`engine.ts` pure, `replay.ts` the replay as its input, `field.tsx` the canvas), Features screens in `app/screens/features.tsx` + `feature.tsx` with their parts in `app/feature/` (the canvas host and its loader, autosave, the glyph overlay, the Plan and Build panels), React app in `app/`: `main.tsx` is the shell/nav/router only, screens in `app/screens/` (HOW-65 adds `draft-review.tsx`, `/runs/:id/draft`), run-detail panes in `app/run/` (`draft.tsx` is the draft card and the list the review page shares; Chat is the default: `run/chat.tsx` folds the run into one conversation and carries the standing ask inline, HOW-25; HOW-27 made it ONE scrolling transcript with the composer permanently at its foot — the Transcript/Ask tab split is gone, not moved, and the composer asks the read-only route and never replies to the agent, because one box that silently changes target on whether the run is parked is a box that sends the wrong one), builder in `app/builder/` (HOW-24: `canvas.tsx` + `node-card.tsx` + `edge.tsx` + `palette.tsx` + `properties.tsx`, with `step-form.tsx`/`branching.tsx`/`fields.tsx` as the panel bodies and `routing.ts` choosing each wire's sides, lanes and caption), the read-only graph in `app/graph-dag.tsx` (HOW-68: a React Flow viewport over cards and wires it draws itself — the run's Graph tab, the Graphs screen, the draft review) laid out by `app/lib/dag-layout.ts` (dagre, the only file that imports it), primitives in `app/components/ui/`, helpers in `app/lib/` (`layout.ts` is the builder's placement, `timeline.ts` the poll fold) |
+| `web/` | Bun server (read model + reply/launch/control writes, SSE), `derive.ts` read model, `draft.ts` (HOW-65: a draft-graph run's draft, its Save, and the builder's provenance rule), `stages.ts` (HOW-159: the step-to-stage table, node-free so the browser reads it too), `swarm.ts` (HOW-146: re-exports that table, the rule for how a run ended, and the replay fold behind `GET /api/swarm/replay` — `deriveSummary` puts `stage` and `ending` on every run summary through it), `copilot.ts` (HOW-126: the co-pilot's read model and `pressCopilot`), `feature.ts` (HOW-114: `$HOWDAH_HOME/features/<id>/` — the feature log, gzipped scenes and images stored once by hash, every decided write under the log lock, and `/api/features`), `/panel` in `app/panel/` (HOW-148: `main.tsx` the page, `bridge.ts` the three messages to the Mac app, `shown.ts` the shown/acknowledge rule) over the swarm in `app/swarm/` (`engine.ts` pure, `replay.ts` the replay as its input, `field.tsx` the canvas), Features screens in `app/screens/features.tsx` + `feature.tsx` with their parts in `app/feature/` (the canvas host and its loader, autosave, the glyph overlay, the Plan and Build panels), React app in `app/`: `main.tsx` is the shell/nav/router only, screens in `app/screens/` (HOW-65 adds `draft-review.tsx`, `/runs/:id/draft`), run-detail panes in `app/run/` (`draft.tsx` is the draft card and the list the review page shares; Chat is the default: `run/chat.tsx` folds the run into one conversation and carries the standing ask inline, HOW-25; HOW-27 made it ONE scrolling transcript with the composer permanently at its foot — the Transcript/Ask tab split is gone, not moved, and the composer asks the read-only route and never replies to the agent, because one box that silently changes target on whether the run is parked is a box that sends the wrong one), builder in `app/builder/` (HOW-24: `canvas.tsx` + `node-card.tsx` + `edge.tsx` + `palette.tsx` + `properties.tsx`, with `step-form.tsx`/`branching.tsx`/`fields.tsx` as the panel bodies and `routing.ts` choosing each wire's sides, lanes and caption), the read-only graph in `app/graph-dag.tsx` (HOW-68: a React Flow viewport over cards and wires it draws itself — the run's Graph tab, the Graphs screen, the draft review) laid out by `app/lib/dag-layout.ts` (dagre, the only file that imports it), primitives in `app/components/ui/`, helpers in `app/lib/` (`layout.ts` is the builder's placement, `timeline.ts` the poll fold) |
 | `reviser/` | GEPA-method revision script, eval cases, generated proposals; `eval/ab.ts` the paired A/B, `eval/mine.ts` + `eval/scrub.ts` the golden set's miner and its privacy rules, `eval/split.ts` the held-out split, `eval/kappa.ts` judge–human agreement (HOW-100) |
 | `watchdog/` | out-of-process heartbeat/attention checker + launchd plist; `systemd.ts` (HOW-142: the Linux schedule — the two user units as a pure function, the install `howdah setup` runs, and doctor's `watchdog` row) |
 | `install/` | HOW-141, the installable binary: `assets.ts` (the one owner of repo-relative paths: `assetRoot`, `sourceRoot`, `selfCommand`, `internalCommand`, `buildInfo`), `pack.ts` (the embedded asset pack and its atomic unpack), `entry.ts` (the compile entry: unpack, then `__internal` helpers or the CLI), `build.ts` (bundle the viewer, write the pack, `bun build --compile` per target, tarballs + `checksums.txt`), `formula.ts` (the Homebrew formula, rendered per release), `npm/` (the `bunx howdah` launcher and its staging script) |
@@ -1299,7 +1299,7 @@ who it is for.** It wins over `tokens.css` when they disagree and supersedes `sh
 Design section. Its five rules are each held by something that fails:
 
 - **The alarm is said once.** Amber (`--attention*`) means a run is waiting on you and nothing
-  else: the status glyph, the nav count, and the one ask card at the foot of the Build
+  else: the status glyph, the nav count, and the one ask card at the foot of the Chat
   transcript. The card is written for a person — `core/park-summary.ts` `parkSummary()` derives
   a label, a one-sentence title and a hint from the park's CODE (never by parsing the reason),
   and the same summary feeds the Runs list, the inbox and the notification; the engine's own
@@ -1312,8 +1312,9 @@ Design section. Its five rules are each held by something that fails:
   while it overflows. `overflow: hidden` is for corners, never layout. List + detail is ONE
   split (`components/ui/panel.tsx` `SplitView`, with `DetailPanel` and `useListKeys`): each side
   its own scroller, Esc closes the detail, and under 1100px of pane the detail REPLACES the
-  list — a selection made outside the list (a step picked in Build) asks for the detail through
-  `openRequest`. Details is a `Drawer`: non-modal, in the layout, `⌘I`, remembered, and
+  list — a selection made outside the list (a step picked in Chat) asks for the detail through
+  `openRequest`. Details is a `Drawer`: non-modal, in the layout, `⌘I`, remembered, CLOSED until
+  the operator opens it (HOW-159), and
   resizable from its edge (a real `separator`: pointer or arrows, 280px to half the room,
   remembered; a width kept from a wider window is clamped at render, and a drag or an arrow
   starts from the width on screen). It leads with the run's pull request, which is also a chip
@@ -1323,15 +1324,38 @@ Design section. Its five rules are each held by something that fails:
   Plan pane is one scroller around an 880px column, with the acceptance contract and the
   answer box beside it, sticky, once the PANE is 1160px wide.
 - **One voice.** Atkinson Hyperlegible Next for everything read (DESIGN.md, decided 2026-12-15
-  for the Mac window; the viewer moves to it with HOW-154 — until then it is DM Sans), DM Mono
-  only for what you would paste; six sizes (13/14/15/18/22/28), nothing under 13px, no
-  uppercase labels. `web/public/tokens.css` is the
+  for the Mac window; the viewer has been on it since HOW-159, upright only, so an italic is
+  synthesised), DM Mono only for what you would paste; six sizes (13/14/15/18/22/28), nothing
+  under 13px, no uppercase labels. `web/public/tokens.css` is the
   single token source — every colour one `light-dark()` pair, the ONLY place a hex or a
   `font-size: Npx` may appear, fonts bundled under `web/public/fonts/` — and `app/globals.css`
-  re-exports it to Tailwind. `app/tokens.test.ts` proves each text token is 4.5:1 on each
-  ground in both themes, that `--fg-disabled` is readable (≥3:1) yet still reads as off, and
-  that the scale is those six sizes. The theme is `color-scheme` on `:root[data-theme]`, so
+  re-exports it to Tailwind. The ONE colour that is not a pair is `--night`, the ground of every
+  live surface (the well, the live strip), the same in both themes; what sits on it sets
+  `color-scheme: dark`. `app/tokens.test.ts` proves each text token is 4.5:1 on each
+  ground in both themes (and the dark halves on `--night`), that `--fg-disabled` is readable
+  (≥3:1) yet still reads as off, and that the scale is those six sizes. The theme is `color-scheme` on `:root[data-theme]`, so
   Tailwind's `dark:` variant is refused (it follows the OS, not the toggle).
+- **Quiet density, and the window's vocabulary on every screen (HOW-159, DESIGN.md Chrome and
+  The window).** A RUN row is status, name and time, 46px, with content 32px in from the pane's
+  edge (`screens/frame.tsx`: the 60px header, `px-8`); what left the columns — the sentence, the
+  stage, graph, run id, feature, PR and cost — is the row's detail (`screens/runs.tsx`
+  `rowDetail`), opened by a resting pointer or the row's keyboard focus, and the filter still
+  searches all of it. An asking row's time reads "asks · 12m" in amber. A run shows four tabs —
+  Chat (value `chat`, the transcript), Plan, Build (value `steps`, the step list), Report — and
+  Context, Logs and Graph under More (`Tabs` `more`); the number keys are still 1–7 in that
+  order. The rail is Runs, Needs you, Features, Graphs, with Settings at its foot; Prompts and
+  Proposals are reached from Settings, the palette and `g p` / `g o`, and New run is Runs' own
+  primary action. THE LIVE STRIP (`swarm/live-strip.tsx`) is the swarm field's `strip` variant
+  in one row on `--night`, in the header of every screen but Runs: its provider is mounted once
+  by the shell and fetches nothing on Runs or while the strip is switched off (a browser
+  preference in Settings, `howdah.strip`, never config.json), and it renders nothing while no
+  run is live. THE STAGE TRACK (`run/stage-track.tsx`) sits under a run's header and draws the
+  summary's own `stage` and `ending`: passed stops in `--primary`, the current one amber and
+  breathing ONLY while the run is needs-input (the run screen's one loop, off under reduced
+  motion). STAGE DIVIDERS in Chat (`run/chat.tsx` `withStages`) mark where the run entered a
+  stage, through `web/stages.ts` — the stage table, moved out of `web/swarm.ts` (which
+  re-exports it) because that module imports `deriveStatus` and cannot go into the browser
+  bundle. Amber on a row's time, the track's head and a divider's mark all mean the one thing.
 - **Keyboard first.** `app/lib/shortcuts.ts` is the ONE registry: a screen registers with
   `useShortcuts`, and the `?` sheet and the ⌘K palette are rendered from it, so a shortcut
   cannot exist unlisted. Single keys are ignored in a text field and can be turned off.
@@ -1341,7 +1365,7 @@ Design section. Its five rules are each held by something that fails:
   was registered with. Lists move with J/K (`lib/list-nav.ts`), and a list is ONE tab stop — a
   roving tabindex there and in `useListKeys` — inside real `list`/`listitem` markup on Runs and
   Needs you. A tab strip has a name (`label`) and, where it switches a pane, the pane is its
-  `tabpanel` (`tabPanelProps`). A poll folds to one row in the Details timeline AND in Steps
+  `tabpanel` (`tabPanelProps`). A poll folds to one row in the Details timeline AND in Build
   (`lib/timeline.ts` `foldTimeline`); the fold is a row J/K walk over, not a step they select.
   The Logs list is windowed (fixed 28px rows; the selected row is always in the DOM because
   J/K focus it), so the browser's find-in-page sees only rendered rows there — its own search
@@ -1387,7 +1411,7 @@ refused, and so is a SECOND primitives library: `css-contract.test.ts` asserts t
 `@radix-ui/`, `@headlessui/` or `@ariakit/` package is installed. HOW-68 added the rest of what
 DESIGN.md names — `Drawer`, `CommandPalette`, `ShortcutSheet`, `Kbd`, `Truncate`, `Toolbar`
 (one row that never wraps; what does not fit goes behind a `Menu`), `KeyValue`, `ScrollPane`,
-`SectionLabel` (12px/600, the one section-label style) — and `/dev/components`
+`SectionLabel` (13px/600, the one section-label style) — and `/dev/components`
 (`screens/gallery.tsx`) renders every primitive in every state. Every control has hover,
 focus-visible (a 2px `--ring` outline), active, disabled and, where it can wait, `loading`; a
 target is at least 24px. `Button`'s disabled look hangs on `data-off`, not `:disabled`, because

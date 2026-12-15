@@ -100,8 +100,9 @@ P('\n## REQUESTS THAT LEFT 127.0.0.1')
 P('- none' if not off else '\n'.join(f'- {u}' for u in off[:20]))
 
 # ---- the gate -------------------------------------------------------------------------------
-SIZES={'12px','13px','14px','16px','20px','28px'}
-FAMILIES={'DM Sans','DM Mono'}
+# HOW-159: the window's scale and face (DESIGN.md Type)
+SIZES={'13px','14px','15px','18px','22px','28px'}
+FAMILIES={'Atkinson Hyperlegible Next','DM Mono'}
 def tally(pred):
     """(count, screens it was seen on)"""
     n=0; where=[]
@@ -113,8 +114,8 @@ try: step_failures=json.load(open('shots/failures.json'))
 except Exception: step_failures=[]
 doc_over=lambda v: 1 if (v['doc']['scrollH']>v['doc']['clientH']+2 or v['doc']['scrollW']>v['doc']['clientW']+2) else 0
 checks=[
- ('font sizes outside 12/13/14/16/20/28', tally(lambda v: sum(d['count'] for s,d in v['sizes'].items() if s not in SIZES))),
- ('families outside DM Sans / DM Mono', tally(lambda v: sum(d['count'] for f,d in v['fonts'].items() if f not in FAMILIES))),
+ ('font sizes outside 13/14/15/18/22/28', tally(lambda v: sum(d['count'] for s,d in v['sizes'].items() if s not in SIZES))),
+ ('families outside Atkinson Hyperlegible Next / DM Mono', tally(lambda v: sum(d['count'] for f,d in v['fonts'].items() if f not in FAMILIES))),
  ('raw truncation (ellipsis with no way to read it)', tally(lambda v: sum(1 for t in v['truncated'] if not t['escape']))),
  ('targets under 24px', tally(lambda v: len(v['small']))),
  ('focus stops with no ring', tally(lambda v: len(v['focus']['unringed']) if v.get('focus') else 0)),

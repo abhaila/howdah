@@ -4,7 +4,7 @@
  * It replaces the uppercase, letter-spaced micro-label the app used for this job in a dozen
  * places (`.rail h2`, `.pp-label`, `.act-label`, the palette title…), each at its own size and
  * tracking. DESIGN.md: "hierarchy comes from weight and these steps, not from uppercase or
- * letter-spacing — a section label is 12px/600 in --fg-muted". That sentence is this
+ * letter-spacing — a section label is 13px/600 in --fg-muted". That sentence is this
  * component, so the next one cannot be spelled a thirteenth way.
  *
  * `as` picks the element because a label over a section is usually a heading (`h2`/`h3`) and

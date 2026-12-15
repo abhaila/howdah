@@ -17,10 +17,11 @@ import "./globals.css";
 import "@xyflow/react/dist/style.css";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Rows3, Plus, Workflow, Shapes, Settings as SettingsIcon, Library, FileDiff, BellRing, Sun, Moon, Monitor, Search, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Rows3, Workflow, Shapes, Settings as SettingsIcon, BellRing, Sun, Moon, Monitor, Search, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import type { ProposalView } from "../../prompts/proposals";
 import type { InboxItem } from "../../engine/attention-inbox";
 import type { ReadyItem } from "../draft";
+import { LiveStripProvider } from "./swarm/live-strip";
 import { PROPOSALS_CHANGED } from "@/lib/types";
 import { getJSON, installApiToken } from "@/lib/net";
 import { navigate } from "@/lib/nav";
@@ -88,7 +89,7 @@ const SKIP_LINK_LOOK = buttonVariants({ variant: "outline", size: "sm" });
 const RAIL_AUTO_COLLAPSE = "(max-width: 1099px)";
 
 /**
- * One item in the rail. It is a real link (middle-click and copy-link work) and a 32px target.
+ * One item in the rail. It is a real link (middle-click and copy-link work) and a 36px target.
  *
  * Its trailing slot holds ONE thing: a count when there is one, else the key that goes there.
  * The count wins because it is news and the key is a hint — and the two together are what
@@ -282,25 +283,28 @@ export function App() {
 
   return (
     <ToastProvider>
+      {/* HOW-159: the live strip's rows, loaded once for every header; nothing is fetched on Runs, which has the well */}
+      <LiveStripProvider active={!isRuns}>
       <div className="shell" data-nav={collapsed ? "rail" : "full"}>
         <a className={`${SKIP_LINK_LOOK} skip-link`} href="#main">Skip to content</a>
         <nav className="sidebar" aria-label="Primary">
           <a className="mark-btn" href="/" aria-label="Howdah — runs"><Mark className="mark" /><span className="wordmark">Howdah</span></a>
-          <NavItem href="/" icon={<Rows3 size={15} />} label="Runs" keys="g r" active={isRuns || !!runMatch || !!draftMatch} collapsed={collapsed} />
+          {/* HOW-159 (DESIGN.md The window): the window's sidebar — Runs, Needs you, Features and
+              Graphs, with Settings at its foot. New run is Runs' own primary action (and `c`);
+              Prompts and Proposals are reached from Settings, the palette and `g p` / `g o`, and
+              the pending-proposals count rides on Settings so that number is not lost. */}
+          <NavItem href="/" icon={<Rows3 size={17} />} label="Runs" keys="g r" active={isRuns || !!runMatch || !!draftMatch || isNew} collapsed={collapsed} />
           <NavItem
-            href="/attention" icon={<BellRing size={15} />} label="Needs you" keys="g n" active={isAttention} collapsed={collapsed}
+            href="/attention" icon={<BellRing size={17} />} label="Needs you" keys="g n" active={isAttention} collapsed={collapsed}
             counts={[{ n: waiting, what: "waiting on you" }, { n: ready, what: "ready to review", quiet: true }]}
           />
-          <NavItem href="/new" icon={<Plus size={15} />} label="New run" keys="c" active={isNew} collapsed={collapsed} />
-          <NavItem href="/features" icon={<Shapes size={15} />} label="Features" keys="g f" active={isFeatures || featureId !== null} collapsed={collapsed} />
-          <NavItem href="/graphs" icon={<Workflow size={15} />} label="Graphs" keys="g g" active={isGraphs || !!buildMatch} collapsed={collapsed} />
-          <NavItem href="/prompts" icon={<Library size={15} />} label="Prompts" keys="g p" active={!!promptMatch} collapsed={collapsed} />
-          <NavItem
-            href="/proposals" icon={<FileDiff size={15} />} label="Proposals" keys="g o" active={!!proposalMatch} collapsed={collapsed}
-            counts={[{ n: pending, what: "pending", quiet: true }]}
-          />
-          <NavItem href="/settings" icon={<SettingsIcon size={15} />} label="Settings" keys="g s" active={isSettings} collapsed={collapsed} />
+          <NavItem href="/features" icon={<Shapes size={17} />} label="Features" keys="g f" active={isFeatures || featureId !== null} collapsed={collapsed} />
+          <NavItem href="/graphs" icon={<Workflow size={17} />} label="Graphs" keys="g g" active={isGraphs || !!buildMatch} collapsed={collapsed} />
           <div className="spacer" />
+          <NavItem
+            href="/settings" icon={<SettingsIcon size={17} />} label="Settings" keys="g s" active={isSettings || !!promptMatch || !!proposalMatch} collapsed={collapsed}
+            counts={[{ n: pending, what: pending === 1 ? "proposal pending" : "proposals pending", quiet: true }]}
+          />
           <div className="nav-footer">
             <Tooltip className="nav-tip" disabled={!collapsed} side="right" align="center" content={<span className="inline-flex items-center gap-2">Commands <Kbd keys="mod+k" /></span>}>
               <Button variant="ghost" className="nav-cmd" aria-label="Commands" aria-haspopup="dialog" onClick={() => setPaletteOpen(true)}>
@@ -341,6 +345,7 @@ export function App() {
         <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
         <ShortcutSheet open={sheetOpen} onClose={() => setSheetOpen(false)} />
       </div>
+      </LiveStripProvider>
     </ToastProvider>
   );
 }

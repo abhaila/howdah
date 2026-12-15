@@ -83,6 +83,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, tabPanelProps } from "@/components/ui/tabs";
 import { Toolbar } from "@/components/ui/toolbar";
 import { Tooltip } from "@/components/ui/tooltip";
+import { LiveStrip } from "../swarm/live-strip";
 import { Truncate } from "@/components/ui/truncate";
 import { useToast } from "@/components/ui/toast";
 import { approvalProblems, boundText, gapCounts, isTerminal, latestRevision, PICTURE_KINDS, pictureGaps, resolvePicture, type BoxRef, type Decision, type PhaseKind, type PictureGap, type PictureKind, type Scene } from "../../../core/feature";
@@ -913,11 +914,13 @@ export function FeaturePage({ id, Canvas = CanvasLoader }: { id: string; Canvas?
               </Tooltip>
             </span>
             {/* the name never collapses to nothing; inline, because howdah.css's unlayered `.run-head h1` sets min-width: 0 and no utility beats it */}
-            <h1 className="text-md font-medium" style={{ minWidth: "10ch" }}><Truncate>{view.state.name}</Truncate></h1>
+            <h1 className="text-xl font-semibold" style={{ minWidth: "10ch" }}><Truncate>{view.state.name}</Truncate></h1>
             {headStatus}
             {tab === "plan" && !closed && <SaveStatus state={save} onRetry={() => void autosave.current?.retry()} />}
             {waitingLink}
-            <Toolbar label="Feature actions" className="ml-auto">
+            {/* HOW-159: the live strip; it is the first thing to give way (howdah.css `.run-head-strip`) */}
+            <span className="run-head-strip"><LiveStrip /></span>
+            <Toolbar label="Feature actions" className="run-head-actions">
               {startRun}
               {questionButton}
               {primary}

@@ -18,12 +18,13 @@
  * Token NAMES are load-bearing: howdah.css and the React app consume them by name. Change a
  * value here, never a name, unless you are prepared to update every consumer.
  *
- * Type: DM Sans for everything read, DM Mono for what you would paste (ids, paths, commands,
- * code). Both are bundled under /fonts — no network request, so it reads the same offline.
+ * Type: Atkinson Hyperlegible Next for everything read (HOW-159; DM Sans until then), DM Mono
+ * for what you would paste (ids, paths, commands, code). Both are bundled under /fonts — no
+ * network request, so it reads the same offline. Only the upright Atkinson file is bundled, so
+ * an italic is the browser's synthesis.
  */
 
-@font-face { font-family: "DM Sans"; font-style: normal; font-weight: 100 1000; font-display: swap; src: url("/fonts/dm-sans.woff2") format("woff2"); }
-@font-face { font-family: "DM Sans"; font-style: italic; font-weight: 100 1000; font-display: swap; src: url("/fonts/dm-sans-italic.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-style: normal; font-weight: 200 800; font-display: swap; src: url("/fonts/atkinson-hyperlegible-next.woff2") format("woff2"); }
 @font-face { font-family: "DM Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/dm-mono-400.woff2") format("woff2"); }
 @font-face { font-family: "DM Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/dm-mono-500.woff2") format("woff2"); }
 
@@ -32,11 +33,12 @@
   color-scheme: light dark;
 
   /* type */
-  --font-display: "DM Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Atkinson Hyperlegible Next", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "DM Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   /*
-   * The type scale: SIX sizes, and nothing below 12px. The token names are the ten the app
+   * The type scale: SIX sizes, and nothing below 13px (HOW-159: 13 · 14 · 15 · 18 · 22 · 28,
+   * DESIGN.md's "fewer things at a larger size"; it was 12 · 13 · 14 · 16 · 20 · 28). The token names are the ten the app
    * grew up with (HOW-16 P3.12), kept so no consumer has to change; several now share a
    * value on purpose. Ten sizes between 9 and 17px, three of them half a pixel from a
    * neighbour, read as noise rather than hierarchy, and 87% of the text sat at 12px or less.
@@ -45,16 +47,16 @@
    * globals.css re-exports these into Tailwind's `--text-*` namespace, so `text-base` in a
    * component and `var(--type-base)` in howdah.css are the SAME number.
    */
-  --type-3xs: 12px;   /* the floor */
-  --type-2xs: 12px;
-  --type-xs: 12px;    /* timestamps, counts, labels */
-  --type-code: 12px;  /* dense machine text: ids, paths, tool output */
-  --type-sm: 13px;    /* rows, secondary prose */
-  --type-base: 13px;  /* controls: buttons, inputs, tabs */
-  --type-body: 14px;  /* body copy */
-  --type-md: 14px;    /* card titles, prose in the transcript */
-  --type-lg: 16px;    /* run name, screen heading */
-  --type-xl: 20px;    /* section heading */
+  --type-3xs: 13px;   /* the floor */
+  --type-2xs: 13px;
+  --type-xs: 13px;    /* timestamps, ids, section labels */
+  --type-code: 13px;  /* dense machine text: ids, paths, tool output */
+  --type-sm: 14px;    /* rows, secondary prose */
+  --type-base: 14px;  /* controls: buttons, inputs, tabs */
+  --type-body: 15px;  /* body copy */
+  --type-md: 15px;    /* card titles, prose in the transcript */
+  --type-lg: 18px;    /* headings, the ask's question */
+  --type-xl: 22px;    /* screen title, run name */
   --type-2xl: 28px;   /* page title (rare) */
 
   /* ground and ink */
@@ -70,6 +72,16 @@
   --fg-disabled: light-dark(#7C8098, #6E728E);
   --border: light-dark(#D9DCEA, #262838);
   --border-strong: light-dark(#BBC0D8, #393C52);
+
+  /*
+   * HOW-159 — the ground of every live surface (DESIGN.md: "the same value in both themes: the
+   * well on Runs, the live strip … It is the only token that does not change with the theme,
+   * because it is the one place that is always the same picture. Nothing that is not live sits
+   * on it."). A plain hex on purpose: the ONE colour here that is not a `light-dark()` pair.
+   * What sits on it sets `color-scheme: dark`, so every other token reads its dark half there
+   * (tokens.test.ts proves those halves against this ground).
+   */
+  --night: #0D0E14;
 
   /* the accent: what you press, and where you are */
   --primary: light-dark(#4347C9, #A5A8FF);

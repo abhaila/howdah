@@ -114,6 +114,17 @@ describe("tokens.css type", () => {
     expect(night).toMatch(/^#[0-9a-fA-F]{6}$/);
   });
 
+  // HOW-159: the well and the strip set `color-scheme: dark` on `--night`, so what is read there is
+  // each token's DARK half, in both themes.
+  test("--night is one colour, not a pair, and the dark half of what sits on it clears 4.5:1", () => {
+    const night = /--night:\s*#([0-9a-fA-F]{6});/.exec(css)?.[1];
+    expect(night, "--night is a six-digit hex").toBeDefined();
+    expect(lightDarkPair(css, "--night")).toBeNull();
+    for (const token of ["fg", "fg-muted", "attention", "status-running"]) {
+      expect(contrast(pair(token)[1], night!), `--${token} (dark) on --night`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   test("fonts are bundled: no stylesheet or font is fetched from another origin", () => {
     expect(css).not.toMatch(/https?:\/\//);
     const html = readFileSync(join(import.meta.dir, "../public/index.html"), "utf8");

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { RunBoardRow } from "../board";
-import { RunsList, groupCount, groupRuns, waitingNotes } from "./screens/runs";
+import { RunsList, groupCount, groupRuns, rowDetail, waitingNotes } from "./screens/runs";
 import { matchesFilter, prChip, runAge, runLine } from "./lib/board";
 import { installShortcuts, resetShortcutsForTest } from "./lib/shortcuts";
 
@@ -86,34 +86,32 @@ describe("groupRuns", () => {
 });
 
 /**
- * HOW-68 redrew the row: status glyph · name · WHAT IT IS WAITING FOR OR DOING · age · cost.
- * The assertions below used to read the old `.bv-*` columns ("waiting 12m", "active 14s ago",
- * "3 commits", a `PR merged` chip) and a `.home-strip`; they now read the new columns by
- * `data-col`, because the facts moved — a waiting row says its QUESTION where it said only how
- * long it had waited, and the vital signs are one sentence instead of four fixed cells.
+ * HOW-159 made the row quiet (DESIGN.md Chrome): status glyph · name · time. What HOW-68's row
+ * said in its third column, and the PR chip, the cost and the feature under the name, did not
+ * go — they are the row's DETAIL (`rowDetail`), which opens while the pointer rests on the row
+ * or the row has keyboard focus. So the facts are asserted on `rowDetail`, the pure function
+ * the detail is drawn from, and the DOM is asserted to hold three columns and nothing else.
  */
 const col = (rowEl: Element, name: string) => rowEl.querySelector(`[data-col="${name}"]`)!;
-/** a cell's words; the PR chip rides inside the line's cell and is read on its own */
-const text = (rowEl: Element, name: string) => {
-  const cell = col(rowEl, name).cloneNode(true) as Element;
-  if (name === "line") cell.querySelector('[data-col="pr"]')?.remove();
-  return cell.textContent!.replace(/\s+/g, " ").trim();
-};
+const text = (rowEl: Element, name: string) => col(rowEl, name).textContent!.replace(/\s+/g, " ").trim();
+const said = (r: RunBoardRow) => rowDetail(r, NOW).line.parts.map((p) => p.value).join(" ");
+const fact = (r: RunBoardRow, label: string) => rowDetail(r, NOW).facts.find((f) => f.label === label)?.value;
 
 describe("a run that is part of a feature (HOW-122)", () => {
-  test("its row names the feature as secondary text under its own name; others have none", async () => {
-    serve([
-      row({ id: "for-feature", status: "running", name: "Fix the totals", feature: { id: "checkout-abc123", boxes: ["api"], name: "Checkout redesign" } }),
-      row({ id: "nameless", status: "running", feature: { id: "gone-feature-1", boxes: [], name: null } }),
-      row({ id: "plain", status: "running" }),
-    ]);
+  test("its row's detail names the feature (HOW-159: no longer a line under the name); others have none", async () => {
+    const forFeature = row({ id: "for-feature", status: "running", name: "Fix the totals", feature: { id: "checkout-abc123", boxes: ["api"], name: "Checkout redesign" } });
+    const nameless = row({ id: "nameless", status: "running", feature: { id: "gone-feature-1", boxes: [], name: null } });
+    const plain = row({ id: "plain", status: "running" });
+    expect(fact(forFeature, "Feature")).toBe("Checkout redesign");
+    expect(fact(nameless, "Feature")).toBe("gone-feature-1");
+    expect(fact(plain, "Feature")).toBeUndefined();
+    serve([forFeature, nameless, plain]);
     const el = await mount();
-    const rowOf = (id: string) => el.querySelector(`a[data-nav-row="${id}"]`)!;
-    const feature = rowOf("for-feature").querySelector('[data-col="feature"]')!;
-    expect(feature.textContent).toBe("Checkout redesign");
-    expect(feature.closest('[data-col="name"]')!.textContent).toContain("Fix the totals");
-    expect(rowOf("nameless").querySelector('[data-col="feature"]')!.textContent).toBe("gone-feature-1");
-    expect(rowOf("plain").querySelector('[data-col="feature"]')).toBeNull();
+    const shown = el.querySelector('a[data-nav-row="for-feature"]')!;
+    expect(text(shown, "name")).toBe("Fix the totals");
+    expect(shown.querySelector('[data-col="feature"]')).toBeNull();
+    // and the filter still finds the run by its feature
+    expect(matchesFilter(forFeature, "checkout")).toBe(true);
   });
 });
 
@@ -133,52 +131,72 @@ describe("the board", () => {
     ]);
   });
 
-  test("a running row: its step, how long on it, last activity and commits in one line; cost marked as a floor", async () => {
+  test("HOW-159: a row is status, name and time — three columns and nothing else", async () => {
     serve(RUNS);
     const el = await mount();
+    for (const r of el.querySelectorAll("a[data-nav-row]")) {
+      expect([...r.querySelectorAll("[data-col]")].map((c) => c.getAttribute("data-col"))).toEqual(["name", "time"]);
+      expect(r.querySelectorAll("svg.status-glyph")).toHaveLength(1);
+      expect(r.className).toContain("min-h-[46px]");
+    }
     const live = el.querySelector('a[href="/run/live"]')!;
-    expect(text(live, "line")).toBe("implementation.implement · 27m on this step · active 14s ago · 3 commits");
-    expect(col(live, "line").querySelector(".font-mono")!.textContent!.trim()).toBe("implementation.implement"); // the step id is the only mono in the row
-    expect(text(live, "cost")).toBe("≥$1.95");
-    expect(text(live, "age")).toBe("1h 00m"); // how long the run has been going
+    expect(text(live, "name")).toBe("live");
+    expect(text(live, "time")).toBe("1h 00m"); // how long the run has been going
+    expect(text(el.querySelector('a[href="/run/fresh-done"]')!, "time")).toBe("1s ago");
   });
 
-  test("a parked row says WHAT it is waiting for, and for how long; a finished one its outcome, PR and full cost", async () => {
-    serve([
-      row({ id: "asking", status: "needs-input", waiting_since: iso(12 * 60_000), current: { node: "plan", visit: 1, since: iso(20 * 60_000) }, needs_input_reason: "five sentences and a CLI command", park: { code: "acceptance-unmet", node: "plan", visit: 1, ask: null } }),
-      RUNS[3]!,
-    ]);
+  test("a running row's detail: its step, how long on it, last activity and commits in one line; cost marked as a floor", () => {
+    const live = RUNS[1]!;
+    expect(said(live)).toBe("implementation.implement · 27m on this step · active 14s ago · 3 commits");
+    expect(rowDetail(live, NOW).line.parts.filter((p) => p.kind === "mono").map((p) => p.value)).toEqual(["implementation.implement"]);
+    expect(fact(live, "Cost")).toBe("at least $1.95");
+    expect(fact(live, "Stage")).toBe("build");
+    expect(fact(live, "Graph")).toBe("implement-ticket");
+    expect(fact(live, "Run")).toBe("live");
+  });
+
+  test("a parked row's time says it asks, and for how long; its detail says WHAT it is waiting for; a finished one its outcome, PR and full cost", async () => {
+    const asking = row({ id: "asking", status: "needs-input", waiting_since: iso(12 * 60_000), current: { node: "plan", visit: 1, since: iso(20 * 60_000) }, needs_input_reason: "five sentences and a CLI command", park: { code: "acceptance-unmet", node: "plan", visit: 1, ask: null } });
+    serve([asking, RUNS[3]!]);
     const el = await mount();
-    const asking = el.querySelector('a[href="/run/asking"]')!;
-    expect(text(asking, "line")).toBe("Publish? Some acceptance criteria are not proven.");
-    expect(col(asking, "line").querySelector(".font-semibold")!.textContent!.trim()).toBe("Publish?"); // the bold label marks the row
-    expect(text(asking, "age")).toBe("12m");
-    const done = el.querySelector('a[href="/run/fresh-done"]')!;
-    expect(text(done, "line")).toBe("Merged");
-    expect(text(done, "pr")).toBe("PR"); // the row already said "Merged"
-    expect(text(done, "cost")).toBe("$0.42");
+    expect(text(el.querySelector('a[href="/run/asking"]')!, "time")).toBe("asks · 12m");
+    expect(said(asking)).toBe("Publish? Some acceptance criteria are not proven.");
+    expect(rowDetail(asking, NOW).line.parts[0]).toEqual({ kind: "strong", value: "Publish?" });
+    const done = RUNS[3]!;
+    expect(said(done)).toBe("Merged");
+    expect(fact(done, "Pull request")).toBe("merged");
+    expect(fact(done, "Cost")).toBe("$0.42");
   });
 
-  test("THE ALARM IS SAID ONCE: a waiting row is marked by its glyph and bold label — no tint, no stripe, no amber text", async () => {
+  test("THE ALARM IS SAID ONCE PER ROW: a waiting row is its amber glyph and its amber time — no tint, no stripe; no other row is amber", async () => {
     serve(RUNS);
     const el = await mount();
     const asking = el.querySelector('a[href="/run/asking"]')!;
     expect(asking.getAttribute("data-needs-input")).toBe("true"); // the fact, without the paint
-    expect(asking.outerHTML.replace(/<svg[\s\S]*?<\/svg>/g, "")).not.toContain("attention");
     expect(asking.querySelector("svg.status-glyph")!.getAttribute("data-shape")).toBe("triangle");
+    const time = col(asking, "time");
+    expect(time.getAttribute("data-asking")).toBe("true");
+    expect(time.className).toContain("--attention");
+    expect(time.className).toContain("font-semibold");
+    // the row itself and its name carry no amber: the time and the glyph are the whole of it
+    expect(asking.className).not.toContain("attention");
+    expect(col(asking, "name").outerHTML).not.toContain("attention");
+    for (const id of ["live", "fresh-done", "old-done"]) {
+      expect(el.querySelector(`a[href="/run/${id}"]`)!.outerHTML.replace(/<svg[\s\S]*?<\/svg>/g, "")).not.toContain("attention");
+    }
   });
 
-  test("a cost that is entirely unreported says so instead of '≥$0.00'", async () => {
-    serve([row({ id: "codex", status: "done", outcome: "success", cost_usd: 0, cost_partial: true })]);
-    const el = await mount();
-    expect(text(el, "cost")).toBe("unknown");
+  test("a cost that is entirely unreported says so instead of '≥$0.00'", () => {
+    expect(fact(row({ id: "codex", status: "done", outcome: "success", cost_usd: 0, cost_partial: true }), "Cost")).toBe("not reported yet");
+    expect(fact(row({ id: "free", status: "done", outcome: "success", cost_usd: 0 }), "Cost")).toBeUndefined();
   });
 
-  test("a running row that has gone quiet says so in words — it no longer turns amber", async () => {
-    serve([row({ id: "quiet", status: "running", current: { node: "b", visit: 1, since: iso(3_600_000) }, last_activity_at: iso(6 * 60_000) })]);
+  test("a running row that has gone quiet says so in words, in its detail — it does not turn amber", async () => {
+    const quiet = row({ id: "quiet", status: "running", current: { node: "b", visit: 1, since: iso(3_600_000) }, last_activity_at: iso(6 * 60_000) });
+    expect(rowDetail(quiet, NOW).line.quiet).toBe(true);
+    expect(said(quiet)).toBe("b · 1h 00m on this step · no output for 6m");
+    serve([quiet]);
     const el = await mount();
-    expect(col(el, "line").getAttribute("data-quiet")).toBe("true");
-    expect(text(el, "line")).toBe("b · 1h 00m on this step · no output for 6m");
     expect(el.querySelector('a[data-nav-row]')!.outerHTML).not.toContain("attention"); // amber means waiting on you, only
   });
 

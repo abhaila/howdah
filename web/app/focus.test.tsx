@@ -235,11 +235,12 @@ describe("D20: the shell — a change of screen moves focus to its heading and n
 
   test("a link in the rail does the same (the click the router intercepts)", async () => {
     const el = await at("/");
-    const link = el.querySelector('nav a[href="/prompts"]') as HTMLAnchorElement;
+    // HOW-159: the rail is Runs, Needs you, Features, Graphs and Settings
+    const link = el.querySelector('nav a[href="/graphs"]') as HTMLAnchorElement;
     act(() => link.focus());
     await act(async () => { link.click(); await new Promise((r) => setTimeout(r, 30)); });
-    expect(location.pathname).toBe("/prompts");
-    expect(document.title).toBe("Prompts · Howdah");
+    expect(location.pathname).toBe("/graphs");
+    expect(document.title).toBe("Graphs · Howdah");
     expect((document.activeElement as HTMLElement).tagName).toBe("H1");
   });
 
