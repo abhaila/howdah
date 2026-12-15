@@ -22,6 +22,11 @@ final class StatusItemController: NSObject {
     private var conditions = SwarmConditions()
     private var plan = SwarmPlan.empty
     private var swarmLine = ""
+    private let menu = NSMenu()
+
+    /// HOW-152: a left click asks for the panel; the menu is on a right or control click.
+    var onTogglePanel: (() -> Void)?
+    var onSetShortcut: (() -> Void)?
 
     /// Asked for a new Howdah home folder; the app restarts the client on it.
     var onHomeChosen: ((URL) -> Void)?
@@ -30,7 +35,6 @@ final class StatusItemController: NSObject {
     init(home: URL) {
         self.home = home
         super.init()
-        let menu = NSMenu()
         menu.autoenablesItems = false
         summary.isEnabled = false
         address.isEnabled = false
@@ -38,8 +42,13 @@ final class StatusItemController: NSObject {
         let chooseHome = NSMenuItem(title: "Howdah Home Folder…", action: #selector(chooseHome), keyEquivalent: "")
         chooseHome.target = self
         let quit = NSMenuItem(title: "Quit HowdahBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        for entry in [summary, address, .separator(), open, chooseHome, .separator(), quit] { menu.addItem(entry) }
-        item.menu = menu
+        let setShortcut = NSMenuItem(title: "Set Shortcut…", action: #selector(setShortcut), keyEquivalent: "")
+        setShortcut.target = self
+        for entry in [summary, address, .separator(), open, chooseHome, setShortcut, .separator(), quit] { menu.addItem(entry) }
+        // HOW-152: no `item.menu`, or every click would open the menu and none would reach `clicked`
+        item.button?.target = self
+        item.button?.action = #selector(clicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         if let button = item.button {
             swarm.frame = button.bounds
             swarm.autoresizingMask = [.width, .height]
@@ -112,6 +121,28 @@ final class StatusItemController: NSObject {
             // connected with nothing live: the name alone, and nothing moves
             item.button?.title = feed?.colours != nil ? "Howdah" : title
         }
+    }
+
+    /// HOW-152: where the button is on screen, for the panel to hang under.
+    var buttonFrameOnScreen: NSRect? {
+        guard let button = item.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    @objc private func clicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            // the menu is attached only for this one click, so the next left click is the panel's again
+            item.menu = menu
+            item.button?.performClick(nil)
+            item.menu = nil
+        } else {
+            onTogglePanel?()
+        }
+    }
+
+    @objc private func setShortcut() {
+        onSetShortcut?()
     }
 
     @objc private func openViewer() {

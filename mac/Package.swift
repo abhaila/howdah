@@ -7,10 +7,16 @@ import PackageDescription
 let package = Package(
     name: "HowdahBar",
     platforms: [.macOS(.v14)],
+    dependencies: [
+        // HOW-152: the global hotkey. Pinned EXACTLY: every tag from 1.16.0 carries #Preview
+        // macros that need Xcode's PreviewsMacros plugin, and this package is built with the
+        // Command Line Tools alone. Move it when mac/ has an Xcode project.
+        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "1.15.0"),
+    ],
     targets: [
         // Everything that can be tested without a window server: Foundation only.
         .target(name: "HowdahBarCore"),
-        .executableTarget(name: "HowdahBar", dependencies: ["HowdahBarCore"]),
+        .executableTarget(name: "HowdahBar", dependencies: ["HowdahBarCore", "KeyboardShortcuts"]),
         .testTarget(name: "HowdahBarCoreTests", dependencies: ["HowdahBarCore"], resources: [.copy("Fixtures")]),
     ]
 )
