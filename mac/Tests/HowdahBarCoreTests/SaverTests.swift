@@ -8,11 +8,6 @@ import Testing
 
 private let base = URL(string: "http://127.0.0.1:4711")!
 
-private func repoFile(_ path: String, file: String = #filePath) throws -> String {
-    let root = URL(fileURLWithPath: file).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
-}
-
 @Suite struct SaverContentTests {
     @Test func aServerWithLiveRunsIsTheLiveSwarm() {
         #expect(saverContent(for: .connected(base: base, counts: Counts(live: 3, needsYou: 1))) == .live(base: base))
