@@ -215,7 +215,7 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
   test("the OS notifier skips while a notifying viewer is fresh, and rings otherwise", async () => {
     const home = dir();
     const spawned: string[][] = [];
-    const os = (now: Date) => makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null, env: {} });
+    const os = (now: Date) => makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null, env: {}, platform: "darwin" });
 
     expect(await os(t0)(n)).toBeUndefined(); // no viewer.json at all
     expect(spawned).toHaveLength(1);
@@ -249,7 +249,7 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
   test("HOW-94: makeOsNotifier leaves only a FIRST ring to a fresh viewer", async () => {
     const home = dir();
     const spawned: string[][] = [];
-    const os = makeOsNotifier({ home, clock: () => at(1000), spawn: (a) => void spawned.push(a), which: () => null, env: {} });
+    const os = makeOsNotifier({ home, clock: () => at(1000), spawn: (a) => void spawned.push(a), which: () => null, env: {}, platform: "darwin" });
     writePresence(home, { notify: true }, () => t0);
     expect(await os(n)).toBe("viewer");
     expect(spawned).toHaveLength(0);
@@ -282,7 +282,7 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
     const home = dir();
     const spawned: string[][] = [];
     let now = t0;
-    const os = makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null, env: {} });
+    const os = makeOsNotifier({ home, clock: () => now, spawn: (a) => void spawned.push(a), which: () => null, env: {}, platform: "darwin" });
     const center = new AttentionCenter(join(home, "attention"), [os], { clock: () => now, viewerBase: "http://localhost:4711" });
 
     writePresence(home, { notify: true }, () => now);
@@ -321,9 +321,9 @@ describe("viewer presence decides whether the OS banner rings (HOW-68 D18)", () 
   });
 
   test("notifierStatus says which banner the operator gets, and the one line that fixes it", () => {
-    expect(notifierStatus(() => "/opt/homebrew/bin/terminal-notifier")).toMatchObject({ clickable: true, path: "/opt/homebrew/bin/terminal-notifier" });
-    expect(notifierStatus(() => "/x/terminal-notifier").fix).toBeUndefined();
-    const missing = notifierStatus(() => null);
+    expect(notifierStatus(() => "/opt/homebrew/bin/terminal-notifier", "darwin")).toMatchObject({ clickable: true, path: "/opt/homebrew/bin/terminal-notifier" });
+    expect(notifierStatus(() => "/x/terminal-notifier", "darwin").fix).toBeUndefined();
+    const missing = notifierStatus(() => null, "darwin");
     expect(missing).toMatchObject({ clickable: false, path: null, fix: "brew install terminal-notifier" });
     expect(missing.detail).toContain("Script Editor");
   });
@@ -538,7 +538,7 @@ describe("a stub run or HOWDAH_NOTIFY=off posts no OS notification (HOW-106)", (
   const n: Notification = { title: "Howdah needs you — r · n", body: "agent executor not built yet", link: "http://localhost:4711/run/r#needs-input" };
   const os = (env?: Record<string, string | undefined>) => {
     const spawned: string[][] = [];
-    const notifier = makeOsNotifier({ home: dir(), spawn: (a) => void spawned.push(a), which: () => null, ...(env ? { env } : {}) });
+    const notifier = makeOsNotifier({ home: dir(), spawn: (a) => void spawned.push(a), which: () => null, platform: "darwin", ...(env ? { env } : {}) });
     return { spawned, notifier };
   };
 

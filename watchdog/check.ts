@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Watchdog (shaping A7.2 / OV-10) — runs OUTSIDE the harness process, on a launchd
- * interval (see howdah-watchdog.plist). The harness dying is itself an attention event.
+ * Watchdog (shaping A7.2 / OV-10) — runs OUTSIDE the harness process, on an interval: a
+ * launchd job on macOS (see howdah-watchdog.plist), a systemd user timer on Linux that
+ * `howdah setup` installs (HOW-142, watchdog/systemd.ts). The harness dying is itself an
+ * attention event.
  *
  * Each tick:
  *   1. Heartbeat stale AND its pid dead  → raise a durable "harness died" attention.
@@ -118,7 +120,9 @@ export async function check(opts: CheckOpts): Promise<CheckResult> {
   const due = await center.reRaise(reNotifyAfter, (r) => stillNeedsHuman(runsDir, r));
   const after = new Set(center.pending().map((r) => r.id));
   for (const id of before) if (!after.has(id)) resolved.push(id);
-  if (due.length > 0) await center.notify(due);
+  // HOW-142: with no notifier on this machine (Linux, no notify-send) nothing rang, and the
+  // tick must not say it did; the records stay due
+  const rang = due.length > 0 && (await center.notify(due));
 
   // 3. escalate what nobody has acknowledged (HOW-94). After step 2, so a record whose run
   // stopped waiting has already been resolved and is never posted.
@@ -134,7 +138,7 @@ export async function check(opts: CheckOpts): Promise<CheckResult> {
       escalateError = e instanceof Error ? e.message : String(e);
     }
   }
-  return { harnessDead, notified: due.map((r) => r.id), resolved, escalated, ...(escalateError ? { escalateError } : {}) };
+  return { harnessDead, notified: rang ? due.map((r) => r.id) : [], resolved, escalated, ...(escalateError ? { escalateError } : {}) };
 }
 
 /** one tick, as launchd (or `howdah watchdog`) runs it */

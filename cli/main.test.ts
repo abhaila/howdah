@@ -4,7 +4,7 @@
  * CLI-vs-web race on one proposal round.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { consumeAndRedraw, seedAwaitingRun } from "../engine/slice-decision.fixtures";
@@ -280,13 +280,13 @@ describe("legacy locks held by cli/main.ts and the `up` supervisor (final review
 
 describe("doctor: clickable notifications (HOW-68 D18)", () => {
   test("the row is optional, names what the operator gets, and carries the one-line fix", () => {
-    const missing = notifierCheck(notifierStatus(() => null));
+    const missing = notifierCheck(notifierStatus(() => null, "darwin"));
     expect(missing[0]).toBe("clickable notifications");
     expect(missing[1]).toBe(false);
     expect(missing[3]).toBe(true); // optional: Howdah still rings, so doctor does not fail on it
     expect(missing[2]).toContain("Script Editor");
     expect(missing[2]).toContain("`brew install terminal-notifier`");
-    const present = notifierCheck(notifierStatus(() => "/opt/homebrew/bin/terminal-notifier"));
+    const present = notifierCheck(notifierStatus(() => "/opt/homebrew/bin/terminal-notifier", "darwin"));
     expect(present[1]).toBe(true);
     expect(present[2]).not.toContain("brew install");
   });
@@ -294,9 +294,40 @@ describe("doctor: clickable notifications (HOW-68 D18)", () => {
   test("`doctor` prints the row", async () => {
     const { base } = home();
     const r = await cli(base, "doctor");
-    expect(r.stdout).toMatch(/clickable notifications\s+terminal-notifier/);
-    // doctor probes whatever CLIs this machine has; give a slow runner room (the row itself
-    // names terminal-notifier whether or not it is installed, so PATH does not decide the test)
+    // doctor probes whatever CLIs this machine has; give a slow runner room (each row names
+    // its notifier whether or not it is installed, so PATH does not decide the test)
+    if (process.platform === "darwin") {
+      expect(r.stdout).toMatch(/clickable notifications\s+terminal-notifier/);
+      expect(r.stdout).not.toMatch(/^. watchdog /m);
+    } else if (process.platform === "linux") {
+      // HOW-142: on Linux doctor reports the notifier and the watchdog's timer
+      expect(r.stdout).toMatch(/^[✓—] notifications\s+notify-send/m);
+      expect(r.stdout).toMatch(/^[✓—] watchdog\s+howdah-watchdog\.timer/m);
+    }
+  }, 30_000);
+
+  test("HOW-142: off macOS the row is `notifications`, and a missing notifier is reported, not failed", () => {
+    const missing = notifierCheck(notifierStatus(() => null, "linux"));
+    expect(missing[0]).toBe("notifications");
+    expect(missing[1]).toBe(false);
+    expect(missing[3]).toBe(true);
+    expect(missing[2]).toContain("no system notification is sent");
+    expect(missing[2]).toContain("`sudo apt install libnotify-bin`");
+    const present = notifierCheck(notifierStatus((b) => (b === "notify-send" ? "/usr/bin/notify-send" : null), "linux"));
+    expect(present.slice(0, 2)).toEqual(["notifications", true]);
+    expect(present[2]).not.toContain("apt install");
+  });
+
+  test("HOW-142: `setup` under HOWDAH_STUB installs no timer and writes no unit", async () => {
+    const { base } = home();
+    const config = mkdtempSync(join(tmpdir(), "howdah-xdg-"));
+    const p = Bun.spawn(["bun", MAIN, "setup"], { env: { ...process.env, HOWDAH_HOME: base, HOWDAH_STUB: "1", XDG_CONFIG_HOME: config }, stdout: "pipe", stderr: "pipe" });
+    const [stdout, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+    expect(code).toBe(0);
+    expect(stdout).toContain("Howdah setup complete");
+    expect(readdirSync(config)).toEqual([]);
+    if (process.platform === "linux") expect(stdout).toContain("watchdog timer: not installed, because HOWDAH_STUB is set");
+    else expect(stdout).not.toContain("watchdog timer");
   }, 30_000);
 });
 

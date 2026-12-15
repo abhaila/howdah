@@ -124,6 +124,21 @@ describe("HOW-92: sync levels", () => {
     }
     expect(() => syncDir(d)).not.toThrow();
   });
+
+  // HOW-142: off macOS there is no F_FULLFSYNC, and the full sync must be a plain fsync, never a
+  // throw and never a silent no-op
+  test.skipIf(process.platform === "darwin")("off macOS the full sync falls back to fsync", () => {
+    const d = dir();
+    const p = join(d, "f");
+    writeFileSync(p, "x");
+    const fd = fs.openSync(p, "r+");
+    try {
+      expect(fullSync(fd)).toBe("fsync");
+    } finally {
+      fs.closeSync(fd);
+    }
+    expect(() => syncDir(d)).not.toThrow();
+  });
 });
 
 describe("HOW-92: streamed chunks", () => {

@@ -32,6 +32,10 @@ import { readLog } from "../log/write";
 
 const ROOT = join(import.meta.dir, "..");
 const GUIDE = readFileSync(join(import.meta.dir, "quickstart.md"), "utf8");
+/** HOW-142: the notifier's row is named per platform, and Linux also reports the watchdog's timer */
+const PLATFORM_ROWS = process.platform === "linux" ? ["notifications", "watchdog"] : process.platform === "darwin" ? ["clickable notifications"] : [];
+// the guide explains every platform's rows, whichever machine runs this
+for (const name of ["clickable notifications", "notifications", "watchdog"]) if (!GUIDE.includes(`| \`${name}\` |`)) throw new Error(`quickstart.md does not explain doctor's \`${name}\` line`);
 /** what an unknown verb prints — a guide command answered with this is no longer understood */
 const TOP_LEVEL_USAGE = "usage: howdah setup|";
 
@@ -208,7 +212,7 @@ test("every command in the guide runs against a temp HOWDAH_HOME with HOWDAH_STU
       if (r.all.includes(TOP_LEVEL_USAGE) || /^usage: /m.test(r.all)) throw new Error(`\`${written}\` is no longer understood:\n${r.all}`);
       if (written.endsWith(" doctor")) {
         // every line the guide's table explains that doctor prints on any machine
-        for (const name of ["claude CLI", "codex CLI", "cursor CLI", "fallback chain", "gh CLI", "git", "HOWDAH_HOME", "config", "runs dir", "user settings", "clickable notifications", "howdah up heartbeat"]) {
+        for (const name of ["claude CLI", "codex CLI", "cursor CLI", "fallback chain", "gh CLI", "git", "HOWDAH_HOME", "config", "runs dir", "user settings", ...PLATFORM_ROWS, "howdah up heartbeat"]) {
           expect(GUIDE).toContain(`\`${name}\``);
           expect(r.stdout).toMatch(new RegExp(`^[✓✗—] ${name} `, "m"));
         }

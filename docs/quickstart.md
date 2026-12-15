@@ -62,7 +62,9 @@ Doctor prints one line per check:
 | `HOWDAH_HOME`, `config`, `runs dir` | Where Howdah keeps its state. | Run step 2 again. |
 | `repo <name>` | A workspace you registered still exists on disk. | Fix its path (step 4). |
 | `user settings` | Agents do not load your own hooks and plugins unless you opt a workspace in. | Nothing to fix. |
-| `clickable notifications` | Whether a notification opens the run when you click it. | Optional. The line names the fix. |
+| `clickable notifications` | On macOS: whether a notification opens the run when you click it. | Optional. The line names the fix. |
+| `notifications` | On Linux, in place of the line above: whether `notify-send` is installed, so a waiting run can ring with no viewer open. | Optional. The line names the fix. Without it only an open viewer rings. |
+| `watchdog` | On Linux only: whether the timer that rings after Howdah itself dies is running. | Optional. Run step 2 again; it installs the timer. |
 | `howdah up heartbeat` | The supervisor from step 7 has run. | Expected to be `✗` until then. |
 
 The login commands:
