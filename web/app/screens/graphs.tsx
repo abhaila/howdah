@@ -388,7 +388,7 @@ export function GraphTuner({ shape, onSaved }: { shape: GraphShapeDto; onSaved: 
             </Label>
             <Label>
               Model
-              <Input mono list="model-suggestions" value={bulkConfig.model ?? ""} placeholder="keep current" onChange={(e) => setBulkConfig({ ...bulkConfig, model: e.target.value || undefined })} />
+              <Input mono list="model-suggestions" value={bulkConfig.model ?? ""} placeholder="current" onChange={(e) => setBulkConfig({ ...bulkConfig, model: e.target.value || undefined })} />
             </Label>
             <Label>
               Effort

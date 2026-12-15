@@ -62,6 +62,14 @@
   font-family: var(--font-display);
   font-size: var(--type-xs) !important;
 }
+/* HOW-159: the properties panel's labels and the slider's bubble are 12px in Excalidraw, which
+   is under the scale's floor; they take its smallest step */
+.excalidraw .panelColumn h3,
+.excalidraw .panelColumn legend,
+.excalidraw .panelColumn .control-label,
+.excalidraw .value-bubble {
+  font-size: var(--type-xs);
+}
 /* the colour picker's hex field (14px in Excalidraw) reads at the controls' step */
 .excalidraw .color-picker-input {
   font-size: var(--type-sm);

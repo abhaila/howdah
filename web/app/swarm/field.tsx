@@ -298,6 +298,9 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false, 
       if (!ctx) return;
       const w = box.clientWidth;
       const h = box.clientHeight;
+      // not laid out (the strip's field is hidden where its header has no room): no frame, and no
+      // loop — the ResizeObserver below kicks it again when it has a box
+      if (w === 0 || h === 0) return;
       const dpr = window.devicePixelRatio || 1;
       if (el.width !== Math.round(w * dpr) || el.height !== Math.round(h * dpr)) {
         el.width = Math.round(w * dpr);

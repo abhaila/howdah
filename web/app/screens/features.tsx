@@ -42,7 +42,7 @@ import { STATUS_LABEL, StatusGlyph } from "../status";
 import { FieldError, Hint, KeyHints, Screen } from "./frame";
 
 /** the row's columns: glyph · name · phase · workspaces · updated; one 46px line down to 1024px */
-export const FEATURE_ROW = "grid min-h-[46px] grid-cols-[18px_minmax(0,5fr)_minmax(0,3fr)_minmax(0,3fr)_96px] items-center gap-x-3 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
+export const FEATURE_ROW = "grid min-h-[46px] grid-cols-[18px_minmax(0,5fr)_minmax(0,3fr)_minmax(0,3fr)_150px] items-center gap-x-3 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
 
 export const matchesFeature = (f: FeatureSummary, q: string): boolean => {
   const t = q.trim().toLowerCase();
