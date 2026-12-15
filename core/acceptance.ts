@@ -170,9 +170,57 @@ const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
  */
 export function normaliseCommand(command: string): string {
   const c = command.trim();
+  const arg = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+([\s\S]+)$/.exec(c)?.[1];
+  const word = arg === undefined ? undefined : shellWord(arg);
+  if (word !== undefined) return squash(word);
   const wrapped = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(c);
   const inner = wrapped?.[2];
   return squash(inner !== undefined ? inner : c);
+}
+
+/**
+ * `s` read as exactly ONE POSIX shell word, with its quotes removed — what `sh -c` receives. Codex
+ * may switch quotes inside its wrapper (`"… rg '"'^x'"' …"`), so the outer pair alone is not the
+ * command. Undefined (and the caller falls back) on unquoted whitespace, an unclosed quote or a
+ * trailing backslash; `$` and backticks stay literal, as the agent wrote them.
+ */
+function shellWord(s: string): string | undefined {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i] as string;
+    if (ch === "'") {
+      const end = s.indexOf("'", i + 1);
+      if (end < 0) return undefined;
+      out += s.slice(i + 1, end);
+      i = end + 1;
+    } else if (ch === '"') {
+      i++;
+      for (;;) {
+        if (i >= s.length) return undefined;
+        const d = s[i] as string;
+        if (d === '"') break;
+        if (d === "\\" && i + 1 < s.length && '$`"\\\n'.includes(s[i + 1] as string)) {
+          if (s[i + 1] !== "\n") out += s[i + 1];
+          i += 2;
+        } else {
+          out += d;
+          i++;
+        }
+      }
+      i++;
+    } else if (ch === "\\") {
+      if (i + 1 >= s.length) return undefined;
+      if (s[i + 1] !== "\n") out += s[i + 1];
+      i += 2;
+    } else if (/\s/.test(ch)) {
+      return undefined;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
 }
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

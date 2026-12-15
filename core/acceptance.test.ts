@@ -73,6 +73,18 @@ describe("a flip (the evaluator)", () => {
       expect(flip({ kind: "command", command: "bash -lc \"grep -n foo x.ts\"", output: "3: foo" }, codex)).toBeNull();
       expect(flip({ kind: "command", command: "grep -n foo x.ts", output: "7: bar" }, codex)).toMatch(/not in what/);
     });
+    test("a wrapper whose argument switches quotes reads as the command the shell ran", () => {
+      // The real case: run ie-4334-a-shared, implementation.local_review visits 1 and 2.
+      const ran = `/bin/zsh -lc "git diff -M --shortstat origin/main\ngit diff -U0 origin/main | rg '"'^[+-]package'"'\nif git grep -n -F 'stytch.model.Pkce'; then exit 1; fi"`;
+      const codex = { ...ctx, commands: [{ command: ran, output: "3 files changed" }] };
+      const cited = `git diff -M --shortstat origin/main\ngit diff -U0 origin/main | rg '^[+-]package'\nif git grep -n -F 'stytch.model.Pkce'; then exit 1; fi`;
+      expect(flip({ kind: "command", command: cited, output: "3 files changed" }, codex)).toBeNull();
+      expect(flip({ kind: "command", command: cited.replace("Pkce", "Pkcx"), output: "3 files changed" }, codex)).toMatch(/did not run/);
+    });
+    test("backslash escapes inside a double-quoted wrapper are removed", () => {
+      const codex = { ...ctx, commands: [{ command: String.raw`bash -lc "echo \"a b\" \$HOME"`, output: "a b" }] };
+      expect(flip({ kind: "command", command: `echo "a b" $HOME`, output: "a b" }, codex)).toBeNull();
+    });
   });
   describe("HOW-128: a leading `cd <this attempt's own cwd> &&` is not a different command", () => {
     // The real case: run implement-ticket-mxmghp9v, implementation.local_review visits 2 and 3.
