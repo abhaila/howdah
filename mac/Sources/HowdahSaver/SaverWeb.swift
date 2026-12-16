@@ -4,7 +4,8 @@
 // It differs from the app's panel host (HowdahBar/PanelBridge.swift) in what it leaves out:
 // no `howdah` message handler (so the page's bridge finds nobody and posts nothing), no
 // `howdah:shown` event, no clicks, no window opened, nothing kept on disk. And it adds the
-// two guards that stop the page writing: the content rule and the read-only script.
+// two guards that stop the page writing: the content rule and the read-only script. And
+// (HOW-160) it switches WebKit's window occlusion detection off, so the page animates.
 import AppKit
 import HowdahBarCore
 import WebKit
@@ -43,6 +44,17 @@ final class SaverWeb: NSObject, WKNavigationDelegate, WKUIDelegate {
         view.setValue(false, forKey: "drawsBackground")
         view.allowsBackForwardNavigationGestures = false
         view.allowsMagnification = false
+        // HOW-160: inside the screensaver host (legacyScreenSaver) WebKit treats this view as a
+        // background view ("GPU for background view(s)") and suspends the page's process, so
+        // `document.visibilityState` is never "visible" and the swarm's canvas never starts:
+        // only the stage names draw. Turning occlusion detection off on this one view keeps the
+        // page running. `_setWindowOcclusionDetectionEnabled:` is private WebKit API, so it is
+        // reached through `responds(to:)` and `method(for:)`, and a WebKit without it is skipped.
+        let sel = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        if view.responds(to: sel), let imp = view.method(for: sel) {
+            typealias Fn = @convention(c) (AnyObject, Selector, Bool) -> Void
+            unsafeBitCast(imp, to: Fn.self)(view, sel, false)
+        }
         compileRule(into: content)
     }
 
