@@ -411,7 +411,11 @@ Break one of these and the design stops working, so check them before changing t
   `onNodesChange` IS supplied: React Flow's `triggerNodeChanges` applies a change only when it
   owns the nodes, so a controlled `nodes` with no handler discards every one of them and the
   card never follows the pointer at all. `canvas.tsx` keeps the frames of a drag in a local
-  overlay and lets only the settled change reach the draft. AND THERE IS NO DELETE KEY:
+  overlay and lets only the settled change reach the draft. It also hands each card's MEASURED
+  size back on its node (`measuredAfter`, HOW-159): React Flow hides a card until it holds a
+  size and drops the size whenever it is handed a new node object, so a re-render landing in the
+  same batch as the first measurement left the cards hidden for good, about one load in eight.
+  AND THERE IS NO DELETE KEY:
   `deleteKeyCode` defaults to Backspace bound on `document`, and its input exemption covers
   form controls but not the `Button` that is the way into a step, so destroying a step — which
   takes its prompt body with it, with no undo — is a named control in the panel that says what
@@ -1375,7 +1379,10 @@ Design section. Its five rules are each held by something that fails:
   in one row on `--night`, in the header of every screen but Runs: its provider is mounted once
   by the shell and fetches nothing on Runs or while the strip is switched off (a browser
   preference in Settings, `howdah.strip`, never config.json), and it renders nothing while no
-  run is live. THE STAGE TRACK (`run/stage-track.tsx`) sits under a run's header and draws the
+  run is live. Where a header is short of room the strip is its words alone, and a name outranks
+  it: a run's header drops it under 1100px of column, a feature's under 1500px (its busiest
+  states overflowed with even the words) and the graph builder's bar under a 1200px window
+  (`howdah.css` `.run-head-strip`, `.gb-strip`). THE STAGE TRACK (`run/stage-track.tsx`) sits under a run's header and draws the
   summary's own `stage` and `ending`: passed stops in `--primary`, the current one amber and
   breathing ONLY while the run is needs-input (the run screen's one loop, off under reduced
   motion). STAGE DIVIDERS in Chat (`run/chat.tsx` `withStages`) mark where the run entered a

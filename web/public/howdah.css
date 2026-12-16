@@ -139,9 +139,10 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 .run-head-strip:empty { display: none; }
 .run-head-strip + .run-head-actions { margin-left: 0; }
 .run-head-actions { margin-left: auto; }
-/* a run's name outranks the picture beside it: until the column is wide, the strip here is its
-   words alone on night (no field under them: a comet there would cost them their contrast), and
-   under 1100px it goes */
+/* a name outranks the picture beside it: until the column is wide, the strip in a run's header
+   is its words alone on night (no field under them: a comet there would cost them their
+   contrast), and under 1100px of column it goes: a run's name is a ticket title, and measured
+   at 1024px the words cost it half its width. */
 @container (max-width: 1499px) {
   .run-head-strip [data-slot="live-strip"] { width: auto; }
   .run-head-strip [data-slot="live-strip-field"] { display: none; }
@@ -151,8 +152,27 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
   .run-head-strip { display: none; }
   .run-head-strip + .run-head-actions { margin-left: auto; }
 }
-/* a feature's header carries more than a run's (the save state, the ask, Approve), so its strip
-   waits for the wide column, and in a narrow one the row tightens and the name steps down */
+/* the graph builder's bar is not a size container (its panes are), so the same words-only form
+   follows the window there; under 1200px, where the bar already folds its own words away, the
+   strip goes too, because "Build a graph" would be cut to make room for it */
+.gb-strip { display: flex; flex: none; margin-left: auto; }
+.gb-strip:empty { display: none; }
+.gb-bar-actions { margin-left: auto; }
+.gb-strip + .gb-bar-actions { margin-left: 0; }
+.gb-strip:empty + .gb-bar-actions { margin-left: auto; }
+@media (max-width: 1599px) {
+  .gb-strip [data-slot="live-strip"] { width: auto; }
+  .gb-strip [data-slot="live-strip-field"] { display: none; }
+  .gb-strip [data-slot="live-strip-words"] { padding-left: 12px; background-image: none; }
+}
+@media (max-width: 1199px) {
+  .gb-strip { display: none; }
+  .gb-strip + .gb-bar-actions { margin-left: auto; }
+}
+/* a feature's header carries more than a run's (the save state, the ask, Retry, Approve), so its
+   strip waits for the wide column: even the words alone pushed the busiest headers (a building
+   feature with a run waiting, a save that failed) past the pane's edge, at 1024px and at 1440px.
+   In a narrow column the row tightens and the name steps down. */
 @container (max-width: 1499px) {
   [data-screen="feature"] .run-head-strip { display: none; }
   [data-screen="feature"] .run-head-strip + .run-head-actions { margin-left: auto; }

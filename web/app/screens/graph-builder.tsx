@@ -487,9 +487,9 @@ export function GraphBuilder({ name, fromRun }: { name?: string; fromRun?: strin
             <Lightbulb aria-hidden className="size-3.5" />{advice.length} worth a look
           </span>
         )}
-        {/* HOW-159: the live strip, where the bar has room for it beside its own controls */}
-        <span className="ml-auto hidden shrink-0 min-[1400px]:flex"><LiveStrip /></span>
-        <div className="flex shrink-0 items-center gap-1.5 max-[1399px]:ml-auto">
+        {/* HOW-159: the live strip; under 1600px it is its words alone, under 1200px it goes (howdah.css `.gb-strip`) */}
+        <span className="gb-strip"><LiveStrip /></span>
+        <div className="gb-bar-actions flex shrink-0 items-center gap-1.5">
           {drawer && (
             <Tooltip content={panelOpen ? "Close the panel" : "The graph's settings, fields and problems"} side="bottom" align="end">
               <Button

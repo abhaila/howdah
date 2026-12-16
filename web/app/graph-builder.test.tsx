@@ -36,7 +36,7 @@ import {
   type Draft, type DraftAction,
 } from "./lib/spec-draft";
 import { GraphBuilder } from "./screens/graph-builder";
-import { STEP_KIND_MIME, applyNodeChangesToDraft, frameOf, revealShift, specToFlow } from "./builder/canvas";
+import { STEP_KIND_MIME, applyNodeChangesToDraft, frameOf, measuredAfter, revealShift, specToFlow, type Measured } from "./builder/canvas";
 import { installShortcuts, allShortcuts, isMac, resetShortcutsForTest } from "./lib/shortcuts";
 import { StepFields, choiceSentence, sayChoices } from "./builder/step-form";
 import { StepRoutes } from "./builder/branching";
@@ -1636,11 +1636,38 @@ describe("the canvas holds the frames; the draft holds the result (finding 1)", 
     expect(moves).toEqual([{ type: "move-node", id: "work", position: { x: 33, y: 44 } }]);
   });
 
+  test("HOW-159: a measured size is kept and handed back, so a re-render cannot hide a card", () => {
+    // React Flow hides a card until it holds a measured size, and drops the size whenever it is
+    // handed a new node object — which every render of the canvas does. The canvas therefore
+    // keeps what a `dimensions` change reported. `prev` itself comes back when nothing differs,
+    // or the state setter would re-render on every batch.
+    const none: ReadonlyMap<string, Measured> = new Map();
+    const first = measuredAfter(none, [
+      { id: "work", type: "dimensions", dimensions: { width: 220, height: 76 } },
+      { id: "done", type: "dimensions", dimensions: { width: 220, height: 58 } },
+      { id: "work", type: "select", selected: true },
+    ]);
+    expect([...first]).toEqual([["work", { width: 220, height: 76 }], ["done", { width: 220, height: 58 }]]);
+    expect(none.size).toBe(0);
+    // the same sizes again, a change with no size, and a size nothing can be drawn at
+    expect(measuredAfter(first, [
+      { id: "work", type: "dimensions", dimensions: { width: 220, height: 76 } },
+      { id: "done", type: "dimensions" },
+      { id: "done", type: "dimensions", dimensions: { width: 0, height: NaN } },
+      { id: "work", type: "position", position: { x: 1, y: 2 } },
+    ])).toBe(first);
+    // a card that really changed size is followed
+    const grown = measuredAfter(first, [{ id: "work", type: "dimensions", dimensions: { width: 220, height: 96 } }]);
+    expect(grown).not.toBe(first);
+    expect(grown.get("work")).toEqual({ width: 220, height: 96 });
+    expect(grown.get("done")).toEqual({ width: 220, height: 58 });
+  });
+
   test("a change that is not a position leaves the overlay and the draft alone", () => {
     const moves: DraftAction[] = [];
     const dispatch = (a: DraftAction) => moves.push(a);
-    // `dimensions` and `select` were already being discarded when EVERY change was; ignoring
-    // them here is byte-for-byte that behaviour, so nothing that works can regress through it
+    // neither a `dimensions` nor a `select` change is a position, so neither moves a card
+    // (`measuredAfter` reads the first, for the reason its own test gives)
     const flying = applyNodeChangesToDraft(
       [
         { id: "work", type: "dimensions", dimensions: { width: 180, height: 64 } },

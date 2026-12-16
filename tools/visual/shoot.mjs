@@ -236,9 +236,15 @@ async function focusAudit(page, max = 40) {
   return { stops: rows.length, unringed: rows.filter((r) => !r.ringed && !r.inFrame), offscreen: rows.filter((r) => r.offscreen).map((r) => r.el + " " + r.text) };
 }
 
-const browser = await chromium.launch();
+let browser = await chromium.launch();
+/** HOW-159: how long a click or a wait may take. The default is unchanged; a loaded machine may
+ *  raise it. It changes how long a step waits, never what the audit measures. */
+const STEP_TIMEOUT = Number(process.env.SHOOT_TIMEOUT_MS) || 3500;
 
 async function withPage(theme, vp, fn) {
+  // HOW-159: one chromium serves the whole run, and one crash used to throw away every pass after
+  // it. A dead browser is relaunched AND recorded as a failure, so that run can never be the PASS run.
+  if (!browser.isConnected()) { failures.push(`browser relaunched before a ${theme} ${vp.width}x${vp.height} pass`); browser = await chromium.launch(); }
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, reducedMotion: "reduce", permissions: ["clipboard-read", "clipboard-write"] });
   await ctx.addInitScript((t) => { try { sessionStorage.setItem("howdah-splash", "1"); for (const k of Object.keys(localStorage)) localStorage.removeItem(k); localStorage.setItem("howdah-theme", t); } catch {} }, theme);
   // HOW-110: nothing may leave 127.0.0.1 — a font, a library, an embed, a CDN fallback. Every
@@ -252,9 +258,11 @@ async function withPage(theme, vp, fn) {
     }
   });
   const page = await ctx.newPage();
-  page.setDefaultTimeout(3500);
+  page.setDefaultTimeout(STEP_TIMEOUT);
   page.on("pageerror", (e) => failures.push(`pageerror: ${e.message.slice(0, 200)}`));
-  try { await fn(page); } finally { await ctx.close(); }
+  try { await fn(page); }
+  catch (e) { if (browser.isConnected()) throw e; failures.push(`${theme} ${vp.width}x${vp.height} pass: the browser died (${String(e.message).split("\n")[0].slice(0, 160)})`); }
+  finally { await ctx.close().catch(() => {}); }
 }
 
 /** one shot: go, settle, act, capture (+ optional audit) */
@@ -269,10 +277,13 @@ function mk(page, theme, suffix = "") {
     if (opts.audit) { try { audits[full] = await page.evaluate(AUDIT); } catch (e) { failures.push(`${full}: audit ${e.message.slice(0, 120)}`); } }
     if (opts.focus) { try { audits[full].focus = await focusAudit(page, opts.focus === true ? 40 : opts.focus); } catch (e) { failures.push(`${full}: focus ${e.message.slice(0, 120)}`); } }
   };
-  const step = async (name, fn) => { if (stepRe && !stepRe.test(name)) return; try { await fn(); } catch (e) { if (process.env.STEP_DEBUG) console.error(`${theme}-${name}${suffix}:\n${e.message}`); failures.push(`${theme}-${name}${suffix}: ${String(e.message).split("\n")[0].slice(0, 220)}`); } };
+  const step = async (name, fn) => { if (stepRe && !stepRe.test(name)) return; try { await fn(); } catch (e) { if (process.env.STEP_DEBUG) { console.error(`${theme}-${name}${suffix}:\n${e.message}`); await page.screenshot({ path: join(OUT, `FAILED-${theme}-${name}${suffix}.png`) }).catch(() => {}); } failures.push(`${theme}-${name}${suffix}: ${String(e.message).split("\n")[0].slice(0, 220)}`); } };
   // HOW-159: a run shows four tabs (Chat, Plan, Build, Report) and the rest under More, so a pane
   // that is not in the strip is opened from that menu
   const tab = async (name) => {
+    // the strip has to be there before it is asked what it holds: `count()` does not wait, and on
+    // a slow load "Build" was looked for under More, where it never is
+    await page.getByRole("tablist").first().waitFor();
     const inStrip = page.getByRole("tab", { name, exact: true });
     if (await inStrip.count()) return inStrip.first().click();
     await page.locator('[data-slot="tabs-more"]').first().click();

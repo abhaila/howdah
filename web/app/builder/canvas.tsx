@@ -331,8 +331,8 @@ export function revealShift(
  * One batch of React Flow node changes, split into "still under the pointer" and "settled".
  *
  * Returns the in-flight positions this batch carries, or `null` when it carries none — so a
- * batch of `dimensions` or `select` changes (both ignored, exactly as they were when every
- * change was being discarded) leaves the overlay alone rather than clearing it.
+ * batch of `dimensions` or `select` changes (neither is a position; `measuredAfter` reads the
+ * first) leaves the overlay alone rather than clearing it.
  *
  * A settled change — drag END, and every arrow-key nudge, which React Flow reports with
  * `dragging` unset — is the one that reaches the draft. That is what keeps one gesture to one
@@ -353,6 +353,38 @@ export function applyNodeChangesToDraft(
     else dispatch({ type: "move-node", id: c.id, position: at });
   }
   return flying;
+}
+
+/** A card's size as React Flow measured it. */
+export type Measured = { width: number; height: number };
+
+/**
+ * HOW-159: the sizes one batch of React Flow node changes reports, folded into the sizes known
+ * so far. Returns `prev` ITSELF when nothing differs, so a state setter given it re-renders
+ * nothing.
+ *
+ * Why the canvas keeps them. A card is `visibility: hidden` until React Flow holds a measured
+ * size for it, and with a controlled `nodes` it holds one only on its internal copy — which it
+ * rebuilds, size dropped, whenever the node OBJECT it is handed is a new one. Every render here
+ * hands it new objects, and its node wrapper asks for a new measurement only when it SEES the
+ * node go from measured to unmeasured. A re-render of this canvas landing in the same React
+ * batch as the first measurement skips that sight: the cards stayed hidden, and unreachable by
+ * keyboard, until something resized them. The live strip's first answer arriving in the header
+ * made that batch likely (about one load in eight). Handing the measured size back on the node
+ * is React Flow's own contract for a controlled flow, and it removes the race rather than the
+ * re-render.
+ */
+export function measuredAfter(prev: ReadonlyMap<string, Measured>, changes: NodeChange[]): ReadonlyMap<string, Measured> {
+  let next: Map<string, Measured> | null = null;
+  for (const c of changes) {
+    if (c.type !== "dimensions" || !c.dimensions) continue;
+    const { width, height } = c.dimensions;
+    if (!(Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0)) continue;
+    const was = (next ?? prev).get(c.id);
+    if (was && was.width === width && was.height === height) continue;
+    (next ??= new Map(prev)).set(c.id, { width, height });
+  }
+  return next ?? prev;
 }
 
 export function GraphCanvas({ draft, dispatch, problems, selection, onSelect, onAdd, generation }: {
@@ -428,10 +460,14 @@ export function GraphCanvas({ draft, dispatch, problems, selection, onSelect, on
   // there is no frame in which the card is drawn back where it started.
   const [inFlight, setInFlight] = useState<Map<string, Point> | null>(null);
   useEffect(() => { setInFlight(null); }, [draft.spec]);
+  // HOW-159: what React Flow measured, handed back on each node so a re-render cannot unmeasure
+  // a card (see `measuredAfter`)
+  const [sizes, setSizes] = useState<ReadonlyMap<string, Measured>>(() => new Map());
   const onNodesChange = useCallback<OnNodesChange>(
     (changes) => {
       const flying = applyNodeChangesToDraft(changes, dispatch);
       if (flying) setInFlight(flying);
+      setSizes((prev) => measuredAfter(prev, changes));
       // Enter or Space on a focused card is React Flow's own "select this node", and it says so
       // with a `select` change rather than a click. Selection is the SHELL's, so it is handed
       // over — a deselect is not: the shell decides what Escape and an empty-canvas click mean.
@@ -445,6 +481,7 @@ export function GraphCanvas({ draft, dispatch, problems, selection, onSelect, on
     ...n,
     selected: selection?.kind === "step" && selection.id === n.id,
     position: inFlight?.get(n.id) ?? n.position,
+    ...(sizes.has(n.id) ? { measured: sizes.get(n.id) } : {}),
   }));
   // mid-drag the wires follow the card being carried: the sides are worked out again from the
   // positions on screen, for the routes only (the implied fork/join wires have no handles)
