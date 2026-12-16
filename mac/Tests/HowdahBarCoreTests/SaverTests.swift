@@ -215,3 +215,18 @@ private let base = URL(string: "http://127.0.0.1:4711")!
         #expect(!home.path.contains("/Library/Containers/"))
     }
 }
+
+/// HOW-160: inside legacyScreenSaver, WebKit treats the saver's web view as a background view
+/// and suspends the page, so `document.visibilityState` is never "visible" and the swarm's
+/// canvas never starts. The saver must switch WebKit's window occlusion detection off on that
+/// view — a private method, so only behind a guard — and still acknowledge nothing.
+@Suite struct SaverOcclusionTests {
+    @Test func theSaversWebViewTurnsOcclusionDetectionOff() throws {
+        let source = try repoFile("mac/Sources/HowdahSaver/SaverWeb.swift")
+        #expect(source.contains(#"NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")"#))
+        #expect(source.contains("view.responds(to: sel)"))
+        #expect(source.contains("(view, sel, false)"))
+        #expect(!source.contains("dispatchEvent"))
+        #expect(!source.contains(#"name: "howdah""#))
+    }
+}
