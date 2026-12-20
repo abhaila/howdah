@@ -59,6 +59,7 @@ import {
   type TestIntegrity, type VerifyBaseResult, type VerifyResult,
 } from "../../core/verify";
 import { checkTestIntegrity, type DiffFile } from "../../core/test-integrity";
+import { trackedBaseRef } from "./git";
 import { REPRO_KEY, asReproSpec, failToPass, type ReproNotRequired, type ReproResult, type ReproRun } from "../../core/repro";
 
 type RequiredRepro = { files: string[]; command: string };
@@ -245,7 +246,7 @@ type ResolvedBase = { sha: string; ref: string } | { reason: string };
  */
 export function resolveBase(workDir: string, record: WorktreeRecord | null): ResolvedBase {
   const refs = [
-    ...(record?.base && record.base !== "HEAD" ? [record.base] : []),
+    ...(record?.base && record.base !== "HEAD" ? [trackedBaseRef(workDir, record.base)] : []),
     ...(record?.base_sha ? [record.base_sha] : []),
     "origin/HEAD",
   ];

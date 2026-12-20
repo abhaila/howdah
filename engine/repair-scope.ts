@@ -21,7 +21,7 @@
 import { dirname } from "node:path";
 import type { LoggedEvent } from "../log/events";
 import type { RepairScope } from "../core/template";
-import { remoteDefaultBranch, revParse, sh } from "./executors/git";
+import { remoteDefaultBranch, revParse, sh, trackedBaseRef } from "./executors/git";
 import { readWorktreeRecord } from "./executors/worktree-record";
 
 /**
@@ -67,8 +67,9 @@ export function rebaseOf(scope: RepairScope, opts: { cwd: string | undefined; ta
   if (cwd === undefined) return scope;
   const anc = sh(["git", "merge-base", "--is-ancestor", scope.sha, "HEAD"], cwd);
   if (anc.code !== 1) return scope; // 0: an ancestor, nothing to explain; anything else: git could not say
-  const target = opts.target && opts.target !== "HEAD" && revParse(cwd, opts.target)
-    ? opts.target
+  const tracked = opts.target && opts.target !== "HEAD" ? trackedBaseRef(cwd, opts.target) : undefined;
+  const target = tracked && revParse(cwd, tracked)
+    ? tracked
     : (() => { const d = remoteDefaultBranch(cwd); return d ? `origin/${d.branch}` : undefined; })();
   if (target === undefined) return scope;
   const mergeBase = (a: string): string | null => {

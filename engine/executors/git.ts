@@ -40,6 +40,18 @@ export function revParse(repo: string, ref: string): string | null {
  * else main, else master — the first that exists as a remote-tracking ref. Null when none does.
  * Shared with `git:restack`, which replays a branch onto it after its stack base merged.
  */
+/**
+ * The ref to compare against for a worktree's recorded base. A stacked worktree records its base as
+ * a bare branch name and was built from `origin/<branch>` (worktree.ts resolveWorktreeBase), so a
+ * bare name resolves to its remote-tracking branch when that exists. Otherwise a stale LOCAL branch
+ * of the same name in the operator's clone decides the merge-base, and the diff takes in commits
+ * that are not this branch's. Any other ref (`origin/main`, `HEAD`, a sha) is returned unchanged.
+ */
+export function trackedBaseRef(repo: string, base: string): string {
+  if (base === "HEAD" || base.startsWith("origin/") || base.startsWith("refs/")) return base;
+  return revParse(repo, `refs/remotes/origin/${base}`) ? `origin/${base}` : base;
+}
+
 export function remoteDefaultBranch(repo: string, configured?: string): { branch: string; sha: string } | null {
   const candidates = [
     ...(configured ? [configured] : []),
