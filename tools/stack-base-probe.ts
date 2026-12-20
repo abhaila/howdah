@@ -13,6 +13,8 @@
  *   approved (the rule of implement-stacked, decision B).
  * - When it cannot read this run's PR, it reports `pr.approved` true: a wrong "not approved"
  *   re-pushes an approved PR and dismisses its approval.
+ * - When GitHub cannot say whether the base merged, it reports no restack and logs the error.
+ *   The run polls again after its next wait, so a passing forge error does not park it.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -20,9 +22,9 @@ import { basename, join } from "node:path";
 
 type Facts = { "deps.base_merged": boolean; "deps.restack": boolean; "pr.approved": boolean };
 
-function sh(args: string[]): { code: number; out: string } {
+function sh(args: string[]): { code: number; out: string; err: string } {
   const r = Bun.spawnSync(args, { cwd: process.cwd(), stdout: "pipe", stderr: "pipe" });
-  return { code: r.exitCode ?? 1, out: r.stdout.toString().trim() };
+  return { code: r.exitCode ?? 1, out: r.stdout.toString().trim(), err: r.stderr.toString().trim() };
 }
 
 function say(text: string): void {
@@ -82,7 +84,11 @@ function main(): Facts {
 
   const approved = ownPrApproved();
   const merged = sh(["gh", "pr", "list", "--head", base, "--state", "merged", "--json", "number", "-q", "length"]);
-  if (merged.code !== 0) throw new Error(`gh pr list failed for the base ${base}`);
+  if (merged.code !== 0) {
+    // a forge error is not a reason to park the run: report "no restack" now, and the next poll asks again
+    say(`gh pr list failed for the base ${base} (exit ${merged.code}: ${merged.err.slice(0, 300)}); no restack on this poll`);
+    return { ...none, "pr.approved": approved };
+  }
   if (Number(merged.out) > 0) {
     say(`the base ${base} merged: restack onto ${target}`);
     return { "deps.base_merged": true, "deps.restack": true, "pr.approved": approved };
