@@ -21,6 +21,7 @@ import {
 } from "./graph-spec";
 import { shapeOf } from "../graphs/spec-shape";
 import { CATALOG, EDGE_CASES, borrowedPrompt, cleanDraft, materialiseFake, renamed } from "./fixtures/graph-draft";
+import type { GraphsCatalog } from "./catalog";
 
 /** the smallest legal graph: one agent, one terminal */
 function minimal(over: Partial<GraphSpec> = {}): GraphSpec {
@@ -1686,6 +1687,29 @@ describe("checkGraphDraft: a draft is published only if it would save (HOW-64, H
     expect(check({ ...cleanDraft(), based_on: null })).toEqual([
       "This draft sets default agent settings. A drafted graph starts with none — set them in the builder after saving.",
     ]);
+  });
+
+  describe("based_on may name a graph the catalog omitted to fit its cap", () => {
+    const quickTask = CATALOG.graphs.find((g) => g.name === "quick-task")!;
+    const trimmed: GraphsCatalog = { ...CATALOG, graphs: CATALOG.graphs.filter((g) => g.name !== "quick-task"), omitted: ["quick-task"] };
+
+    test("with the omitted spec at hand, the draft is judged against it, copies included", () => {
+      const specOf = (name: string) => (name === "quick-task" ? quickTask.spec : undefined);
+      expect(checkGraphDraft(cleanDraft(), trimmed, materialiseFake, specOf)).toEqual([]);
+    });
+
+    test("without it, the refusal says the graph was omitted rather than that it does not exist", () => {
+      expect(checkGraphDraft(cleanDraft(), trimmed, materialiseFake)).toEqual([
+        "graph.draft.based_on names `quick-task`, which the catalog omitted to fit its size cap, and this check cannot read its spec. Name one of `look-only`, or null.",
+      ]);
+    });
+
+    test("a name that is neither listed nor omitted is still refused as before", () => {
+      const specOf = () => quickTask.spec;
+      expect(checkGraphDraft({ ...cleanDraft(), based_on: "no-such-graph" }, trimmed, materialiseFake, specOf)).toEqual([
+        "graph.draft.based_on names `no-such-graph`, which is not a graph in the catalog. Name one of `look-only`, or null.",
+      ]);
+    });
   });
 
   test("every missing part of the envelope is named at once", () => {

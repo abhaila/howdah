@@ -47,7 +47,8 @@ import { readyHarnesses } from "../engine/executors/harness-failure";
 import { harnessStatuses } from "../engine/harness-status";
 import { describeFallbackChain, harnessNames, harnessSpec, isHarness, resolveFallbackChain } from "../core/harnesses";
 import { graphCatalog } from "../graphs/index";
-import { loadRegistry, catalogOf } from "../graphs/registry";
+import { loadRegistry, catalogOf, type Registry } from "../graphs/registry";
+import { specOf } from "../core/graph-spec";
 import { materialiseBodies } from "../graphs/builder";
 import { promptSearchPath } from "../graphs/local";
 import { howdahHome, loadConfig, saveConfig, resolveWorkspace, repoNameFor, workspaceNameFor, verifyCommandFor, defaultBranchFor, packageCheckFor, setPackageCheck, setVerifyCommand, setupCommandFor, setSetupCommand, trackerFor, setTracker, isTracker, TRACKERS, type Tracker, stuckThresholds, diagnosticsCommandFor, setDiagnosticsCommand, diagnosticsCommandProblem, previewFor, setPreview, inheritsUserSettings, setInheritUserSettings, agentEnvFor, codexSandboxFor, ensureHowdahHome } from "../config/config";
@@ -67,7 +68,7 @@ const base = howdahHome();
 const ROOT = assetRoot();
 const runsDir = join(base, "runs");
 
-function executors() {
+function executors(registry?: Registry) {
   // HOWDAH_STUB short-circuits real agent spawns — tests and dry runs
   return process.env.HOWDAH_STUB
     ? stubExecutors()
@@ -107,6 +108,9 @@ function executors() {
         // on the text Save would write — both read $HOWDAH_HOME, so both are wired HERE
         catalog: { registry: () => loadRegistry(base, ROOT) },
         materialise: (bodies) => materialiseBodies(base, ROOT, bodies),
+        // a draft may start from a graph `graphs:catalog` omitted to fit its cap: the check reads
+        // that graph's spec from the registry this run already loaded
+        omittedSpecOf: (name) => { const g = registry?.graphs[name]; return g ? specOf(g) ?? undefined : undefined; },
       });
 }
 
@@ -277,7 +281,7 @@ export async function runCommand(argv: string[]): Promise<string> {
   const runId = id ?? newRunId(graphName!) // graph resolved above, so graphName is set;
   const runDir = join(runsDir, runId);
   const engine: Engine = new Engine(graph, {
-    dir: runDir, executors: executors(), cwd, folderKind, name, parent, overrides,
+    dir: runDir, executors: executors(registry), cwd, folderKind, name, parent, overrides,
     diagnosticsCommandFor: (repoPath) => diagnosticsCommandFor(loadConfig(base), repoPath), // HOW-39
     promptsDir: promptSearchPath(base, ROOT),
     inlinePrompts: registry.prompts?.[graphName!], // HOW-133: a DOT graph's own step files
@@ -344,7 +348,7 @@ async function runResume(
   const pinned = pinnedHarness(readLog(path));
   const engine: Engine = new Engine(runGraph, {
     dir: runDir,
-    executors: executors(),
+    executors: executors(registry),
     promptsDir: promptSearchPath(base, ROOT),
     inlinePrompts: registry.prompts?.[started.graph], // HOW-133; a resume pins only what is not pinned yet
     cwd: started.cwd,

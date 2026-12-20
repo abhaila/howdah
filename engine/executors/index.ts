@@ -30,7 +30,7 @@ import { qaRunExecutor } from "./qa";
 import type { Notifier } from "../attention";
 import type { StuckThresholds } from "./stuck";
 import type { GraphsCatalogBuiltinOpts } from "./catalog";
-import type { MaterialiseBodies } from "../../core/graph-spec";
+import type { GraphSpec, MaterialiseBodies } from "../../core/graph-spec";
 import type { Tracker } from "../../core/tracker";
 import { join } from "node:path";
 
@@ -116,17 +116,19 @@ export interface LiveExecutorDeps {
   catalog?: GraphsCatalogBuiltinOpts;
   /** HOW-56 T5: copies → text, so every agent executor's outputs check can judge a `graph.draft` */
   materialise?: MaterialiseBodies;
+  /** the spec of a graph the draft catalog omitted (core/graph-spec.ts checkGraphDraft) */
+  omittedSpecOf?: (name: string) => GraphSpec | undefined;
 }
 
 /** the real registry: agent nodes dispatch on their declared harness (default claude) */
 export function liveExecutors(deps: LiveExecutorDeps): EngineOpts["executors"] {
-  const { stuck, materialise, agentEnvFor } = deps;
-  const claude = claudeExecutor({ attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.claudeBinary, stuck, inheritsUserSettings: deps.inheritsUserSettings, agentEnvFor, materialise });
-  const codexDeps = { attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.codexBinary, stuck, agentEnvFor, materialise };
+  const { stuck, materialise, agentEnvFor, omittedSpecOf } = deps;
+  const claude = claudeExecutor({ attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.claudeBinary, stuck, inheritsUserSettings: deps.inheritsUserSettings, agentEnvFor, materialise, omittedSpecOf });
+  const codexDeps = { attentionDir: deps.attentionDir, viewerBase: deps.viewerBase, notifiers: deps.notifiers, binary: deps.codexBinary, stuck, agentEnvFor, materialise, omittedSpecOf };
   const codex = codexExecutor({ ...codexDeps, sandboxFor: deps.codexSandboxFor });
   const codexReadOnly = codexExecutor({ ...codexDeps, sandbox: "read-only" });
-  const cursor = cursorExecutor({ binary: deps.cursorBinary, stuck, agentEnvFor, materialise });
-  const cursorReadOnly = cursorExecutor({ binary: deps.cursorBinary, readOnly: true, stuck, agentEnvFor, materialise });
+  const cursor = cursorExecutor({ binary: deps.cursorBinary, stuck, agentEnvFor, materialise, omittedSpecOf });
+  const cursorReadOnly = cursorExecutor({ binary: deps.cursorBinary, readOnly: true, stuck, agentEnvFor, materialise, omittedSpecOf });
   // opencode has no CLI of its own yet: it runs through the claude executor, as it always
   // has (core/harnesses.ts marks it `internal` and points its binary at claude's)
   const byHarness: Record<HarnessName, Executor> = { claude, opencode: claude, codex, cursor };

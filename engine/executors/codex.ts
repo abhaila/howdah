@@ -67,7 +67,7 @@ import { ASK_IN_OUTPUT_REFUSAL } from "../../core/answer";
 import { isDenyReply } from "./reply";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
 import { RanCommands } from "./ran-commands";
-import type { MaterialiseBodies } from "../../core/graph-spec";
+import type { GraphSpec, MaterialiseBodies } from "../../core/graph-spec";
 import { classifyHarnessExit, compactionNote, contextExhaustedFailure, turnErrorFailure } from "./harness-failure";
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
 import { readLog } from "../../log/write";
@@ -91,6 +91,7 @@ export class CodexRpcError extends Error {
 export interface CodexExecutorOpts {
   /** HOW-56 T5: copies → text, so the outputs check can judge a `graph.draft` (outputs.ts) */
   materialise?: MaterialiseBodies;
+  omittedSpecOf?: (name: string) => GraphSpec | undefined;
   attentionDir: string;
   binary?: string;
   model?: string;
@@ -173,7 +174,7 @@ export function codexExecutor(opts: CodexExecutorOpts): Executor {
     const writeKeys = Object.keys(def.writes ?? {});
     // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
     const ran = new RanCommands("codex");
-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list(), cwd: effectiveCwd(log.path, cwd) ?? dirname(log.path), types: outputTypes }); // HOW-51, HOW-56 T5, HOW-86, HOW-102, HOW-128
+    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, omittedSpecOf: opts.omittedSpecOf, ranCommands: ran.list(), cwd: effectiveCwd(log.path, cwd) ?? dirname(log.path), types: outputTypes }); // HOW-51, HOW-56 T5, HOW-86, HOW-102, HOW-128
     // HOW-55: codex has no switch for the operator's own config, so what it reads regardless is
     // recorded — hashed — on every attempt; a run can say what it ran with even where it cannot choose
     // HOW-80: an allowlist, never the runner's whole environment; the names (not values) and the

@@ -17,7 +17,7 @@ import { asEvidenceResult, EVIDENCE_KEY } from "../../core/evidence";
 import { VERIFY_RESULT_KEY } from "../../core/verify";
 import { REPRO_KEY, reproProblem } from "../../core/repro";
 import { asGraphsCatalog, GRAPH_DRAFT_KEY, GRAPHS_CATALOG_KEY } from "../../core/catalog";
-import { checkGraphDraft, type MaterialiseBodies } from "../../core/graph-spec";
+import { checkGraphDraft, promptIdsOf, type GraphSpec, type MaterialiseBodies } from "../../core/graph-spec";
 import { readDraftFiles, type ParsedDraft } from "../../core/graph-draft-dot";
 import { COPILOT_TURN_KEY, copilotTurnProblem } from "../../core/copilot";
 import { outputTypeProblem, type OutputTypes } from "../../core/output-types";
@@ -59,6 +59,8 @@ export interface ParsedOutputs {
 export interface CheckDeps {
   /** HOW-56 T5: copies → the text Save would write (graphs/builder.ts materialiseBodies) */
   materialise?: MaterialiseBodies;
+  /** the spec of a graph `graphs:catalog` omitted to fit its cap, so a draft may still start from it */
+  omittedSpecOf?: (name: string) => GraphSpec | undefined;
   /** HOW-86: the shell commands this attempt ran, in full — a command row must match one */
   ranCommands?: readonly RanCommand[];
   /** HOW-128: the attempt's working directory, so a leading `cd <it> &&` is not another command */
@@ -130,9 +132,12 @@ export function readGraphDraft(draft: unknown, reads: Record<string, unknown>, d
   if (!catalog) return { problem: `catalog not available to this step — a ${GRAPH_DRAFT_KEY} is checked against \`${GRAPHS_CATALOG_KEY}\`, which the step must read` };
   if (!deps.materialise) return { problem: `this installation cannot read prompt bodies to check a ${GRAPH_DRAFT_KEY} — it did not wire one` };
   const refused = (problems: string[]) => ({ problem: `the draft cannot be saved:\n${problems.map((p) => `- ${p}`).join("\n")}` });
-  const read = readDraftFiles(draft, { knownPrompts: [...new Set(catalog.graphs.flatMap((g) => g.promptIds))], materialise: deps.materialise });
+  const basedOn = typeof draft === "object" && draft !== null && typeof (draft as { based_on?: unknown }).based_on === "string" ? (draft as { based_on: string }).based_on : undefined;
+  const omittedBase = basedOn && catalog.omitted?.includes(basedOn) ? deps.omittedSpecOf?.(basedOn) : undefined;
+  const knownPrompts = [...new Set([...catalog.graphs.flatMap((g) => g.promptIds), ...promptIdsOf(omittedBase)])];
+  const read = readDraftFiles(draft, { knownPrompts, materialise: deps.materialise });
   if (!read.ok) return refused(read.problems);
-  const problems = checkGraphDraft(read.draft, catalog, deps.materialise);
+  const problems = checkGraphDraft(read.draft, catalog, deps.materialise, deps.omittedSpecOf);
   return problems.length ? refused(problems) : { draft: read.draft };
 }
 

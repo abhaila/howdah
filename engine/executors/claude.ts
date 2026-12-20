@@ -53,7 +53,7 @@ import { mapClaudeEvent, buildClaudePermissionResponse, buildClaudeUserTurn, cla
 import { QA_MCP_SERVER } from "../../core/qa";
 import { buildRepairInstruction, checkWrites, parseOutputs } from "./outputs";
 import { RanCommands } from "./ran-commands";
-import type { MaterialiseBodies } from "../../core/graph-spec";
+import type { GraphSpec, MaterialiseBodies } from "../../core/graph-spec";
 import type { AgentConfig } from "../../core/graph";
 import { classifyHarnessExit, compactionNote, contextExhaustedFailure, turnErrorFailure } from "./harness-failure";
 import { AttentionCenter, osNotifier, type Notifier } from "../attention";
@@ -76,6 +76,7 @@ import { ASK_IN_OUTPUT_REFUSAL } from "../../core/answer";
 export interface ClaudeExecutorOpts {
   /** HOW-56 T5: copies → text, so the outputs check can judge a `graph.draft` (outputs.ts) */
   materialise?: MaterialiseBodies;
+  omittedSpecOf?: (name: string) => GraphSpec | undefined;
   attentionDir: string;
   binary?: string; // overridable for tests (fake-claude fixture)
   permissionMode?: string; // default auto — full Claude Code autonomy without bypass mode
@@ -144,7 +145,7 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
     const writeKeys = Object.keys(def.writes ?? {});
     // HOW-86: every shell command of the attempt, in full, so a command row is checked against it
     const ran = new RanCommands((agentConfig?.harness ?? "claude"));
-    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, ranCommands: ran.list(), cwd: effectiveCwd(log.path, cwd) ?? dirname(log.path), types: outputTypes }); // HOW-51, HOW-56 T5, HOW-86, HOW-102, HOW-128
+    const check = (w: Record<string, unknown>) => checkWrites(w, reads ?? {}, { materialise: opts.materialise, omittedSpecOf: opts.omittedSpecOf, ranCommands: ran.list(), cwd: effectiveCwd(log.path, cwd) ?? dirname(log.path), types: outputTypes }); // HOW-51, HOW-56 T5, HOW-86, HOW-102, HOW-128
     // HOW-53: resolveAgentConfig makes a readOnly node "plan", whatever any override says
     const permissionMode = agentConfig?.permissionMode ?? opts.permissionMode ?? "auto";
     const readOnly = permissionMode === "plan";

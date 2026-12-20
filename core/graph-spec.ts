@@ -1890,7 +1890,13 @@ export function draftMetaProblems(draft: Readonly<Record<string, unknown>>): str
  * be resolved, the spec is still judged against the ids it was given, without the body checks —
  * a missing copy would otherwise echo as "has no file yet" on top of its own sentence.
  */
-export function checkGraphDraft(value: unknown, catalog: GraphsCatalog, materialise: MaterialiseBodies): string[] {
+export function checkGraphDraft(
+  value: unknown,
+  catalog: GraphsCatalog,
+  materialise: MaterialiseBodies,
+  /** the spec of a graph the catalog OMITTED to fit its cap — the base a drafter may still name */
+  omittedSpecOf?: (name: string) => GraphSpec | undefined,
+): string[] {
   let draft = value;
   if (typeof draft === "string") {
     try {
@@ -1910,16 +1916,22 @@ export function checkGraphDraft(value: unknown, catalog: GraphsCatalog, material
   if (parsed && !parsed.ok) shape.push(`${GRAPH_DRAFT_KEY}.spec is not a graph Howdah can read: ${parsed.error}`);
   let base: GraphSpec | undefined;
   if (typeof draft.based_on === "string") {
-    base = catalog.graphs.find((g) => g.name === draft.based_on)?.spec;
-    if (!base)
-      shape.push(`${GRAPH_DRAFT_KEY}.based_on names \`${draft.based_on}\`, which is not a graph in the catalog. Name one of ${catalog.graphs.map((g) => `\`${g.name}\``).join(", ") || "none"}, or null.`);
+    const name = draft.based_on;
+    const omitted = catalog.omitted?.includes(name) ?? false;
+    base = catalog.graphs.find((g) => g.name === name)?.spec ?? (omitted ? omittedSpecOf?.(name) : undefined);
+    if (!base) {
+      const why = omitted
+        ? "which the catalog omitted to fit its size cap, and this check cannot read its spec"
+        : "which is not a graph in the catalog";
+      shape.push(`${GRAPH_DRAFT_KEY}.based_on names \`${name}\`, ${why}. Name one of ${catalog.graphs.map((g) => `\`${g.name}\``).join(", ") || "none"}, or null.`);
+    }
   }
   if (shape.length || !parsed?.ok || !isObj(draft.prompts)) return shape;
   const spec = parsed.spec;
   const prompts = draft.prompts;
 
   const out: string[] = [];
-  const known = [...new Set(catalog.graphs.flatMap((g) => g.promptIds))];
+  const known = [...new Set([...catalog.graphs.flatMap((g) => g.promptIds), ...promptIdsOf(base)])];
   const resolved = resolveDraftBodies(prompts, known);
   let texts: Record<string, string> | undefined;
   if (!resolved.ok) out.push(...resolved.problems.map(neutralSentence));
@@ -1936,6 +1948,11 @@ export function checkGraphDraft(value: unknown, catalog: GraphsCatalog, material
   out.push(...structural.filter(isBlocking).map(neutralSentence));
   out.push(...draftRuleProblems(spec, base, resolved.ok ? { bodies: resolved.bodies } : {}).filter(isBlocking).map(neutralSentence));
   return out;
+}
+
+/** the prompt ids a base's agent steps name — a copy of one is known even when the catalog omitted the base */
+export function promptIdsOf(spec: GraphSpec | undefined): string[] {
+  return (spec?.nodes ?? []).flatMap((n) => (n.kind === "agent" && typeof n.prompt === "string" ? [n.prompt] : []));
 }
 
 /**
