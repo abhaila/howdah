@@ -333,10 +333,10 @@ if (process.env.FAKE_CLAUDE_STEER === "1") {
  * so a test can prove the change never happened. FAKE_CLAUDE_TRY_EXIT_PLAN=1 then asks for
  * ExitPlanMode, as a plan-mode agent does at the end (claude-plan-mode-review.jsonl).
  */
-async function askPermission(id: string, toolName: string, input: Record<string, unknown>, onAllow: () => void) {
+async function askPermission(id: string, toolName: string, input: Record<string, unknown>, onAllow: () => void, extra: Record<string, unknown> = {}) {
   const toolUseId = `toolu_fake_${id}`;
   out({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: toolUseId, name: toolName, input }] } });
-  out({ type: "control_request", request_id: id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: toolUseId } });
+  out({ type: "control_request", request_id: id, request: { subtype: "can_use_tool", tool_name: toolName, display_name: toolName, input, tool_use_id: toolUseId, ...extra } });
   for (;;) {
     const line = JSON.parse(await nextLine()) as any;
     if (line.type !== "control_response" || line.response?.request_id !== id) continue;
@@ -349,7 +349,8 @@ async function askPermission(id: string, toolName: string, input: Record<string,
 if (process.env.FAKE_CLAUDE_TRY_EDIT === "1")
   await askPermission("req-edit", "Edit", { file_path: join(process.cwd(), "edited.txt"), old_string: "a", new_string: "b" }, () => writeFileSync(join(process.cwd(), "edited.txt"), "edited"));
 if (process.env.FAKE_CLAUDE_TRY_EXIT_PLAN === "1")
-  await askPermission("req-exit", "ExitPlanMode", { plan: "# Done\nreviewed" }, () => {});
+  // the real CLI flags ExitPlanMode as needing a person, as it flags AskUserQuestion
+  await askPermission("req-exit", "ExitPlanMode", { plan: "# Done\nreviewed" }, () => {}, { requires_user_interaction: true });
 
 if (process.env.FAKE_CLAUDE_RATELIMIT === "1") {
   const captured = readFileSync(join(import.meta.dir, "../../adapter/fixtures/claude-steer.jsonl"), "utf8")

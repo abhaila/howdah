@@ -484,8 +484,9 @@ export function claudeExecutor(opts: ClaudeExecutorOpts): Executor {
               // ExitPlanMode, which a plan-mode agent reaches for at the end) to this permission
               // channel rather than refusing it, so refusing here is what makes readOnly real —
               // an operator's "allow" would let a reviewer change the code it judges. A question
-              // FOR the operator is not a permission and still reaches them.
-              if (readOnly && ev.requires_user_interaction !== true) {
+              // FOR the operator is not a permission and still reaches them. The CLI also flags
+              // ExitPlanMode as needing a person, but an allow would end plan mode: refuse it too.
+              if (readOnly && (ev.requires_user_interaction !== true || ev.tool_name === "ExitPlanMode")) {
                 send(buildClaudePermissionResponse(ev.id, { behavior: "deny", message: READ_ONLY_REFUSAL }));
                 chunk("tool_result", `refused: ${ev.tool_name} — this step is read-only`, { id: ev.tool_use_id, name: ev.tool_name });
                 break;

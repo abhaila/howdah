@@ -676,6 +676,8 @@ describe("claude plan mode (adapter/fixtures/claude-plan-mode-*.jsonl)", () => {
   test("ExitPlanMode is a permission request, not a no-op", () => {
     const asks = load("claude-plan-mode-review.jsonl").filter((e) => e.type === "permission_request");
     expect(asks.map((e) => (e as { tool_name: string }).tool_name)).toEqual(["ExitPlanMode"]);
+    // flagged like a question, so the read-only refusal must not rely on the flag alone
+    expect((asks[0] as { requires_user_interaction?: boolean }).requires_user_interaction).toBe(true);
   });
 
   test("an Edit is a permission request — the CLI does not refuse it itself", () => {
