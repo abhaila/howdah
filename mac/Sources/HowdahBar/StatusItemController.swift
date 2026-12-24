@@ -15,6 +15,8 @@ final class StatusItemController: NSObject {
     private let summary = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let address = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let open = NSMenuItem(title: "Open Howdah", action: #selector(openViewer), keyEquivalent: "o")
+    /// HOW-162: a core CLI the server cannot find, in one disabled line; hidden when none is missing.
+    private let missingCLI = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var base: URL?
     private let swarm = SwarmView(frame: .zero)
     private var title = ""
@@ -49,13 +51,15 @@ final class StatusItemController: NSObject {
         menu.autoenablesItems = false
         summary.isEnabled = false
         address.isEnabled = false
+        missingCLI.isEnabled = false
+        missingCLI.isHidden = true
         open.target = self
         let chooseHome = NSMenuItem(title: "Howdah Home Folder…", action: #selector(chooseHome), keyEquivalent: "")
         chooseHome.target = self
         let quit = NSMenuItem(title: "Quit HowdahBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let setShortcut = setShortcutItem
         setShortcut.target = self
-        for entry in [summary, address, .separator(), open, chooseHome, setShortcut, .separator(), quit] { menu.addItem(entry) }
+        for entry in [summary, address, missingCLI, .separator(), open, chooseHome, setShortcut, .separator(), quit] { menu.addItem(entry) }
         // HOW-152: no `item.menu`, or every click would open the menu and none would reach `clicked`
         item.button?.target = self
         item.button?.action = #selector(clicked)
@@ -95,6 +99,17 @@ final class StatusItemController: NSObject {
         address.title = base.map { "At \($0.absoluteString)" } ?? "Home folder: \(home.path)"
         // HOW-154: the window has a state of its own for a server that is not there
         open.isEnabled = true
+    }
+
+    /// HOW-162: the sentence from missingCLISentence, or nil for no line.
+    func showMissingCLI(_ sentence: String?) {
+        missingCLI.title = sentence ?? ""
+        missingCLI.isHidden = sentence == nil
+    }
+
+    /// HOW-162: "Check for Updates…", only when Sparkle is configured in this build.
+    func addUpdatesItem(_ entry: NSMenuItem) {
+        menu.insertItem(entry, at: menu.index(of: setShortcutItem) + 1)
     }
 
     /// The rows the swarm is drawn from; nil when not connected.

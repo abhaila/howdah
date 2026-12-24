@@ -298,6 +298,10 @@ streak trails and a crisp burst on merge.
    "Howdah isn't running" state otherwise. Starting it from a GUI app hits the PATH problem
    (GUI apps don't inherit the shell's PATH, so `bun`, `claude` and `codex` are not found).
    Solve it with HOW-141's binary and a LaunchAgent, not in slice 1.
+   DECIDED (HOW-162): the release app carries the binary in `Contents/Resources/howdah` and
+   writes a per-user LaunchAgent `dev.howdah.server` whose PATH is built from where the CLIs'
+   installers put them. A live `server.json` is always used first, so no second server is
+   started; quitting the app leaves the server running. See `mac/README.md`, The server.
 4. **Signing and notarisation.** "Others can use Howdah" needs a Developer ID to get past
    Gatekeeper, which means a paid Apple Developer account. Until then the app is built from
    source.
@@ -329,9 +333,11 @@ streak trails and a crisp burst on merge.
   `mac/README.md`, never in `docs/quickstart.md`: every `sh` block there is executed by
   `docs/quickstart.test.ts` (HOW-144), and the bun suite assumes no Xcode. The quickstart only
   links to `mac/README.md`. The viewer must already be running.
-- **Later:** a signed, notarised DMG and a Homebrew cask, with Sparkle for updates and
-  `HowdahBar` starting the HOW-141 binary as a LaunchAgent. This needs an Apple Developer ID
-  and a CI workflow, so the GitHub token needs the `workflow` scope.
+- **Now (HOW-162):** `release.yml` builds an UNSIGNED (ad-hoc) arm64 DMG and the Homebrew cask
+  `howdah-app`, with `HowdahBar` starting the HOW-141 binary as a LaunchAgent and Sparkle wired
+  in but off until a feed and key are configured. First open is right-click → Open.
+- **Later:** Developer ID signing and notarisation (HOW-158), which need the paid Apple
+  account, and a hosted appcast.
 
 ## Next Steps
 

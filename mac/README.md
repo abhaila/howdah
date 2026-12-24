@@ -20,8 +20,8 @@ The screensaver (HOW-156) is a second product of the same package; see The scree
 - macOS 14 or later.
 - A Swift 6 toolchain. The Command Line Tools are enough (`xcode-select --install`); Xcode is
   not needed.
-- The network, for the first build: SwiftPM fetches one dependency, KeyboardShortcuts (see The
-  hotkey).
+- The network, for the first build: SwiftPM fetches two dependencies, KeyboardShortcuts (see The
+  hotkey) and Sparkle (see Releases).
 
 Nothing here is part of the bun suite. `bun test` and `bun run check` do not read `mac/`.
 
@@ -36,9 +36,16 @@ swift build                 # build the package (debug)
 open build/HowdahBar.app    # run it; quit from its menu
 ```
 
-`build-app.sh` lays the bundle out by hand around `Info.plist` and signs it ad hoc. There is no
-Xcode project, Developer ID signature or notarisation yet, so the app is for the machine that
-built it.
+`build-app.sh` lays the bundle out by hand around `Info.plist`, embeds `Sparkle.framework` and
+signs it all ad hoc, inside-out. There is no Xcode project, Developer ID signature or
+notarisation yet (HOW-158). Built like this, without `--binary`, the app only follows a server
+you start yourself; see The server (LaunchAgent) for the build that starts one.
+
+```bash
+bun install/build.ts --target darwin-arm64           # from the repo root: the howdah binary
+mac/build-app.sh --binary dist/howdah-darwin-arm64 --version 0.0.1
+mac/build-dmg.sh --out dist                          # dist/HowdahBar-0.0.1.dmg
+```
 
 Use `./test.sh`, not a bare `swift test`. The tests use swift-testing. With only the Command
 Line Tools, SwiftPM does not find that framework by itself, and `test.sh` passes the flags that
@@ -299,6 +306,92 @@ Change the home folder from the menu (Howdah Home Folder…). To set it for one 
 open build/HowdahBar.app --args -home /path/to/home
 ```
 
+## The server (LaunchAgent)
+
+HOW-162. An app built with `--binary` carries the howdah binary at
+`HowdahBar.app/Contents/Resources/howdah`, and starts the server itself as a per-user
+LaunchAgent, so no terminal is needed. At each launch and each change of home folder it decides
+(`HowdahBarCore/LaunchAgent.swift`, pure and tested):
+
+1. The home's `server.json` names a live process: that server is used and nothing is started.
+   This is why quitting and reopening the app never starts a second server.
+2. This copy carries no binary (a from-source `./build-app.sh`): nothing is started, and the
+   item says "Howdah isn't running" until you start one.
+3. `~/Library/LaunchAgents/dev.howdah.server.plist` is byte for byte the one wanted:
+   `launchctl kickstart gui/$UID/dev.howdah.server`, without `-k`, so a running server is left
+   alone. When it is not loaded, it is bootstrapped.
+4. Otherwise (no plist yet, the app moved, the home changed, a new binary): the plist is
+   written, the old agent booted out if loaded, and the new one bootstrapped.
+
+After 3 or 4 the app waits up to 15 seconds for `server.json` before it starts looking, so it
+never mistakes another home's server on :4711 for this one. One stderr line says what was done:
+
+```
+howdahbar: server-agent install plist=/Users/you/Library/LaunchAgents/dev.howdah.server.plist bootstrap status=0
+howdahbar: server-agent ready after 0.4s
+howdahbar: server-agent use-running
+howdahbar: server-agent kickstart
+```
+
+The agent runs `howdah web` with `RunAtLoad`, restarts it only when it did not exit cleanly
+(`KeepAlive {SuccessfulExit: false}`, at most every 30 seconds), and logs to
+`~/Library/Logs/Howdah/server.log`. Its environment is `PATH`, plus `HOWDAH_HOME` for a home
+other than `~/.howdah`, plus `HOWDAH_PORT` when the `serverPort` default is set
+(`--args -serverPort 4799`, for a check beside a running viewer). Quitting the app leaves the
+server running, so your runs keep being served. macOS shows a one-time "App Background
+Activity" notice naming `howdah` the first time; it lists the agent under System Settings →
+General → Login Items & Extensions.
+
+**The PATH.** launchd gives an agent no shell, so the PATH is built from where the CLIs'
+installers put them, in this order and only where the directory exists: `/opt/homebrew/bin`,
+`/usr/local/bin`, `~/.local/bin` (claude's native installer), `~/.npm-global/bin`, the `prefix`
+in `~/.npmrc` plus `/bin`, `~/.bun/bin`, nvm's default node (`~/.nvm/alias/default` matched
+against `~/.nvm/versions/node/*`, else the highest installed), then
+`/usr/bin:/bin:/usr/sbin:/sbin`. It is worked out again at each launch, so a CLI installed later
+is found after you quit and reopen HowdahBar.
+
+When the app connects it reads `GET /api/harnesses` (read-only) once, and when the server
+cannot find a core CLI the menu says so in one line, for example "codex isn't on the PATH
+Howdah's server uses — install it, then quit and reopen HowdahBar." To see what the server sees,
+run doctor with the agent's PATH (and the USER and TMPDIR launchd also gives it; without USER,
+claude cannot read its login from the keychain):
+
+```bash
+env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" \
+  PATH="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:PATH' ~/Library/LaunchAgents/dev.howdah.server.plist)" \
+  "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' ~/Library/LaunchAgents/dev.howdah.server.plist)" doctor
+# ✓ claude CLI               2.1.348 (Claude Code)
+# ✗ codex CLI                not on PATH — install codex (subscription auth)
+```
+
+To stop the server and remove the agent (the app writes it again at its next launch):
+
+```bash
+launchctl bootout gui/$UID/dev.howdah.server
+rm ~/Library/LaunchAgents/dev.howdah.server.plist
+```
+
+## Releases
+
+HOW-162. `.github/workflows/release.yml`'s `mac-app` job builds HowdahBar.app around the
+release's own `howdah-darwin-arm64` binary, puts it in `HowdahBar-<version>.dmg`
+(`build-dmg.sh`), checks the mounted copy (signature, `Info.plist`, `howdah --version`), and
+renders the Homebrew cask `howdah-app` (`install/cask.ts`) with the DMG's sha256. Both are the
+`howdah-mac` artifact of every run; only a version tag attaches them to a GitHub release and
+pushes the cask to the tap's `Casks/`.
+
+The DMG is arm64 and macOS 14 or later, and it is signed ad hoc only. The first time, open the
+app with right-click → Open (or System Settings → Privacy & Security → Open Anyway).
+
+**Updates (Sparkle 2.11.1, pinned exactly).** Off unless configured. `build-app.sh` writes
+`SUFeedURL` and `SUPublicEDKey` into `Info.plist` only when `SPARKLE_FEED_URL` and
+`SPARKLE_PUBLIC_ED_KEY` are both set (repo variables in CI). Without them the app creates no
+updater and shows no "Check for Updates…". To turn it on: run Sparkle's `generate_keys`, store
+the private key as the `SPARKLE_PRIVATE_KEY` secret, set the public key as the
+`SPARKLE_PUBLIC_ED_KEY` variable and the feed address as `SPARKLE_FEED_URL`. The job then signs
+an `appcast.xml` with `generate_appcast`; without the secret it says "appcast skipped" and
+succeeds. Hosting the appcast is not done yet.
+
 ## How it follows the server
 
 - It follows `/api/board/events` and refetches `GET /api/runs` on each change.
@@ -487,6 +580,8 @@ the server), and a setting for another home folder.
 | `Sources/HowdahBarCore/Notch.swift`, `Sources/HowdahBar/Notch*.swift` | HOW-157, the notch. The core file holds every decision: where the notch is, which style the panel takes, its frame, when a new ask opens it, and what the hotkey does to it. `NotchScreen.swift` reads the screens, `NotchPresentation.swift` dresses the panel as the notch and undresses it, and `NotchAsksController.swift` feeds the rule the attention list. |
 | `Sources/HowdahSaver/` | HOW-156, the screensaver: `HowdahSaverView.swift` (the `ScreenSaverView`, which wires the client's state to the web view) and `SaverWeb.swift` (the web view, its two guards, and what it may load). Every decision is in `HowdahBarCore/Saver.swift`. |
 | `Sources/HowdahSaverPreview/` | A window that hosts that view, for checks. |
+| `Sources/HowdahBarCore/LaunchAgent.swift`, `Harnesses.swift`, `Updates.swift`; `Sources/HowdahBar/ServerAgent.swift`, `Updater.swift` | HOW-162: the server's LaunchAgent (the plist, its PATH, the start decision, the launchctl arguments) and its IO; the missing-CLI sentence from `GET /api/harnesses`; whether Sparkle is configured, and the updater. |
+| `build-dmg.sh` | HOW-162: the DMG around `build/HowdahBar.app`. |
 | `Tests/HowdahBarCoreTests/` | The tests, and `Fixtures/`, recorded from the real endpoints. |
 | `Saver-Info.plist`, `build-saver.sh` | The screensaver bundle's plist (`NSPrincipalClass` is `HowdahSaverView`) and the script that lays the bundle out. |
 | `Info.plist` | The bundle's: `NSAllowsLocalNetworking`. There is no `LSUIElement`: the app has a Dock icon. |
@@ -526,6 +621,14 @@ curl -s http://127.0.0.1:4799/api/tokens > $F/tokens.json
 curl -sN --max-time 12 http://127.0.0.1:4799/api/board/events > $F/board-events.txt
 cp $HOWDAH_VISUAL_OUT/home/server.json $F/server.json
 bash tools/visual/serve.sh stop
+```
+
+`harnesses.json` (HOW-162) is what a server over an EMPTY home answers on a machine with claude
+and without codex, so the tests see a core CLI missing:
+
+```bash
+H=$(mktemp -d); HOWDAH_HOME=$H HOWDAH_PORT=47163 dist/howdah-darwin-arm64 web &
+curl -s http://127.0.0.1:47163/api/harnesses | python3 -m json.tool > $F/harnesses.json; kill %1
 ```
 
 The demo home has runs that are live and runs that ended, and runs waiting on you, which the
