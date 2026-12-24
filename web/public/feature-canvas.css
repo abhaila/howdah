@@ -48,7 +48,7 @@
   --color-on-primary-container: var(--primary);
 }
 
-/* the toolbar and zoom/undo read in DM Sans at the 12/13 steps */
+/* the toolbar and zoom/undo read in the display face at the two smallest steps */
 .excalidraw .App-toolbar,
 .excalidraw .App-menu,
 .excalidraw .layer-ui__wrapper {
@@ -60,6 +60,25 @@
 .excalidraw .reset-zoom-button,
 .excalidraw .undo-redo-buttons button {
   font-family: var(--font-display);
+  font-size: var(--type-xs) !important;
+}
+/* HOW-159: the properties panel's labels and the slider's bubble are 12px in Excalidraw, which
+   is under the scale's floor; they take its smallest step */
+.excalidraw .panelColumn h3,
+.excalidraw .panelColumn legend,
+.excalidraw .panelColumn .control-label,
+.excalidraw .panelColumn .buttonList label,
+.excalidraw .color-picker__heading,
+.excalidraw .color-picker-content--canvas-title,
+.excalidraw .picker-collapsible,
+.excalidraw .dropdown-menu.fonts .dropdown-menu-group-title,
+.excalidraw .RadioGroup__choice,
+.excalidraw .zero-label,
+.excalidraw .value-bubble {
+  font-size: var(--type-xs);
+}
+/* "No shades available for this color" is sized inline (0.75rem), so only !important reaches it */
+.excalidraw .color-picker-content--default > div {
   font-size: var(--type-xs) !important;
 }
 /* the colour picker's hex field (14px in Excalidraw) reads at the controls' step */

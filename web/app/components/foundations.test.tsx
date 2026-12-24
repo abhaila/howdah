@@ -391,6 +391,21 @@ describe("Drawer — a non-modal panel that Esc closes", () => {
     expect($(el, '[data-slot="drawer"]')).toBeNull();
   });
 
+  // HOW-159 (DESIGN.md The window): "the details drawer starts closed" — at every width, not only below 1280px
+  test("useDrawer starts closed however wide the window is, until the operator has chosen", () => {
+    const width = window.innerWidth;
+    (window as { innerWidth: number }).innerWidth = 1920;
+    try {
+      localStorage.removeItem("howdah.test.fresh.open");
+      let state: ReturnType<typeof useDrawer> | null = null;
+      function Probe() { state = useDrawer("howdah.test.fresh"); return null; }
+      render(<Probe />);
+      expect(state!.open).toBe(false);
+    } finally {
+      (window as { innerWidth: number }).innerWidth = width;
+    }
+  });
+
   test("useDrawer remembers open/closed like every other pane preference", () => {
     let state: ReturnType<typeof useDrawer> | null = null;
     function Probe() { state = useDrawer("howdah.test.details"); return null; }

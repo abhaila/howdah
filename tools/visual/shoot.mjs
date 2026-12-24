@@ -86,7 +86,9 @@ const made = [];
 
 /** everything measured in the page, in one evaluate */
 const AUDIT = () => {
-  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+  // what a closed <details> holds is laid out but not shown, and opening it is the way to it
+  const shut = (e) => { const d = e.closest("details:not([open])"); return !!d && !e.closest("summary"); };
+  const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !shut(e); };
   const sel = (e) => { let s = e.tagName.toLowerCase(); if (e.id) s += "#" + e.id; const c = (typeof e.className === "string" ? e.className : "").trim().split(/\s+/).filter(Boolean).slice(0, 3).join("."); if (c) s += "." + c; return s; };
   const path = (e) => { const p = []; for (let n = e, i = 0; n && n !== document.body && i < 3; n = n.parentElement, i++) p.unshift(sel(n)); return p.join(" > "); };
   const txt = (e) => (e.innerText || e.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 70);
@@ -150,7 +152,9 @@ const AUDIT = () => {
   // ellipsis with no way to read the value
   const truncated = [];
   for (const e of document.body.querySelectorAll("*")) {
-    if (!vis(e)) continue;
+    // far up a long transcript the browser skips the row (content-visibility: auto), so its
+    // Truncate has not measured yet; it does the moment the row is scrolled to
+    if (!vis(e) || (e.checkVisibility && !e.checkVisibility({ contentVisibilityAuto: true }))) continue;
     const s = getComputedStyle(e);
     const single = s.textOverflow === "ellipsis" && e.scrollWidth > e.clientWidth + 1;
     const clamp = s.webkitLineClamp !== "none" && e.scrollHeight > e.clientHeight + 1;
@@ -232,9 +236,15 @@ async function focusAudit(page, max = 40) {
   return { stops: rows.length, unringed: rows.filter((r) => !r.ringed && !r.inFrame), offscreen: rows.filter((r) => r.offscreen).map((r) => r.el + " " + r.text) };
 }
 
-const browser = await chromium.launch();
+let browser = await chromium.launch();
+/** HOW-159: how long a click or a wait may take. The default is unchanged; a loaded machine may
+ *  raise it. It changes how long a step waits, never what the audit measures. */
+const STEP_TIMEOUT = Number(process.env.SHOOT_TIMEOUT_MS) || 3500;
 
 async function withPage(theme, vp, fn) {
+  // HOW-159: one chromium serves the whole run, and one crash used to throw away every pass after
+  // it. A dead browser is relaunched AND recorded as a failure, so that run can never be the PASS run.
+  if (!browser.isConnected()) { failures.push(`browser relaunched before a ${theme} ${vp.width}x${vp.height} pass`); browser = await chromium.launch(); }
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, reducedMotion: "reduce", permissions: ["clipboard-read", "clipboard-write"] });
   await ctx.addInitScript((t) => { try { sessionStorage.setItem("howdah-splash", "1"); for (const k of Object.keys(localStorage)) localStorage.removeItem(k); localStorage.setItem("howdah-theme", t); } catch {} }, theme);
   // HOW-110: nothing may leave 127.0.0.1 — a font, a library, an embed, a CDN fallback. Every
@@ -248,9 +258,11 @@ async function withPage(theme, vp, fn) {
     }
   });
   const page = await ctx.newPage();
-  page.setDefaultTimeout(3500);
+  page.setDefaultTimeout(STEP_TIMEOUT);
   page.on("pageerror", (e) => failures.push(`pageerror: ${e.message.slice(0, 200)}`));
-  try { await fn(page); } finally { await ctx.close(); }
+  try { await fn(page); }
+  catch (e) { if (browser.isConnected()) throw e; failures.push(`${theme} ${vp.width}x${vp.height} pass: the browser died (${String(e.message).split("\n")[0].slice(0, 160)})`); }
+  finally { await ctx.close().catch(() => {}); }
 }
 
 /** one shot: go, settle, act, capture (+ optional audit) */
@@ -265,8 +277,18 @@ function mk(page, theme, suffix = "") {
     if (opts.audit) { try { audits[full] = await page.evaluate(AUDIT); } catch (e) { failures.push(`${full}: audit ${e.message.slice(0, 120)}`); } }
     if (opts.focus) { try { audits[full].focus = await focusAudit(page, opts.focus === true ? 40 : opts.focus); } catch (e) { failures.push(`${full}: focus ${e.message.slice(0, 120)}`); } }
   };
-  const step = async (name, fn) => { if (stepRe && !stepRe.test(name)) return; try { await fn(); } catch (e) { failures.push(`${theme}-${name}${suffix}: ${String(e.message).split("\n")[0].slice(0, 220)}`); } };
-  const tab = (name) => page.getByRole("tab", { name, exact: true }).first().click();
+  const step = async (name, fn) => { if (stepRe && !stepRe.test(name)) return; try { await fn(); } catch (e) { if (process.env.STEP_DEBUG) { console.error(`${theme}-${name}${suffix}:\n${e.message}`); await page.screenshot({ path: join(OUT, `FAILED-${theme}-${name}${suffix}.png`) }).catch(() => {}); } failures.push(`${theme}-${name}${suffix}: ${String(e.message).split("\n")[0].slice(0, 220)}`); } };
+  // HOW-159: a run shows four tabs (Chat, Plan, Build, Report) and the rest under More, so a pane
+  // that is not in the strip is opened from that menu
+  const tab = async (name) => {
+    // the strip has to be there before it is asked what it holds: `count()` does not wait, and on
+    // a slow load "Build" was looked for under More, where it never is
+    await page.getByRole("tablist").first().waitFor();
+    const inStrip = page.getByRole("tab", { name, exact: true });
+    if (await inStrip.count()) return inStrip.first().click();
+    await page.locator('[data-slot="tabs-more"]').first().click();
+    await page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).first().click();
+  };
   /** open → shot → Escape → did it close? */
   const dialog = async (name, open) => {
     await step(`dialog-${name}`, async () => {
@@ -824,7 +846,7 @@ async function fullPass(theme) {
       await step(`${key}-build-expanded`, async () => { await page.getByRole("button", { name: /Expand \d+ tool calls/ }).click(); await snap(`${key}-build-chat-tools-expanded`, { audit: key === "run-done" }); });
       await step(`${key}-plan`, async () => { await tab("Plan"); await snap(`${key}-plan`, aud); });
       await step(`${key}-report`, async () => { await tab("Report"); await snap(`${key}-report`, { audit: true, wait: 1500 }); });
-      await step(`${key}-steps`, async () => { await tab("Steps"); await snap(`${key}-steps-default`, { audit: true }); });
+      await step(`${key}-steps`, async () => { await tab("Build"); await snap(`${key}-steps-default`, { audit: true }); });
       await step(`${key}-steps-selected`, async () => {
         await page.getByRole("button", { name: /^implementation\.implement@1/ }).click();
         await snap(`${key}-steps-step-selected-activity`, aud);
@@ -837,8 +859,8 @@ async function fullPass(theme) {
       await step(`${key}-logs`, async () => { await tab("Logs"); await snap(`${key}-logs`, aud); });
       await step(`${key}-logs-row`, async () => { await page.locator("main [class*=log] button, main .log-row, main table tr").nth(6).click(); await snap(`${key}-logs-row-selected`); });
       await step(`${key}-graph`, async () => { await tab("Graph"); await snap(`${key}-graph`, { ...aud, wait: 900 }); });
-      // HOW-68: the inspector rail is the Details drawer — open by default at 1440, toggled from the header (or ⌘I)
-      await step(`${key}-inspector-hidden`, async () => { await go(`/run/${id}`); await page.getByRole("button", { name: "Hide details" }).click(); await snap(`${key}-build-details-closed`, { audit: true }); await page.getByRole("button", { name: "Show details" }).click(); });
+      // HOW-68: the inspector rail is the Details drawer, toggled from the header (or ⌘I). HOW-159: it starts closed.
+      await step(`${key}-inspector-hidden`, async () => { await go(`/run/${id}`); if (await page.locator("[data-slot='drawer']").count()) await page.getByRole("button", { name: "Hide details" }).click(); await snap(`${key}-build-details-closed`, { audit: true }); await page.getByRole("button", { name: "Show details" }).click(); await snap(`${key}-details-open`, { audit: true }); });
       await step(`${key}-inspector-bottom`, async () => { await page.evaluate(() => { const p = document.querySelector('[data-slot="drawer"] [data-slot="scroll-pane"]'); if (p) p.scrollTop = p.scrollHeight; }); await snap(`${key}-details-bottom`); });
     }
 
@@ -871,15 +893,15 @@ async function fullPass(theme) {
       await step(`${key}-top`, async () => { if (await page.locator('[data-slot="message-scroller-button"][data-direction="start"][data-active="true"]').count()) { await page.getByRole("button", { name: "Scroll to start" }).click({ timeout: 1500 }); await snap(`${key}-build-chat-top`); } });
     }
     // particular panes
-    await step("long-steps", async () => { await go(`/run/${R.long}`); await tab("Steps"); await snap("run-needs-input-long-id-name-steps", { audit: true }); await tab("Plan"); await snap("run-needs-input-long-id-name-plan"); await tab("Logs"); await snap("run-needs-input-long-id-name-logs"); });
+    await step("long-steps", async () => { await go(`/run/${R.long}`); await tab("Build"); await snap("run-needs-input-long-id-name-steps", { audit: true }); await tab("Plan"); await snap("run-needs-input-long-id-name-plan"); await tab("Logs"); await snap("run-needs-input-long-id-name-logs"); });
     await step("question-answer", async () => { await go(`/run/${R.question}`); await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap("run-needs-input-question-card", { audit: true }); });
     await step("effect-card", async () => { await go(`/run/${R.effect}`); await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap("run-needs-input-ambiguous-effect-card"); });
     await step("prose-card", async () => { await go(`/run/${R.prose}`); await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap("run-needs-input-prose-card"); });
-    await step("live-plan", async () => { await go(`/run/${R.live}`); await tab("Plan"); await snap("run-live-plan"); await tab("Steps"); await snap("run-live-steps"); await tab("Graph"); await snap("run-live-graph", { wait: 900 }); });
+    await step("live-plan", async () => { await go(`/run/${R.live}`); await tab("Plan"); await snap("run-live-plan"); await tab("Build"); await snap("run-live-steps"); await tab("Graph"); await snap("run-live-graph", { wait: 900 }); });
     await dialog("run-abort-confirm", async () => { await go(`/run/${R.live}`); await page.getByRole("button", { name: "More run actions" }).click(); await page.getByRole("menuitem", { name: /^Abort/ }).click(); });
     await step("live-controls", async () => { await go(`/run/${R.live}`); await snap("run-live-header-controls", { audit: true }); });
     for (const [key, id] of [["run-plan-feature-awaiting-approval", R.planAwait], ["run-implement-slice-awaiting-approval", R.slice]]) {
-      const openApproval = async () => { await go(`/run/${id}`); await tab("Steps"); await page.getByRole("button", { name: /approve@2/ }).first().click(); await page.waitForTimeout(300); };
+      const openApproval = async () => { await go(`/run/${id}`); await tab("Build"); await page.getByRole("button", { name: /approve@2/ }).first().click(); await page.waitForTimeout(300); };
       await step(`${key}-steps-subtabs`, async () => {
         await openApproval();
         for (const t of ["Approval", "Map", "Drift", "Activity", "Prompt & context", "Output"]) {
@@ -894,32 +916,32 @@ async function fullPass(theme) {
       await dialog(`${key.replace("run-", "")}-send-feedback-confirm`, async () => { await openApproval(); await page.getByRole("button", { name: "Send feedback", exact: true }).click(); });
       await step(`${key}-steps-redesign`, async () => { await openApproval(); await page.getByRole("button", { name: "Redesign", exact: true }).click(); await snap(`${key}-steps-approval-redesign-open`); });
     }
-    await step("parent-tabs", async () => { await go(`/run/${R.parent}`); await page.evaluate(() => { for (const e of document.querySelectorAll("*")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4 && e.getBoundingClientRect().left > innerWidth * 0.6) e.scrollTop = e.scrollHeight; }); await snap("run-plan-feature-parent-with-children-inspector-children"); await tab("Plan"); await snap("run-plan-feature-parent-with-children-plan"); await tab("Steps"); await snap("run-plan-feature-parent-with-children-steps"); await tab("Graph"); await snap("run-plan-feature-parent-with-children-graph", { wait: 900 }); });
+    await step("parent-tabs", async () => { await go(`/run/${R.parent}`); await page.evaluate(() => { for (const e of document.querySelectorAll("*")) if (/(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4 && e.getBoundingClientRect().left > innerWidth * 0.6) e.scrollTop = e.scrollHeight; }); await snap("run-plan-feature-parent-with-children-inspector-children"); await tab("Plan"); await snap("run-plan-feature-parent-with-children-plan"); await tab("Build"); await snap("run-plan-feature-parent-with-children-steps"); await tab("Graph"); await snap("run-plan-feature-parent-with-children-graph", { wait: 900 }); });
     await step("research-context-doc", async () => { await go(`/run/${R.research}`); await tab("Context"); await page.getByRole("button", { name: /^context key report_summary/ }).first().click(); await snap("run-research-done-context-document", { audit: true }); });
     // ---- HOW-68: what is particular to the added states
-    await step("parallel-steps", async () => { await go(`/run/${R.parallelDone}`); await tab("Steps"); await snap("run-parallel-done-steps", { audit: true }); await page.getByRole("button", { name: /^review-change\.style@1/ }).click(); await snap("run-parallel-done-steps-branch-selected", { audit: A }); await tab("Graph"); await snap("run-parallel-done-graph", { audit: A, wait: 900 }); await tab("Context"); await snap("run-parallel-done-context"); });
-    await step("parallel-parked-steps", async () => { await go(`/run/${R.parallelParked}`); await tab("Steps"); await snap("run-parallel-branch-parked-steps", { audit: A }); await tab("Graph"); await snap("run-parallel-branch-parked-graph", { wait: 900 }); });
+    await step("parallel-steps", async () => { await go(`/run/${R.parallelDone}`); await tab("Build"); await snap("run-parallel-done-steps", { audit: true }); await page.getByRole("button", { name: /^review-change\.style@1/ }).click(); await snap("run-parallel-done-steps-branch-selected", { audit: A }); await tab("Graph"); await snap("run-parallel-done-graph", { audit: A, wait: 900 }); await tab("Context"); await snap("run-parallel-done-context"); });
+    await step("parallel-parked-steps", async () => { await go(`/run/${R.parallelParked}`); await tab("Build"); await snap("run-parallel-branch-parked-steps", { audit: A }); await tab("Graph"); await snap("run-parallel-branch-parked-graph", { wait: 900 }); });
     await step("parallel-builder", async () => { await go("/graphs/review-change/build"); await snap("builder-parallel-graph", { audit: A }); await page.getByRole("button", { name: /^Edit review-change\.reviews/ }).click(); await snap("builder-parallel-step-selected"); });
     await step("gated-waive", async () => { await go(`/run/${R.gated}`); await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap("run-needs-input-gated-acceptance-card", { audit: true }); await page.getByRole("button", { name: /^Waive/ }).first().click(); await snap("run-needs-input-gated-acceptance-waive-open", { audit: A }); });
     await step("gated-plan", async () => { await go(`/run/${R.gated}`); await tab("Plan"); await snap("run-needs-input-gated-acceptance-plan"); });
-    await step("drift-pane", async () => { await go(`/run/${R.drift}`); await tab("Steps"); await page.getByRole("button", { name: /^map\.drift@1/ }).click(); await page.getByRole("tab", { name: "Drift", exact: true }).click(); await snap("run-implement-slice-drift-pane", { audit: true, wait: 700 }); for (const t of ["Map", "Approval"]) { const loc = page.getByRole("tab", { name: t, exact: true }); if (await loc.count()) { await loc.first().click(); await snap(`run-implement-slice-drift-${t.toLowerCase()}`, { wait: 700 }); } } });
+    await step("drift-pane", async () => { await go(`/run/${R.drift}`); await tab("Build"); await page.getByRole("button", { name: /^map\.drift@1/ }).click(); await page.getByRole("tab", { name: "Drift", exact: true }).click(); await snap("run-implement-slice-drift-pane", { audit: true, wait: 700 }); for (const t of ["Map", "Approval"]) { const loc = page.getByRole("tab", { name: t, exact: true }); if (await loc.count()) { await loc.first().click(); await snap(`run-implement-slice-drift-${t.toLowerCase()}`, { wait: 700 }); } } });
     // ---- HOW-68 final pass: the fold in Steps and in Details, PRs from a summary and in pairs, the harness's verdict on a tool call, a title that wraps
-    await step("polled-steps", async () => { await go(`/run/${R.polled}`); await tab("Steps"); await snap("run-polled-steps-folded", { audit: true }); await page.locator(".steps [data-fold]").first().click(); await snap("run-polled-steps-fold-open", { audit: true }); });
+    await step("polled-steps", async () => { await go(`/run/${R.polled}`); await tab("Build"); await snap("run-polled-steps-folded", { audit: true }); await page.locator(".steps [data-fold]").first().click(); await snap("run-polled-steps-fold-open", { audit: true }); });
     await step("polled-details", async () => { await go(`/run/${R.polled}`); if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click(); await snap("run-polled-details-folded", { audit: true }); });
     await step("polled-graph", async () => { await go(`/run/${R.polled}`); await tab("Graph"); await page.waitForSelector(".dag-card"); await snap("run-polled-graph-finished", { ...{ audit: true }, wait: 700 }); });
     await step("pr-from-summary", async () => { await go(`/run/${R.prFromSummary}`); if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click(); await snap("run-pr-known-from-summary", { audit: true }); });
     await step("two-prs", async () => { await go(`/run/${R.twoPrs}`); if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click(); await snap("run-stacked-two-prs", { audit: true }); });
     await step("tool-verdicts", async () => { await go(`/run/${R.toolVerdicts}`); await page.locator(".act-group-head, .act-tool-head").first().waitFor(); await snap("run-tool-verdicts", { audit: true }); await page.locator("main h1").click(); await page.keyboard.press("e"); await snap("run-tool-verdicts-expanded", { ...{ audit: true }, wait: 600 }); });
     await step("graph-long-title", async () => { await go("/graphs"); await page.getByRole("button", { name: "the triage-bug graph" }).click(); await page.waitForSelector(".dag-card"); await snap("graphs-step-title-wraps", { ...{ audit: true }, wait: 700 }); });
-    await step("stale-base-card", async () => { await go(`/run/${R.staleBase}`); await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap("run-needs-input-stale-base-card", { audit: true }); await tab("Steps"); await snap("run-needs-input-stale-base-steps"); });
+    await step("stale-base-card", async () => { await go(`/run/${R.staleBase}`); await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap("run-needs-input-stale-base-card", { audit: true }); await tab("Build"); await snap("run-needs-input-stale-base-steps"); });
     for (const [key, id] of [["permission", R.permission], ["mcp-elicitation", R.elicitation], ["soft-stopped", R.softStopped], ["turn-timeout", R.timeout], ["no-progress", R.noProgress], ["repair-stalled", R.repairStalled]])
       await step(`${key}-card`, async () => { await go(`/run/${id}`); await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap(`run-needs-input-${key}-card`, { audit: true }); await page.locator("#needs-input details.ask-full > summary").click().catch(() => {}); await snap(`run-needs-input-${key}-card-full-message`); });
     await step("live-steers", async () => { await go(`/run/${R.live}`); await page.locator(".cv-steer").first().scrollIntoViewIfNeeded(); await snap("run-live-steer-delivered", { audit: true }); await page.locator('.cv-steer[data-state="pending"]').first().scrollIntoViewIfNeeded(); await snap("run-live-steer-pending"); await page.getByRole("button", { name: /Steer the agent/ }).click(); await page.getByRole("textbox", { name: "steer the agent" }).fill("Skip the docs for now."); await snap("run-live-steer-composer", { audit: A }); });
-    await step("stacked-waiting-steps", async () => { await go(`/run/${R.stackedWaiting}`); await tab("Steps"); await snap("run-stacked-waiting-steps"); await tab("Graph"); await snap("run-stacked-waiting-graph", { wait: 900 }); });
-    await step("unverified-prompt", async () => { await go(`/run/${R.unverified}`); await tab("Steps"); await page.getByRole("button", { name: /^quick-task\.work@1/ }).click(); await page.getByRole("tab", { name: "Prompt & context", exact: true }).click(); await snap("run-prompt-unverified", { audit: true, wait: 900 }); });
+    await step("stacked-waiting-steps", async () => { await go(`/run/${R.stackedWaiting}`); await tab("Build"); await snap("run-stacked-waiting-steps"); await tab("Graph"); await snap("run-stacked-waiting-graph", { wait: 900 }); });
+    await step("unverified-prompt", async () => { await go(`/run/${R.unverified}`); await tab("Build"); await page.getByRole("button", { name: /^quick-task\.work@1/ }).click(); await page.getByRole("tab", { name: "Prompt & context", exact: true }).click(); await snap("run-prompt-unverified", { audit: true, wait: 900 }); });
     await step("evidence-failed", async () => { await go(`/run/${R.evidenceFailed}`); await page.locator(".ev-strip").first().scrollIntoViewIfNeeded(); await snap("run-evidence-failed-strip", { audit: true }); });
-    await step("queued-tabs", async () => { await go(`/run/${R.queued}`); for (const t of ["Plan", "Report", "Steps", "Context", "Logs", "Graph"]) { await tab(t); await snap(`run-queued-${t.toLowerCase()}`, { audit: A, wait: 700 }); } });
-    await step("failed-recoverable-steps", async () => { await go(`/run/${R.failedRecoverable}`); await tab("Steps"); await snap("run-failed-recoverable-steps"); });
+    await step("queued-tabs", async () => { await go(`/run/${R.queued}`); for (const t of ["Plan", "Report", "Build", "Context", "Logs", "Graph"]) { await tab(t); await snap(`run-queued-${t.toLowerCase()}`, { audit: A, wait: 700 }); } });
+    await step("failed-recoverable-steps", async () => { await go(`/run/${R.failedRecoverable}`); await tab("Build"); await snap("run-failed-recoverable-steps"); });
     // a Logs fetch that fails: the route is cut for this one step, so the pane's own error state shows
     await step("logs-error", async () => { await page.route("**/api/runs/*/log*", (r) => r.abort()); try { await go(`/run/${R.done}`); await tab("Logs"); await snap("run-done-logs-fetch-error", { audit: true, wait: 1200 }); } finally { await page.unroute("**/api/runs/*/log*"); } });
     await step("proposal-stale", async () => { await go(`/proposals/${encodeURIComponent("ticket.local_review.v3.proposal.md")}`); await snap("proposals-stale-selected", { audit: true, wait: 900 }); });
@@ -961,14 +983,14 @@ async function fullPass(theme) {
       await page.setViewportSize({ width: 2000, height: 950 }); await snap("feedback-plan-2000x950", { audit: true });
       await page.keyboard.press("f"); await snap("feedback-plan-2000x950-focus");
       await page.setViewportSize({ width: 1440, height: 900 }); await snap("feedback-plan-focus", { audit: true });
-      await tab("Build"); await snap("feedback-build-focus"); await tab("Report"); await snap("feedback-report-focus", { wait: 800 });
+      await tab("Chat"); await snap("feedback-build-focus"); await tab("Report"); await snap("feedback-report-focus", { wait: 800 });
       // focus is remembered for the SESSION: leave it, or every later step would be shot focused
       await page.keyboard.press("Escape"); await snap("feedback-report-after-leaving-focus");
     });
     // Details: the pull request first, the poll folded, and the drawer resized by mouse and keys.
     await step("feedback-details", async () => {
       // R.polled: the paused run's log no longer repeats a poll, so it has no fold to open
-      await go(`/run/${R.polled}`); await snap("feedback-details-pr-first-poll-folded", { audit: true });
+      await go(`/run/${R.polled}`); if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click(); await snap("feedback-details-pr-first-poll-folded", { audit: true });
       await page.locator("[data-fold]").click(); await snap("feedback-details-poll-unfolded");
       const sep = page.locator("[data-slot='drawer-resize']"); const box = await sep.boundingBox();
       await page.mouse.move(box.x + 6, box.y + 300); await page.mouse.down(); await page.mouse.move(box.x - 194, box.y + 300, { steps: 8 }); await page.mouse.up();
@@ -977,6 +999,20 @@ async function fullPass(theme) {
       await page.keyboard.press("Home"); await snap("feedback-details-widest");
       await page.keyboard.press("Enter");
       await go(`/run/${R.repairStalled}`); await snap("feedback-details-pr-changes-requested");
+    });
+    // ---- HOW-159: the window's design. The live strip in a header (the seed holds live runs), the
+    // stage track on an asking and on a finished run, the dividers in Chat, the More menu, the
+    // rail, and the strip switched off in Settings (and back on, so later steps still see it).
+    await step("window-strip", async () => { await go("/attention"); await page.waitForSelector('[data-slot="live-strip"]', { timeout: 8000 }); await snap("window-live-strip-needs-you", { audit: true, wait: 900 }); await go("/graphs"); await snap("window-live-strip-graphs", { wait: 900 }); });
+    await step("window-track", async () => { await go(`/run/${R.gated}`); await snap("window-stage-track-asking", { audit: true }); await go(`/run/${R.done}`); await snap("window-stage-track-merged", { audit: true }); await go(`/run/${R.failedRecoverable}`); await snap("window-stage-track-failed"); });
+    await step("window-dividers", async () => { await go(`/run/${R.done}`); await page.evaluate(() => document.querySelector(".chat-stage")?.scrollIntoView({ block: "start" })); await snap("window-chat-stage-dividers", { audit: true }); });
+    await step("window-more", async () => { await go(`/run/${R.done}`); await page.locator('[data-slot="tabs-more"]').first().click(); await snap("window-tabs-more-open"); await page.getByRole("menuitem", { name: /^Logs/ }).first().click(); await snap("window-tabs-more-logs-open", { audit: true }); });
+    await step("window-strip-off", async () => {
+      await go("/settings"); const box = page.getByRole("checkbox", { name: "Show the live strip in the header" });
+      await box.scrollIntoViewIfNeeded(); await snap("window-settings-strip-and-prompt-library", { audit: true });
+      await box.uncheck(); await page.waitForTimeout(300);
+      if (await page.locator('[data-slot="live-strip"]').count()) throw new Error("the strip is still drawn after it was switched off");
+      await snap("window-settings-strip-off"); await box.check();
     });
 
     // ---- HOW-68: the empty home (the second viewer). Every screen with nothing in it.
@@ -1026,16 +1062,16 @@ async function narrowPass() {
     await canvasStep(page, { go, snap, step }, "dark", "-1024x700", aud);
     for (const [key, id] of [["run-done", R.done], ["run-needs-input-prose", R.prose], ["run-needs-input-long-id-name", R.long], ["run-needs-input-question", R.question]]) {
       await step(key, async () => { await go(`/run/${id}`); await snap(`${key}-build-chat`, { ...aud, wait: 900 }); });
-      for (const t of ["Plan", "Report", "Steps", "Context", "Logs", "Graph"]) await step(`${key}-${t}`, async () => { await tab(t); await snap(`${key}-${t.toLowerCase()}`, { ...aud, wait: 700 }); });
-      await step(`${key}-steps-selected`, async () => { await go(`/run/${id}`); await tab("Steps"); await page.getByRole("button", { name: /^(implementation\.(implement|plan)|quick-task\.work)@1/ }).first().click({ force: true }); await snap(`${key}-steps-step-selected`, aud); });
+      for (const t of ["Plan", "Report", "Build", "Context", "Logs", "Graph"]) await step(`${key}-${t}`, async () => { await tab(t); await snap(`${key}-${t.toLowerCase()}`, { ...aud, wait: 700 }); });
+      await step(`${key}-steps-selected`, async () => { await go(`/run/${id}`); await tab("Build"); await page.getByRole("button", { name: /^(implementation\.(implement|plan)|quick-task\.work)@1/ }).first().click({ force: true }); await snap(`${key}-steps-step-selected`, aud); });
     }
     // the long, hostile transcript with every tool call open, at the width where it has least room: nothing may clip or spill
     await step("run-long-transcript", async () => { await go(`/run/${R.longTranscript}`); await page.locator("main h1").click(); await page.keyboard.press("e"); await snap("run-long-transcript-expanded", { ...aud, wait: 1200 }); await tab("Logs"); await snap("run-long-transcript-logs", { ...aud, wait: 900 }); });
     for (const [key, id] of [["run-parallel-done", R.parallelDone], ["run-needs-input-gated-acceptance", R.gated], ["run-needs-input-stale-base", R.staleBase], ["run-needs-input-permission", R.permission], ["run-needs-input-mcp-elicitation", R.elicitation], ["run-needs-input-repair-stalled", R.repairStalled], ["run-queued", R.queued], ["run-stacked-waiting", R.stackedWaiting]])
       await step(key, async () => { await go(`/run/${id}`); await snap(`${key}-build-chat`, { ...aud, wait: 900 }); if (await page.locator("#needs-input").count()) { await page.locator("#needs-input").scrollIntoViewIfNeeded(); await snap(`${key}-ask-in-view`, aud); } });
-    await step("parallel-steps", async () => { await go(`/run/${R.parallelDone}`); await tab("Steps"); await snap("run-parallel-done-steps", aud); });
+    await step("parallel-steps", async () => { await go(`/run/${R.parallelDone}`); await tab("Build"); await snap("run-parallel-done-steps", aud); });
     // ---- HOW-68 final pass: the fold in Steps and in Details, PRs from a summary and in pairs, the harness's verdict on a tool call, a title that wraps
-    await step("floor-polled-steps", async () => { await go(`/run/${R.polled}`); await tab("Steps"); await snap("run-polled-steps-folded", aud); await page.locator(".steps [data-fold]").first().click(); await snap("run-polled-steps-fold-open", aud); });
+    await step("floor-polled-steps", async () => { await go(`/run/${R.polled}`); await tab("Build"); await snap("run-polled-steps-folded", aud); await page.locator(".steps [data-fold]").first().click(); await snap("run-polled-steps-fold-open", aud); });
     await step("floor-polled-details", async () => { await go(`/run/${R.polled}`); if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click(); await snap("run-polled-details-folded", aud); });
     await step("floor-polled-graph", async () => { await go(`/run/${R.polled}`); await tab("Graph"); await page.waitForSelector(".dag-card"); await snap("run-polled-graph-finished", { ...aud, wait: 700 }); });
     await step("floor-pr-from-summary", async () => { await go(`/run/${R.prFromSummary}`); if (!(await page.locator("[data-slot='drawer']").count())) await page.getByRole("button", { name: "Show details" }).click(); await snap("run-pr-known-from-summary", aud); });
@@ -1043,9 +1079,9 @@ async function narrowPass() {
     await step("floor-tool-verdicts", async () => { await go(`/run/${R.toolVerdicts}`); await page.locator(".act-group-head, .act-tool-head").first().waitFor(); await snap("run-tool-verdicts", aud); await page.locator("main h1").click(); await page.keyboard.press("e"); await snap("run-tool-verdicts-expanded", { ...aud, wait: 600 }); });
     await step("floor-graph-long-title", async () => { await go("/graphs"); await page.getByRole("button", { name: "the triage-bug graph" }).click(); await page.waitForSelector(".dag-card"); await snap("graphs-step-title-wraps", { ...aud, wait: 700 }); });
 
-    await step("drift-pane", async () => { await go(`/run/${R.drift}`); await tab("Steps"); await page.getByRole("button", { name: /^map\.drift@1/ }).click(); await page.getByRole("tab", { name: "Drift", exact: true }).click(); await snap("run-implement-slice-drift-pane", { ...aud, wait: 700 }); });
-    await step("build-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: /^open implementation\.plan@1 in Steps/ }).first().click(); await page.getByRole("button", { name: /Back to Steps/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-build-lands-on-detail", aud); });
-    await step("details-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: "Show details" }).click(); await page.getByRole("button", { name: /^open verify\.run@1 in Steps/ }).first().click(); await page.getByRole("button", { name: /Back to Steps/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-details-lands-on-detail", aud); });
+    await step("drift-pane", async () => { await go(`/run/${R.drift}`); await tab("Build"); await page.getByRole("button", { name: /^map\.drift@1/ }).click(); await page.getByRole("tab", { name: "Drift", exact: true }).click(); await snap("run-implement-slice-drift-pane", { ...aud, wait: 700 }); });
+    await step("build-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: /^open implementation\.plan@1 in Build/ }).first().click(); await page.getByRole("button", { name: /Back to Build/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-build-lands-on-detail", aud); });
+    await step("details-to-step-detail", async () => { await go(`/run/${R.done}`); await page.getByRole("button", { name: "Show details" }).click(); await page.getByRole("button", { name: /^open verify\.run@1 in Build/ }).first().click(); await page.getByRole("button", { name: /Back to Build/ }).waitFor({ timeout: 2500 }); await snap("run-done-step-picked-from-details-lands-on-detail", aud); });
     await step("builder-ltr", async () => { await go("/graphs/triage-bug/build"); await page.getByRole("button", { name: "Show the whole graph" }).click(); await snap("builder-existing-whole-graph", { ...aud, wait: 600 }); });
     // HOW-68: the floating layers and the empty states at the narrow width
     await step("layers", async () => {

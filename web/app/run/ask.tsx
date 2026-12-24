@@ -562,7 +562,7 @@ export function AskQuestionCard({ runId, ask, questions, onResolved }: {
                 legend first whatever the source order says, so the header used to land under it;
                 a floated legend is not the "rendered legend" and takes its place in the column */}
             <div className="auq-header">{q.header}</div>
-            <QuestionnaireTitle className="float-left w-full text-md [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">{q.question}</QuestionnaireTitle>
+            <QuestionnaireTitle className="float-left w-full text-lg font-medium leading-[1.4] [&:not(:has(~[data-slot=questionnaire-description]))]:mb-0">{q.question}</QuestionnaireTitle>
             {q.options.length > 0 && (
               <QuestionnaireChoices className="gap-1.5">
                 {q.options.map((o) => (

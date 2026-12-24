@@ -233,7 +233,7 @@ describe("a poll is one row, not a wall", () => {
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     expect(list.querySelectorAll(".run-details-folded .run-details-row")).toHaveLength(25);
     // a folded visit is still the way to its step
-    expect(list.querySelector(".run-details-folded .run-details-row")!.getAttribute("aria-label")).toStartWith("open delivery.probe_pr@1 in Steps");
+    expect(list.querySelector(".run-details-folded .run-details-row")!.getAttribute("aria-label")).toStartWith("open delivery.probe_pr@1 in Build");
     act(() => fold.click());
     expect(list.querySelectorAll(".run-details-folded")).toHaveLength(0);
   });
@@ -373,7 +373,7 @@ describe("focus: the open pane has the window", () => {
     for (const key of ["1", "2", "3"]) {
       press(key);
       await settle(10);
-      expect(el.querySelector(".run-body")!.getAttribute("data-tab")).toBe(["plan", "chat", "report"][Number(key) - 1]!);
+      expect(el.querySelector(".run-body")!.getAttribute("data-tab")).toBe(["chat", "plan", "steps"][Number(key) - 1]!);
       expect(focused()).toBe(true);
     }
     act(() => el.querySelector<HTMLElement>('button[aria-label="Leave focus"]')!.click());

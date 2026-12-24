@@ -32,7 +32,10 @@ echo "viewer: http://localhost:$PORT  (server pid $(cat "$OUT/server.pid"), live
 if [ -d "$OUT/home-empty" ] && [ -d "$OUT/repo-empty" ]; then
   EMPTY_PORT=$((PORT + 1))
   cd "$OUT/repo-empty" || exit 1
-  HOWDAH_HOME="$OUT/home-empty" HOWDAH_PORT="$EMPTY_PORT" nohup bun web/server.ts > "$OUT/server-empty.log" 2>&1 < /dev/null &
+  # HOW-159: the same fake CLIs as the first viewer. Without them this server's Settings asked the
+  # REAL claude, codex and gh, each a synchronous spawn (and gh a network call): the server answered
+  # nothing for seconds, and the capture step after empty Settings timed out on its navigation.
+  PATH="$OUT/fakebin:$PATH" HOWDAH_HOME="$OUT/home-empty" HOWDAH_PORT="$EMPTY_PORT" nohup bun web/server.ts > "$OUT/server-empty.log" 2>&1 < /dev/null &
   echo $! > "$OUT/empty.pid"
   for i in $(seq 1 40); do curl -sf -o /dev/null "http://localhost:$EMPTY_PORT/api/runs" && break; sleep 0.5; done
   echo "empty home: http://localhost:$EMPTY_PORT  (server pid $(cat "$OUT/empty.pid"))"

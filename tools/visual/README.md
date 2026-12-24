@@ -17,15 +17,22 @@ bash tools/visual/serve.sh > $HOWDAH_VISUAL_OUT/serve.out 2>&1 < /dev/null
 node tools/visual/shoot.mjs                # ~570 PNGs and audit.json into $HOWDAH_VISUAL_OUT/shots (~17 min)
 node tools/visual/shoot.mjs dark-run-done  # only shots whose name contains the argument
 STEPS='^(gated-waive|drift-pane)$' node tools/visual/shoot.mjs light   # only the steps whose name matches
+STEP_DEBUG=1 STEPS='^builder-empty$' node tools/visual/shoot.mjs dark  # a failed step prints Playwright's call log and leaves shots/FAILED-<step>.png
+SHOOT_TIMEOUT_MS=10000 node tools/visual/shoot.mjs                     # a loaded machine: how long a click or a wait may take (default 3500)
 (cd $HOWDAH_VISUAL_OUT && python3 "$OLDPWD/tools/visual/analyze.py"; python3 "$OLDPWD/tools/visual/list-shots.py")
 ```
+
+`SHOOT_TIMEOUT_MS` changes how long a step waits, never what the audit measures; say so when a
+PASS was produced with it raised. One chromium serves the whole run: if it dies, the next pass
+relaunches it and the death is recorded as a failed step, so a run that lost its browser still
+reports everything after it and can never be the PASS run.
 
 Re-seed after changing app code: the server runs the copy, not the working tree.
 `HOWDAH_VISUAL_PORT` moves both viewers (the empty home is always the next port).
 
 **`analyze.py` is the gate.** It writes `shots/audit-summary.md` and ends with a
-`STANDARDS: PASS/FAIL` block — font sizes off the six-step scale, faces other than DM Sans / DM
-Mono, an ellipsis with no way to read it, targets under 24px, focus stops with no ring, clipped
+`STANDARDS: PASS/FAIL` block — font sizes off the six-step scale, faces other than Atkinson
+Hyperlegible Next / DM Mono, an ellipsis with no way to read it, targets under 24px, focus stops with no ring, clipped
 or unreachable content, contrast failures on live text, requests that left 127.0.0.1 (HOW-110:
 every request of every page in the session is checked, so a font, an embed or a CDN fallback
 cannot slip out), and capture steps that failed — and exits 1 unless every count is zero. Three things are measured and deliberately not counted:

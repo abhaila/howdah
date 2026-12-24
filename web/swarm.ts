@@ -33,48 +33,12 @@
 import type { LoggedEvent } from "../log/events";
 import { deriveStatus, type RunStatus, type RunSummary } from "./derive";
 
-export type Stage = "plan" | "build" | "review" | "publish" | "done";
 export type Ending = "merged" | "finished" | "closed" | "failed" | "aborted";
 
-export const STAGES: readonly Stage[] = ["plan", "build", "review", "publish", "done"];
-
-const stages = (stage: Stage, steps: string[]): Array<[string, Stage]> => steps.map((s) => [s, stage]);
-
-/** every step id of every built-in graph → its stage (swarm.test.ts holds it complete) */
-export const STEP_STAGE: Readonly<Record<string, Stage>> = Object.fromEntries([
-  ...stages("plan", [
-    "create_worktree", "deps.await", "deps.probe", "deps.wait", "discover", "idle_wait",
-    "implementation.criteria", "implementation.plan", "implementation.plan_review",
-    "slice.propose", "slice.approve", "map.extract", "plan.propose", "plan.approve",
-    "feature.check_claim", "feature.scene", "doc.outline", "research.plan", "graphs.catalog",
-    "checkout.pull_pr",
-  ]),
-  ...stages("build", [
-    "implementation.reproduce", "implementation.implement", "implementation.evidence",
-    "verify.run", "qa.replay", "qa.run", "map.reextract", "map.drift", "doc.draft", "doc.revise",
-    "research.investigate", "research.synthesize", "quick-task.work", "graph.draft",
-    "copilot.turn", "tickets.create",
-  ]),
-  ...stages("review", [
-    "implementation.implement_review", "implementation.local_review", "implementation.report",
-    "doc.review", "research.review", "review.seq_review", "review.sonarqube", "review.uncle_bob",
-  ]),
-  ...stages("publish", [
-    "delivery.publish", "delivery.auto_merge", "delivery.probe_pr", "delivery.wait",
-    "delivery.verify", "delivery.repair_check", "delivery.resolve_conflicts", "delivery.fix_ci",
-    "delivery.address_reviews", "delivery.review_repairs", "delivery.revise_repairs",
-    "delivery.restack", "delivery.resolve_restack", "delivery.drift", "delivery.drift_revision",
-    "delivery.reextract", "delivery.reextract_revision", "report.compile", "runs.launch",
-    "cleanup_closed", "cleanup_wait", "closed", "cleanup_pending",
-  ]),
-  ...stages("done", ["complete_ticket", "cleanup_merged", "cleanup", "complete", "done", "launched"]),
-]);
-
-/** a step's stage: the table's; `build` for a step it does not name; `plan` before any step */
-export function stageOf(step: string | null): Stage {
-  if (step === null) return "plan";
-  return Object.hasOwn(STEP_STAGE, step) ? STEP_STAGE[step] ?? "build" : "build";
-}
+// HOW-159: the stage table is node-free in web/stages.ts (the browser reads it too); this module
+// re-exports it, so every server consumer and swarm.test.ts read the one table.
+import { stageOf, STAGES, STEP_STAGE, type Stage } from "./stages";
+export { stageOf, STAGES, STEP_STAGE, type Stage };
 
 /** the last `pr.state` a step published — probe:pr's latest word on the pull request */
 export function lastPrState(events: readonly LoggedEvent[]): string | null {

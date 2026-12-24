@@ -183,7 +183,7 @@ describe("Settings", () => {
   test("sections, each under a heading that is not uppercase", async () => {
     serve(reads);
     const el = await mount(<Settings />);
-    expect([...el.querySelectorAll("section[data-section] h2")].map((h) => h.textContent)).toEqual(["Editor", "Notifications and sound", "Keyboard", "Harnesses", "Integrations", "Workspaces2"]);
+    expect([...el.querySelectorAll("section[data-section] h2")].map((h) => h.textContent)).toEqual(["Editor", "Notifications and sound", "Keyboard", "Live strip", "Prompt library", "Harnesses", "Integrations", "Workspaces2"]);
     for (const h of el.querySelectorAll("h2")) expect(h.className).not.toContain("uppercase");
   });
 

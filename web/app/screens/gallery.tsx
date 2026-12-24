@@ -56,6 +56,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { Toolbar } from "@/components/ui/toolbar";
 import { Tooltip } from "@/components/ui/tooltip";
+import { LiveStripView } from "../swarm/live-strip";
+import type { PanelRun } from "../swarm/runs";
+import { StageTrack } from "../run/stage-track";
 import { Truncate } from "@/components/ui/truncate";
 
 const LONG_ID = "implement-ticket-how-431-add-rate-limit-headers-to-the-public-api-gateway-and-document-them-mhv3a7xw";
@@ -95,6 +98,12 @@ function Grounds({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** HOW-159: a still board for the strip's specimens — two in flight, one asking */
+const GALLERY_RUNS: PanelRun[] = [
+  { id: "gallery-a", name: "Add rate-limit headers", status: "running", stage: "build", ending: null, last_event_at: null },
+  { id: "gallery-b", name: "Fix the totals", status: "running", stage: "publish", ending: null, last_event_at: null },
+  { id: "gallery-c", name: "Checkout copy", status: "needs-input", stage: "review", ending: null, last_event_at: null },
+];
 const BUTTON_VARIANTS = ["default", "outline", "ghost", "destructive", "destructive-outline", "link"] as const;
 const BADGE_VARIANTS = ["default", "attention", "outline", "success", "destructive", "id", "scope-cleared", "scope-per-visit", "scope-sticky"] as const;
 
@@ -116,7 +125,7 @@ export function Gallery() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-screen="gallery">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-8">
-        <h1 className="m-0 text-lg font-semibold">Components</h1>
+        <h1 className="m-0 text-xl font-semibold">Components</h1>
         <span className="text-sm text-muted-foreground">Every primitive, every state. Switch the theme from the rail.</span>
       </header>
       <ScrollPane label="Component gallery" className="px-8 pb-16">
@@ -161,18 +170,47 @@ export function Gallery() {
             </Specimen>
           </Section>
 
-          <Section name="Tabs" note="the selected tab is an indigo rule under its label; one row; arrows move.">
-            <Specimen label="Tabs (a screen's switcher, with shortcut hints)" className="block border-b border-border">
+          <Section name="The window" note="HOW-159: the live strip in a screen's header, and the stage track under a run's. Both are night or neutral until a run asks; amber is only that.">
+            <Specimen label="Live strip: runs in flight, one asking">
+              <LiveStripView runs={GALLERY_RUNS} />
+            </Specimen>
+            <Specimen label="Live strip: nothing asking">
+              <LiveStripView runs={GALLERY_RUNS.filter((r) => r.status !== "needs-input")} />
+            </Specimen>
+            <Specimen label="Stage track: running in build" className="block">
+              <StageTrack stage="build" ending={null} status="running" />
+            </Specimen>
+            <Specimen label="Stage track: asking in review (amber, and the one loop)" className="block">
+              <StageTrack stage="review" ending={null} status="needs-input" />
+            </Specimen>
+            <Specimen label="Stage track: merged" className="block">
+              <StageTrack stage="done" ending="merged" status="done" />
+            </Specimen>
+            <Specimen label="Stage track: failed in build" className="block">
+              <StageTrack stage="build" ending="failed" status="failed-terminal" />
+            </Specimen>
+          </Section>
+
+          <Section name="Tabs" note="the selected tab is an indigo rule under its label; one row; arrows move. A run shows four, and the rest under More.">
+            <Specimen label="Tabs (a run's switcher: four tabs with shortcut hints, the rest under More)" className="block border-b border-border">
               <Tabs
                 label="Example panes"
                 value={tab}
                 onValueChange={setTab}
                 items={[
-                  { value: "plan", label: "Plan", hint: "1" }, { value: "build", label: "Build", hint: "2" },
-                  { value: "report", label: "Report", hint: "3" }, { value: "steps", label: "Steps", hint: "4" },
-                  { value: "context", label: "Context", hint: "5" }, { value: "logs", label: "Logs", hint: "6" },
-                  { value: "graph", label: "Graph", hint: "7" },
+                  { value: "chat", label: "Chat", hint: "1" }, { value: "plan", label: "Plan", hint: "2" },
+                  { value: "build", label: "Build", hint: "3" }, { value: "report", label: "Report", hint: "4" },
                 ]}
+                more={[{ value: "context", label: "Context", hint: "5" }, { value: "logs", label: "Logs", hint: "6" }, { value: "graph", label: "Graph", hint: "7" }]}
+              />
+            </Specimen>
+            <Specimen label="Tabs, a pane behind More open: the trigger names it" className="block border-b border-border">
+              <Tabs
+                label="Example panes, More open"
+                value="logs"
+                onValueChange={() => {}}
+                items={[{ value: "chat", label: "Chat", hint: "1" }, { value: "plan", label: "Plan", hint: "2" }]}
+                more={[{ value: "logs", label: "Logs", hint: "6" }, { value: "graph", label: "Graph", hint: "7" }]}
               />
             </Specimen>
             <Specimen label="PanelTabs, underline" className="block border-b border-border">
@@ -289,7 +327,7 @@ export function Gallery() {
           <Section name="Toolbar" note="one row that never wraps; Left/Right move between its controls.">
             <Specimen label="a run header's actions" className="block">
               <div className="flex h-12 items-center gap-3 rounded-[var(--radius)] border border-border px-3">
-                <Truncate className="flex-1 text-lg font-semibold">HOW-431 Add rate-limit headers to the public API gateway and document them</Truncate>
+                <Truncate className="flex-1 text-xl font-semibold">HOW-431 Add rate-limit headers to the public API gateway and document them</Truncate>
                 <Toolbar label="Run actions">
                   <Button variant="ghost" size="sm"><Pause />Pause</Button>
                   <Button variant="ghost" size="sm"><Square />Stop</Button>

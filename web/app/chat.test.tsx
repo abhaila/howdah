@@ -20,7 +20,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { deriveDetail } from "../derive";
 import { FakeLog } from "../slice.fixtures";
-import { RunChat, conversation } from "./run/chat";
+import { RunChat, conversation, withStages, type ChatMessage } from "./run/chat";
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -379,18 +379,20 @@ describe("the run reads as one conversation", () => {
     // step, beats, and the standing ask. HOW-68: the engine's `attention-raised` row for the
     // park that is STILL standing is not drawn — its card, directly below, is where the ask
     // is said, once (DESIGN.md "the alarm is said once"). A past ask keeps its row.
-    expect(rows).toHaveLength(3);
+    // HOW-159: and the stage divider the first step sits under.
+    expect(rows).toHaveLength(4);
     // each row is addressable, which is what lets the viewport hold a position across renders.
     // The ask row's id carries its log seq, so it is matched rather than pinned — the seq is an
     // artefact of the fixture, not part of the contract.
     const ids = rows.map((r) => r.getAttribute("data-message-id"));
-    expect(ids[0]).toBe("step:do@1");
-    expect(ids[1]).toBe("beats:do@1");
-    expect(ids[2]).toBe("needs-input");
+    expect(ids[0]).toBe("stage:do@1");
+    expect(ids[1]).toBe("step:do@1");
+    expect(ids[2]).toBe("beats:do@1");
+    expect(ids[3]).toBe("needs-input");
     // HOW-27: a step boundary IS the turn boundary, so a step is what the viewport anchors to
     // and the agent's own prose is not — otherwise every chunk would re-anchor the view
     expect(rows.map((r) => r.getAttribute("data-scroll-anchor"))).toEqual([
-      "true", "false", "true",
+      "false", "true", "false", "true",
     ]);
   });
 
@@ -571,7 +573,7 @@ describe("the shape around the transcript (HOW-30)", () => {
     expect(step.querySelector(".chat-eyebrow")!.textContent).toContain("Step 1 · visit 1 · doc.draft v1 · read goal");
     const name = step.querySelector(".cv-step-key")!;
     expect(name.textContent).toBe("do");
-    expect(name.getAttribute("aria-label")).toBe("open do@1 in Steps");
+    expect(name.getAttribute("aria-label")).toBe("open do@1 in Build");
   });
 
   test("the toolbar counts the run's steps and tool calls", () => {
@@ -763,5 +765,75 @@ describe("a permission ask shows what it is about, and its two answers (HOW-68)"
     type(el.querySelector('#needs-input textarea') as HTMLTextAreaElement, "use the staging context");
     await act(async () => { buttonsNamed(el, "Deny")[0]!.click(); });
     expect(bodies[1]).toEqual({ text: "deny: use the staging context" });
+  });
+});
+
+// ---- HOW-159: stage dividers ---------------------------------------------------------------
+
+describe("stage dividers in the transcript (HOW-159)", () => {
+  const step = (node: string, visit = 1): ChatMessage => ({ kind: "step", key: `step:${node}@${visit}`, node, visit, index: 1, prompt: null, status: "succeeded", duration_ms: 1000 });
+  const beats = (node: string, visit = 1): ChatMessage => ({ kind: "beats", key: `beats:${node}@${visit}`, beats: [], state: "done" });
+  const shape = (ms: ChatMessage[]) => ms.map((m) => (m.kind === "stage" ? `[${m.stage}${m.asking ? "!" : ""}]` : m.kind === "step" ? m.node : m.kind));
+
+  test("a divider where the run entered a stage, none between two steps of one stage, and always one before the first step", () => {
+    const out = withStages([
+      step("implementation.plan"), beats("implementation.plan"),
+      step("implementation.plan_review"),
+      step("implementation.implement"), beats("implementation.implement"),
+      step("verify.run"),
+      step("implementation.local_review"),
+      step("delivery.publish"),
+    ]);
+    expect(shape(out)).toEqual([
+      "[plan]", "implementation.plan", "beats", "implementation.plan_review",
+      "[build]", "implementation.implement", "beats", "verify.run",
+      "[review]", "implementation.local_review",
+      "[publish]", "delivery.publish",
+    ]);
+    // a divider's key is its step's, so it is stable as the transcript grows
+    expect(out[0]!.key).toBe("stage:implementation.plan@1");
+  });
+
+  test("a run that loops back gets a divider each time it enters the stage", () => {
+    const out = withStages([step("implementation.implement"), step("implementation.local_review"), step("implementation.implement", 2), step("implementation.local_review", 2)]);
+    expect(shape(out)).toEqual(["[build]", "implementation.implement", "[review]", "implementation.local_review", "[build]", "implementation.implement", "[review]", "implementation.local_review"]);
+  });
+
+  test("a step the table does not name (every local graph's) is build, and nothing is added to an empty transcript", () => {
+    expect(shape(withStages([step("do"), step("my.own_step")]))).toEqual(["[build]", "do", "my.own_step"]);
+    expect(withStages([])).toEqual([]);
+  });
+
+  test("amber only on the stage the run is waiting on you in: the LAST divider, when the ask's step is under it", () => {
+    const ms = [step("implementation.plan"), step("implementation.implement"), step("implementation.local_review")];
+    expect(shape(withStages(ms, "implementation.local_review@1"))).toEqual(["[plan]", "implementation.plan", "[build]", "implementation.implement", "[review!]", "implementation.local_review"]);
+    // not asking: no divider is amber
+    expect(withStages(ms).some((m) => m.kind === "stage" && m.asking)).toBe(false);
+    // an ask on a step that is not under the last divider marks nothing rather than the wrong stage
+    expect(withStages(ms, "implementation.plan@1").some((m) => m.kind === "stage" && m.asking)).toBe(false);
+  });
+
+  test("drawn: a small mark and the stage's word, a separator, amber when the run asks there; the ask card sits under its stage", () => {
+    const el = render(askingLog());
+    const dividers = [...el.querySelectorAll(".chat-stage")];
+    expect(dividers).toHaveLength(1);
+    const d = dividers[0]!;
+    expect(d.textContent).toBe("Build");
+    expect(d.getAttribute("role")).toBe("separator");
+    expect(d.querySelector(".chat-stage-mark")).not.toBeNull();
+    expect(d.getAttribute("data-asking")).toBe("true");
+    expect(d.getAttribute("aria-label")).toBe("Build, waiting on you");
+    // the divider leads its step, and the standing ask's card follows both
+    const card = el.querySelector("#needs-input")!;
+    expect(d.compareDocumentPosition(el.querySelector(".cv-step")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(d.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("a run that is not asking has no amber divider", () => {
+    const log = new FakeLog();
+    log.add({ type: "run-started", graph: "quick-task", inputs: { goal: "g" }, pinned_prompts: {} });
+    log.add({ type: "node-started", node: "do", visit: 1, attempt_id: "do#1" });
+    const el = render(log, true);
+    expect(el.querySelector(".chat-stage")!.hasAttribute("data-asking")).toBe(false);
   });
 });

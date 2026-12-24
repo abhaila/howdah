@@ -6,9 +6,9 @@ one keeps. Every licence here permits use in an MIT-licensed project.
 
 ## Copied into this repository
 
-### DM Sans and DM Mono
+### Atkinson Hyperlegible Next and DM Mono
 
-- Files: `web/public/fonts/dm-sans.woff2`, `dm-sans-italic.woff2`, `dm-mono-400.woff2`,
+- Files: `web/public/fonts/atkinson-hyperlegible-next.woff2`, `dm-mono-400.woff2`,
   `dm-mono-500.woff2`
 - Licence: SIL Open Font License 1.1
 - Notice: `web/public/fonts/OFL.txt` holds both copyright notices and the full licence text.

@@ -80,7 +80,7 @@ export function RunPlan({ runId, detail, onChanged }: { runId: string; detail: R
   if (!entry) {
     return (
       <ScrollPane label="Plan" className="plan-pane">
-        <EmptyState title="No plan">This run's graph has no planning step, so there is no plan to review. The Build tab has everything it did.</EmptyState>
+        <EmptyState title="No plan">This run's graph has no planning step, so there is no plan to review. The Chat tab has everything it did.</EmptyState>
       </ScrollPane>
     );
   }
@@ -125,7 +125,7 @@ export function RunPlan({ runId, detail, onChanged }: { runId: string; detail: R
       <div className="plan-layout">
         <div className="plan-main" data-slot="plan-main">
           <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h2 className="m-0 text-xl font-semibold text-foreground">The plan</h2>
+            <h2 className="m-0 text-lg font-semibold text-foreground">The plan</h2>
             {writer && (
               <span className="text-xs text-muted-foreground">
                 written by <span className="font-mono">{writer.node}@{writer.visit}</span> · {fmtWhen(writer.at)}

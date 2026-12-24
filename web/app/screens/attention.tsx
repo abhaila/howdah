@@ -68,7 +68,8 @@ import { KeyHints, LIST_HINTS, LoadError, Screen, ScreenLoading } from "./frame"
 import { Line } from "./runs";
 
 /**
- * glyph · name · what it asks · how long — one 36px line, nothing wraps.
+ * glyph · name · what it asks · how long — one 46px line, nothing wraps (HOW-159: the
+ * "status, name, time" row is said of a RUN; an ask keeps its question, which is what it is).
  *
  * D22: there is no step column. The sentence usually NAMES the step ("implementation.plan
  * failed."), so a fourth column printing the same id beside it cost the sentence a quarter of
@@ -77,7 +78,7 @@ import { Line } from "./runs";
  * in a slot of its own that the sentence cannot push off the row (a first version appended it
  * to the sentence, and a long sentence cut it away entirely).
  */
-const INBOX_ROW = "grid min-h-9 grid-cols-[16px_minmax(0,4fr)_minmax(0,9fr)_132px] items-center gap-x-3 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
+const INBOX_ROW = "grid min-h-[46px] grid-cols-[18px_minmax(0,4fr)_minmax(0,9fr)_132px] items-center gap-x-3 border-b border-border px-2 py-1.5 text-sm leading-[1.4] no-underline";
 
 /** the step id to print after the sentence: null when there is none, or the sentence already names it */
 function stepAfter(line: RunLine, step: string | null): string | null {
@@ -157,9 +158,9 @@ export function AttentionInbox() {
           an approval appears here, and in the count beside “Needs you”.
         </EmptyState>
       ) : (
-        <div ref={nav.ref} {...nav.containerProps} className="flex flex-col gap-6">
+        <div ref={nav.ref} {...nav.containerProps} className="-mx-2 flex flex-col gap-7">
           {items.length === 0 ? (
-            <p data-slot="inbox-note" className="m-0 text-sm text-muted-foreground">Nothing is waiting on you.</p>
+            <p data-slot="inbox-note" className="m-0 px-2 text-sm text-muted-foreground">Nothing is waiting on you.</p>
           ) : (
             <section aria-label="Waiting on you" className="flex flex-col">
               <SectionLabel as="h2" count={items.length} className="border-b border-border px-2 pb-1.5">Waiting on you</SectionLabel>
@@ -176,7 +177,7 @@ export function AttentionInbox() {
                   <StatusGlyph status="needs-input" label="waiting on you" />
                   <span data-col="name" className="flex min-w-0">
                     {named
-                      ? <Truncate className="text-body font-medium text-foreground">{name}</Truncate>
+                      ? <Truncate className="text-foreground">{name}</Truncate>
                       : <Truncate mono middle={12} className="text-code text-foreground">{name}</Truncate>}
                   </span>
                   <span data-col="line" className="flex min-w-0 items-baseline gap-1.5">
@@ -205,7 +206,7 @@ export function AttentionInbox() {
                 <div role="listitem" key={item.run}>
                 <Row className={INBOX_ROW} href={item.href} selected={nav.selected === `ready:${item.run}`} data-nav-row={`ready:${item.run}`}>
                   <StatusGlyph status="done" label="finished" />
-                  <span data-col="name" className="flex min-w-0"><Truncate className="text-body font-medium text-foreground">{item.name || item.intent || item.run}</Truncate></span>
+                  <span data-col="name" className="flex min-w-0"><Truncate className="text-foreground">{item.name || item.intent || item.run}</Truncate></span>
                   <span data-col="line" className="flex min-w-0 items-center gap-2 text-muted-foreground">
                     <Badge variant="outline"><Inbox aria-hidden />ready</Badge>
                     {/* the run id follows the sentence (D22): the same shape as the rows above */}

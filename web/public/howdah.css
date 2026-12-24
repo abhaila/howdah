@@ -4,7 +4,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font-family: var(--font-display); /* DM Sans: everything that is READ */
+  font-family: var(--font-display); /* Atkinson Hyperlegible Next: everything that is READ */
   font-size: var(--type-body);
   line-height: 1.5;
   font-variant-numeric: tabular-nums; /* durations, costs and counts line up without a mono face */
@@ -37,17 +37,18 @@ code, pre, .m {
 .skip-link { position: absolute; left: 8px; top: 8px; z-index: 60; transform: translateY(-300%); }
 .skip-link:focus-visible { transform: none; }
 
-/* The rail (HOW-68): 176px on the inset ground, so it reads as furniture and `main` as the
-   page. Items are 32px targets — rows of a list you act on. */
+/* The rail (HOW-68; HOW-159 gave it the window's sidebar shape): 196px on the inset ground, so
+   it reads as furniture and `main` as the page. Four places and, at its foot, Settings; items
+   are 36px. It is opaque here: the vibrancy is the native window's own sidebar (HOW-154). */
 .sidebar {
-  width: 176px; flex-shrink: 0; overflow-y: auto; padding: 12px 8px 8px;
+  width: 196px; flex-shrink: 0; overflow-y: auto; padding: 14px 12px 10px;
   background: var(--bg-inset); border-right: 1px solid var(--border);
-  display: flex; flex-direction: column; gap: 2px;
+  display: flex; flex-direction: column; gap: 4px;
 }
 .sidebar .mark { width: 22px; height: 22px; flex-shrink: 0; color: var(--fg); }
 .mark-btn {
-  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; margin-bottom: 8px;
-  border-radius: var(--radius-sm); text-decoration: none;
+  display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; margin-bottom: 12px;
+  border-radius: var(--radius); text-decoration: none;
 }
 /* the wordmark is the name, set in the reading face at heading weight — not an uppercase,
    letter-spaced label (DESIGN.md Type: hierarchy from weight, never from tracking) */
@@ -56,8 +57,8 @@ code, pre, .m {
 .nav-tip { display: flex; }
 .sidebar a.nav {
   position: relative; flex: 1; min-width: 0;
-  display: flex; align-items: center; gap: 8px;
-  height: 32px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  display: flex; align-items: center; gap: 12px;
+  height: 36px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius);
   text-decoration: none; color: var(--fg-muted); font-size: var(--type-base);
   white-space: nowrap; /* "Needs you" used to wrap to two lines beside its counts */
 }
@@ -67,21 +68,22 @@ code, pre, .m {
    swept and switched all day, and where you ARE is instant (DESIGN.md Motion) */
 .sidebar a.nav:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
 .sidebar a.nav:active { background: color-mix(in srgb, var(--fg) 12%, transparent); }
-/* where you are: a held object on the raised ground with a hairline — never a side stripe */
-.sidebar a.nav.active { background: var(--bg-raised); border-color: var(--border); color: var(--fg); font-weight: 500; }
+/* where you are: a wash of the ink and the weight, as the window's sidebar marks it — never a
+   side stripe */
+.sidebar a.nav.active { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); font-weight: 500; }
 .sidebar .spacer { flex: 1; min-height: 8px; }
 
 /* The rail's foot: the way into the palette, then theme and collapse. */
 .nav-footer { display: flex; flex-direction: column; gap: 2px; }
 .nav-footer-row { display: flex; align-items: center; gap: 2px; }
-.nav-cmd { width: 100%; justify-content: flex-start; gap: 8px; padding: 0 7px; font-weight: 400; }
+.nav-cmd { width: 100%; justify-content: flex-start; gap: 8px; padding: 0 10px; font-weight: 400; }
 .nav-cmd-icon { display: none; }
 
 /* The collapsed rail: labels go, icons stay, everything stays reachable and NAMED (each item
    carries an aria-label, and its Tooltip shows the label and its key). `data-nav` is set by
    the shell from the operator's toggle OR the window being under 1100px, so there is one
    collapsed state, not a toggle's and a breakpoint's. No width transition: `[` is a key. */
-.shell[data-nav="rail"] .sidebar { width: 49px; }
+.shell[data-nav="rail"] .sidebar { width: 57px; }
 .shell[data-nav="rail"] .sidebar .label,
 .shell[data-nav="rail"] .sidebar .wordmark,
 .shell[data-nav="rail"] .sidebar .nav-kbd { display: none; }
@@ -106,7 +108,7 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 /* every screen that has not moved onto screens/frame.tsx shares this page container: full-width (left-anchored), generous air.
    1480px is the readable ceiling; below it the content owns ALL the whitespace. */
 .runs { max-width: 1480px; margin: 0; padding: 28px 32px 64px; flex: 1; min-height: 0; overflow-y: auto; }
-.runs h1 { font-size: var(--type-lg); font-weight: 600; margin: 0 0 18px; }
+.runs h1 { font-size: var(--type-xl); font-weight: 600; margin: 0 0 18px; }
 
 /* ---- status: the ONE renderer (status.tsx). The glyph's SHAPE is the state; colour is the
    second channel, and nothing here moves (DESIGN.md "Status is a shape before it is a colour"). */
@@ -127,8 +129,82 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 .thread-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
 /* ONE row at every supported width: the name is the part that gives (it is a Truncate), the
    controls never shrink, and what does not fit is behind More. Pinned by web/app/panel.test.tsx. */
-.run-head { flex: none; display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 16px 0 12px; }
-.run-head h1 { display: flex; flex: 0 1 auto; min-width: 0; margin: 0; font-size: var(--type-lg); line-height: 24px; }
+.run-head { flex: none; display: flex; align-items: center; gap: 10px; height: 60px; padding: 0 20px 0 24px; }
+/* the way back is wrapped by its tooltip's span, which would otherwise shrink under the name */
+.run-head > :first-child { flex: none; }
+.run-head h1 { display: flex; flex: 0 1 auto; min-width: 0; margin: 0; font-size: var(--type-xl); line-height: 28px; letter-spacing: -0.01em; }
+/* HOW-159: the live strip sits before the actions and pushes them right; when the column is too
+   narrow for both, the strip is what goes (it is on every other screen) and the actions keep the edge */
+.run-head-strip { display: flex; flex: none; margin-left: auto; }
+.run-head-strip:empty { display: none; }
+.run-head-strip + .run-head-actions { margin-left: 0; }
+.run-head-actions { margin-left: auto; }
+/* a name outranks the picture beside it: until the column is wide, the strip in a run's header
+   is its words alone on night (no field under them: a comet there would cost them their
+   contrast), and under 1100px of column it goes: a run's name is a ticket title, and measured
+   at 1024px the words cost it half its width. */
+@container (max-width: 1499px) {
+  .run-head-strip [data-slot="live-strip"] { width: auto; }
+  .run-head-strip [data-slot="live-strip-field"] { display: none; }
+  .run-head-strip [data-slot="live-strip-words"] { padding-left: 12px; background-image: none; }
+}
+@container (max-width: 1099px) {
+  .run-head-strip { display: none; }
+  .run-head-strip + .run-head-actions { margin-left: auto; }
+}
+/* the graph builder's bar is not a size container (its panes are), so the same words-only form
+   follows the window there; under 1200px, where the bar already folds its own words away, the
+   strip goes too, because "Build a graph" would be cut to make room for it */
+.gb-strip { display: flex; flex: none; margin-left: auto; }
+.gb-strip:empty { display: none; }
+.gb-bar-actions { margin-left: auto; }
+.gb-strip + .gb-bar-actions { margin-left: 0; }
+.gb-strip:empty + .gb-bar-actions { margin-left: auto; }
+@media (max-width: 1599px) {
+  .gb-strip [data-slot="live-strip"] { width: auto; }
+  .gb-strip [data-slot="live-strip-field"] { display: none; }
+  .gb-strip [data-slot="live-strip-words"] { padding-left: 12px; background-image: none; }
+}
+@media (max-width: 1199px) {
+  .gb-strip { display: none; }
+  .gb-strip + .gb-bar-actions { margin-left: auto; }
+}
+/* a feature's header carries more than a run's (the save state, the ask, Retry, Approve), so its
+   strip waits for the wide column: even the words alone pushed the busiest headers (a building
+   feature with a run waiting, a save that failed) past the pane's edge, at 1024px and at 1440px.
+   In a narrow column the row tightens and the name steps down. */
+@container (max-width: 1499px) {
+  [data-screen="feature"] .run-head-strip { display: none; }
+  [data-screen="feature"] .run-head-strip + .run-head-actions { margin-left: auto; }
+}
+@container (max-width: 1099px) {
+  [data-screen="feature"] .run-head { gap: 8px; padding: 0 12px 0 16px; }
+  [data-screen="feature"] .run-head h1 { font-size: var(--type-lg); }
+}
+
+/* ---- the stage track (HOW-159, DESIGN.md The window; run/stage-track.tsx) ----------------
+   Five stops on one rule. A stop's rule is the segment that LEADS to it, so a passed stop and
+   the current one both have a `--primary` rule behind them. The current stop is `--primary`
+   and still; it is amber, with a ring, and breathes ONLY while the run is waiting on you
+   (`data-asking`) — the run screen's one loop, and it stops under reduced motion. A run that
+   stopped short keeps its stop neutral: the notice says why, once. */
+.stage-track { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0; padding: 4px 32px 14px; list-style: none; }
+.stage-stop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: var(--type-xs); line-height: 1.4; color: var(--fg-faint); }
+.stage-stop::before { content: ""; position: absolute; top: 5px; left: -50%; right: 50%; height: 2px; background: var(--border-strong); }
+.stage-stop:first-child::before { display: none; }
+.stage-stop[data-state="past"]::before, .stage-stop[data-state="now"]::before { background: var(--primary); }
+.stage-dot { position: relative; z-index: 1; box-sizing: border-box; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--bg); }
+.stage-stop[data-state="past"] { color: var(--fg-muted); }
+.stage-stop[data-state="past"] .stage-dot { border-color: var(--primary); background: var(--primary); }
+.stage-stop[data-state="now"] { color: var(--fg); font-weight: 600; }
+.stage-stop[data-state="now"] .stage-dot { border-color: var(--primary); background: var(--primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 18%, transparent); }
+.stage-track[data-stopped] .stage-stop[data-state="now"] { color: var(--fg-muted); font-weight: 500; }
+.stage-track[data-stopped] .stage-stop[data-state="now"] .stage-dot { border-color: var(--fg-muted); background: var(--bg); box-shadow: none; }
+.stage-track[data-asking] .stage-stop[data-state="now"] { color: var(--attention); }
+.stage-track[data-asking] .stage-stop[data-state="now"] .stage-dot { border-color: var(--attention); background: var(--attention); box-shadow: 0 0 0 5px var(--attention-bg); animation: stage-breathe 2.4s ease-in-out infinite; }
+.stage-word { white-space: nowrap; }
+@keyframes stage-breathe { 50% { transform: scale(1.18); } }
+@media (prefers-reduced-motion: reduce) { .stage-track[data-asking] .stage-stop[data-state="now"] .stage-dot { animation: none; } }
 /* the alarm, said once in the frame: amber glyph and words, and it is the way to the card */
 .run-status-line { flex: none; color: var(--attention); font-weight: 500; }
 .run-status-line:hover { color: var(--attention); }
@@ -137,7 +213,7 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 /* key hints and the convenience copy of Open in IDE give way before the name does */
 @container (max-width: 860px) { .run-wide, .chat-suggestion-detail, .chat-hint-keys { display: none; } }
 @container (max-width: 1040px) { .run-open-ide { display: none; } }
-.run-tabs { flex: none; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.run-tabs { flex: none; padding: 0 20px; border-bottom: 1px solid var(--border); }
 /* a fact about the run that is not an ask — failed, paused, a refused action — on one line */
 .run-notice {
   flex: none; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 16px;
@@ -190,9 +266,9 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 /* reply sent: the exit is shorter and plainer than the entrance */
 .ask-card.collapsing { opacity: 0; transform: scale(0.98) translateY(4px); }
 .ask-head { display: flex; align-items: flex-start; gap: 8px; }
-.ask-head h3 { flex: 1; min-width: 0; margin: 0; font-size: var(--type-md); line-height: 20px; overflow-wrap: anywhere; }
-.ask-glyph { margin-top: 3px; }
-.ask-wait { flex: none; font-size: var(--type-xs); line-height: 20px; color: var(--fg-muted); }
+.ask-head h3 { flex: 1; min-width: 0; margin: 0; font-size: var(--type-lg); font-weight: 500; line-height: 24px; overflow-wrap: anywhere; }
+.ask-glyph { margin-top: 5px; }
+.ask-wait { flex: none; font-size: var(--type-xs); line-height: 24px; color: var(--fg-muted); }
 .ask-where { margin-top: -6px; padding-left: 22px; font-size: var(--type-sm); color: var(--fg-muted); overflow-wrap: anywhere; }
 .ask-items { list-style: none; margin: 0; padding: 0 0 0 22px; display: flex; flex-direction: column; gap: 8px; }
 .ask-item { display: grid; grid-template-columns: fit-content(96px) minmax(0, 1fr); gap: 12px; }
@@ -266,6 +342,15 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
   margin: 20px 0 10px; padding-top: 12px; border-top: 1px solid var(--border);
 }
 .chat-log > :first-child .cv-step { margin-top: 4px; border-top: 0; }
+/* HOW-159: where the run entered a stage — a small mark, the stage's word, and the hairline. The
+   step under it gives up its own hairline, or there would be two in a row. The mark is amber
+   only on the stage a run is waiting on you in (run/chat.tsx `withStages`). */
+.chat-stage { display: flex; align-items: center; gap: 10px; margin: 28px 0 10px; font-size: var(--type-xs); font-weight: 600; line-height: 1.4; color: var(--fg-muted); }
+.chat-log > :first-child .chat-stage { margin-top: 8px; }
+.chat-stage::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.chat-stage-mark { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
+.chat-stage[data-asking] .chat-stage-mark { background: var(--attention); }
+.chat-log > :has(> .chat-stage) + * .cv-step { margin-top: 0; padding-top: 0; border-top: 0; }
 .cv-step-key { font-family: var(--font-mono); font-size: var(--type-base); font-weight: 500; color: var(--fg); }
 .cv-step-state { font-size: var(--type-xs); color: var(--fg-muted); }
 .cv-agent { display: flex; flex-direction: column; gap: 6px; }
@@ -518,7 +603,9 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 }
 /* a count that is not the alarm (drafts ready, proposals pending): a plain number */
 .nav-badge.quiet { background: transparent; color: var(--fg-muted); font-weight: 400; padding: 0 2px; min-width: 0; }
-.nav-badge + .nav-badge { margin-left: 2px; }
+/* the rail's 12px gap is for icon and label; a count sits closer to its label and to its neighbour */
+.sidebar a.nav .label + .nav-badge { margin-left: -4px; }
+.nav-badge + .nav-badge { margin-left: -8px; }
 
 /* a quiet note line. The prompt and proposal screens that named it moved onto primitives
    (HOW-68, screens/frame.tsx `Hint`); the run's chat still draws its "thinking…" line with it. */
@@ -535,11 +622,11 @@ main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidde
 /* ---- steps tab (T24, story 3; HOW-68) ---------------------------------------------
    Inngest's shape: one row per node visit on a shared axis. A row is a GRID: glyph · name ·
    timeline · took · waited. The two numeric columns are fixed and the name and the bar give
-   way, so the splitter can no longer cut a duration ("8m 2", audit §3.1.7). 36px rows. */
+   way, so the splitter can no longer cut a duration ("8m 2", audit §3.1.7). 46px rows (HOW-159: a list you act on). */
 .steps { padding-bottom: 8px; }
 .step-row {
-  display: grid; grid-template-columns: 16px minmax(96px, 2fr) minmax(32px, 3fr) 60px 60px;
-  align-items: center; column-gap: 10px; height: 36px; padding: 0 12px;
+  display: grid; grid-template-columns: 16px minmax(96px, 2fr) minmax(32px, 3fr) 68px 68px;
+  align-items: center; column-gap: 12px; height: 46px; padding: 0 12px;
   border-bottom: 1px solid var(--border);
 }
 .step-row.step-head { height: 28px; flex-shrink: 0; }
@@ -755,9 +842,9 @@ div.act-notice, .act-notice > summary { display: flex; align-items: flex-start; 
 .md p { margin: 0 0 0.75em; text-wrap: pretty; }
 .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.3em 0 0.45em; line-height: 1.3; font-weight: 600; color: var(--fg); text-wrap: balance; }
 /* a document's "# title" is drawn as an `h2` (markdown.tsx): the screen owns the one `h1` */
-.md h2 { font-size: var(--type-xl); }
-.md h3 { font-size: var(--type-lg); }
-.md h4 { font-size: var(--type-md); }
+.md h2 { font-size: var(--type-lg); }
+.md h3 { font-size: var(--type-md); }
+.md h4 { font-size: var(--type-md); font-weight: 500; }
 .md h5, .md h6 { font-size: var(--type-body); font-weight: 500; color: var(--fg-muted); }
 .md ul, .md ol { margin: 0 0 0.75em; padding-left: 1.5em; }
 /* Tailwind's preflight strips list markers; a plan's numbering is part of what it says */

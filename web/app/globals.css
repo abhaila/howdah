@@ -18,6 +18,7 @@
   --color-muted-foreground: var(--fg-muted);
   --color-faint: var(--fg-faint);
   --color-disabled: var(--fg-disabled);
+  --color-night: var(--night);
   --color-border: var(--border);
   --color-input: var(--border-strong);
   --color-ring: var(--ring);
@@ -50,6 +51,7 @@
   --text-md: var(--type-md);
   --text-lg: var(--type-lg);
   --text-xl: var(--type-xl);
+  --text-2xl: var(--type-2xl);
 }
 
 /* ---- system-map 1d: approval card, drift view, map progress (web/app/slice.tsx) ----------

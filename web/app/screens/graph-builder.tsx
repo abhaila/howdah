@@ -96,6 +96,7 @@ import { ScrollPane } from "@/components/ui/scroll-pane";
 import { LoadingBlock } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
+import { LiveStrip } from "../swarm/live-strip";
 import { Truncate } from "@/components/ui/truncate";
 
 /** A brand-new draft. `blank` is the preset the ticket's core demo starts from. */
@@ -461,8 +462,8 @@ export function GraphBuilder({ name, fromRun }: { name?: string; fromRun?: strin
       {/* one row at every supported width. Below 800px — which is 200% browser zoom on a 1280px
           window (WCAG 1.4.4), not a supported window — the bar WRAPS: its controls do not shrink,
           so on one row Save and More were pushed past `main`'s edge, where nothing scrolls. */}
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4 max-[799px]:h-auto max-[799px]:flex-wrap max-[799px]:gap-y-1.5 max-[799px]:py-1.5">
-        <h1 className="m-0 flex min-w-0 shrink items-center text-lg font-semibold leading-6">
+      <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-border pl-8 pr-4 max-[799px]:h-auto max-[799px]:flex-wrap max-[799px]:gap-y-1.5 max-[799px]:py-1.5">
+        <h1 className="m-0 flex min-w-0 shrink items-center text-xl font-semibold leading-7">
           <Truncate>{draft.saved ? `Editing ${draft.spec.name}` : "Build a graph"}</Truncate>
         </h1>
         {!draft.saved && (
@@ -486,7 +487,9 @@ export function GraphBuilder({ name, fromRun }: { name?: string; fromRun?: strin
             <Lightbulb aria-hidden className="size-3.5" />{advice.length} worth a look
           </span>
         )}
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {/* HOW-159: the live strip; under 1600px it is its words alone, under 1200px it goes (howdah.css `.gb-strip`) */}
+        <span className="gb-strip"><LiveStrip /></span>
+        <div className="gb-bar-actions flex shrink-0 items-center gap-1.5">
           {drawer && (
             <Tooltip content={panelOpen ? "Close the panel" : "The graph's settings, fields and problems"} side="bottom" align="end">
               <Button
