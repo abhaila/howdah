@@ -23,7 +23,7 @@ import { asEvidenceResult, EVIDENCE_KEY, type EvidenceResult } from "../core/evi
 import { evidenceSources, latestAcceptance, unmetCriteria, unprovable, waivedCriteria, type AcceptanceRow } from "../core/acceptance";
 import type { LoggedEvent, RunOutcome } from "../log/events";
 import { featureRunTag } from "../core/feature";
-import { swarmOf, type Ending, type Stage } from "./swarm";
+import { landedAt, swarmOf, type Ending, type Stage } from "./swarm";
 import { currentProposal, decisionAnswers, decisionKind, findDecision } from "../engine/slice-decision";
 import { replayState } from "../engine/replay";
 import { replyVerdict, type ReplyVerdict } from "../engine/control";
@@ -88,6 +88,8 @@ export interface RunSummary {
    * it is live. Derived (web/swarm.ts endingOf), so a run that leaves a failed status loses it.
    */
   ending: Ending | null;
+  /** HOW-161: when a merged run landed (web/swarm.ts landedAt); null unless the ending is merged */
+  landed_at: string | null;
 }
 
 export interface TimelineRow {
@@ -436,6 +438,7 @@ export function deriveStatus(events: LoggedEvent[]): { status: RunStatus; ask: R
 
 export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
   const { status, ask, failure, paused, outcome } = deriveStatus(events);
+  const swarm = swarmOf(events, status, outcome);
   const started = events.find((e) => e.type === "run-started");
   return {
     id,
@@ -453,7 +456,8 @@ export function deriveSummary(id: string, events: LoggedEvent[]): RunSummary {
     failure,
     paused,
     outcome,
-    ...swarmOf(events, status, outcome),
+    ...swarm,
+    landed_at: landedAt(events, swarm.ending),
   };
 }
 

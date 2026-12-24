@@ -314,7 +314,7 @@ export function Panel({ search = typeof location === "undefined" ? "" : location
               Runs appear here as they move from plan to done.
             </EmptyState>
           ) : (
-            <SwarmField runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} tall={!hosted} />
+            <SwarmField runs={field} dials={DEFAULT_DIALS} visible={visible} reducedMotion={reducedMotion} tall={!hosted} clockMs={(replaying ? replay.at : recap.playing ? recap.at : null) ?? undefined} />
           )}
           {replaying && (
             <p className="m-0 text-xs text-muted-foreground" role={replay.error ? "alert" : undefined}>

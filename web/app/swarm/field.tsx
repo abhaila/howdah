@@ -14,8 +14,8 @@
  * COMPUTED colour is read; the cache is dropped when the theme attribute or the OS scheme
  * changes. No colour is written in this file.
  *
- * What is READ is DOM text, not canvas text — the five stage names across the top of the well and the
- * cluster's count — so it is selectable, themable and measured by tools/visual like any other
+ * What is READ is DOM text, not canvas text — the five stage names across the top of the well, the
+ * cluster's count and (HOW-161) "N landed today" under `done` — so it is selectable, themable and measured by tools/visual like any other
  * text. The canvas itself is one image with a sentence for a name (`describeSwarm`).
  */
 import { useEffect, useMemo, useRef } from "react";
@@ -40,6 +40,11 @@ export function describeSwarm(runs: readonly SwarmRun[]): string {
   const failed = live.filter((r) => r.ending === "failed").length;
   if (failed > 0) parts.push(`${failed} failed`);
   return `${live.length} ${live.length === 1 ? "run" : "runs"}: ${parts.join(", ")}.`;
+}
+
+/** HOW-161: the count under `done` — "6 landed today", or nothing at all when none did. Pure. */
+export function landedLabel(n: number): string {
+  return n > 0 ? `${n} landed today` : "";
 }
 
 type Resolve = (token: string) => string;
@@ -80,7 +85,7 @@ const STARS = Array.from({ length: 150 }, (_, k) => {
  * merge is a spray of rays and sparks. Everything that moves is the engine's; the scatter of a
  * particle about its lane, its size and its brightness are fixed per particle by `hash`.
  */
-function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, colour: Resolve, breathDepth: number): void {
+function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, colour: Resolve, breathDepth: number, landedRows: number): void {
   const ground = rgb(colour("--bg"));
   const inset = rgb(colour("--bg-inset"));
   const rule = rgb(colour("--border"));
@@ -100,7 +105,9 @@ function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, co
   // the panel's well is ~224px tall; a browser tab's can be three times that, and every mark
   // grows with it so a big field is not the small one with more empty space
   const k = Math.max(1, Math.min(2.6, h / 224));
-  const gap = laneH / Math.max(1, f.dots.length);
+  // a landed dot (HOW-161) has a row of the done column's own, not a lane
+  const gap = laneH / Math.max(1, f.dots.filter((d) => d.kind !== "landed").length);
+  const landedHead = Math.max(1.8, Math.min(HEAD_RADIUS * k, (laneH / Math.max(1, landedRows)) * 0.3));
   const head = Math.max(1.8, Math.min(HEAD_RADIUS * k, gap * 0.3));
   const spreadMax = Math.min(12 * k, gap * 0.38);
 
@@ -133,9 +140,10 @@ function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, co
     const ink = mix(rgb(colour(d.colourFrom)), rgb(colour(d.colourTo)), d.colourMix);
     const hot = mix(ink, WHITE, 0.3);
     const len = Math.max(1, x - 8);
+    const still = d.kind === "landed";
 
     // the lane: dust drifting toward the head, pulled into a thin stream as it arrives
-    d.particles.forEach((p, n) => {
+    if (!still) d.particles.forEach((p, n) => {
       const t = Math.min(1, Math.max(0, (p.x * (w - 16)) / len));
       const along = 1 - Math.pow(1 - t, 2.2);
       const xx = 8 + along * len;
@@ -162,7 +170,7 @@ function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, co
     const phase = d.particles[0] ? d.particles[0].x : 0;
     const body = Math.min(72 * k, len) * (0.6 + 0.4 * d.scale);
     // a lane that has barely left plan has a short comet, and fewer grains, or they pile into a bar
-    const grains = Math.round(40 * Math.sqrt(k) * Math.min(1, len / (90 * k)));
+    const grains = still ? 0 : Math.round(40 * Math.sqrt(k) * Math.min(1, len / (90 * k)));
     for (let g = 0; g < grains; g++) {
       const u = Math.pow((hash(d.id, g + 500) + phase * 3) % 1, 1.8);
       const xx = x - u * body;
@@ -174,9 +182,10 @@ function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, co
     }
 
     // the head: a bloom, then a core
-    const r = head * d.scale * (1 + breathDepth * d.breath);
+    const r = (still ? landedHead : head) * d.scale * (1 + breathDepth * d.breath);
     const amber = d.colourTo === "--attention" ? d.colourMix : d.colourFrom === "--attention" ? 1 - d.colourMix : 0;
-    const bloom = r * (6 + 3.5 * amber) * (1 + 0.15 * d.breath);
+    // a landed dot's bloom is small: it is settled, not arriving
+    const bloom = r * (still ? 3 : 6 + 3.5 * amber) * (1 + 0.15 * d.breath);
     const halo = ctx.createRadialGradient(x, y, 0, x, y, bloom);
     halo.addColorStop(0, rgba(ink, d.alpha * (0.42 + 0.4 * amber)));
     halo.addColorStop(0.3, rgba(ink, d.alpha * (0.16 + 0.12 * amber)));
@@ -240,8 +249,10 @@ function paint(ctx: CanvasRenderingContext2D, f: Frame, w: number, h: number, co
   ctx.globalAlpha = 1;
 }
 
-export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }: {
+export function SwarmField({ runs, dials, visible, reducedMotion, tall = false, clockMs }: {
   runs: readonly SwarmRun[];
+  /** HOW-161: the wall time the runs are as of — a replay's moment; the clock now when absent */
+  clockMs?: number;
   dials: Dials;
   /** draw at all: the page is on screen (and, in the Mac app, the panel is shown) */
   visible: boolean;
@@ -253,11 +264,12 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }
   const canvas = useRef<HTMLCanvasElement>(null);
   const probe = useRef<HTMLSpanElement>(null);
   const count = useRef<HTMLSpanElement>(null);
+  const landed = useRef<HTMLSpanElement>(null);
   const state = useRef<EngineState | null>(null);
   const raf = useRef<number | null>(null);
   const colours = useRef(new Map<string, string>());
-  const live = useRef({ visible, reducedMotion, dials });
-  live.current = { visible, reducedMotion, dials };
+  const live = useRef({ visible, reducedMotion, dials, clockMs });
+  live.current = { visible, reducedMotion, dials, clockMs };
 
   // the loop: one frame, and another only while the engine says something is moving
   const kick = useRef<() => void>(() => {});
@@ -278,6 +290,14 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }
       const box = wrap.current;
       const { visible: on, reducedMotion: rm, dials: d } = live.current;
       if (!el || !box || !state.current || !on) return;
+      const f = frame(state.current, performance.now(), d, { reducedMotion: rm });
+      // HOW-161: the runs that landed today, counted under `done` (text, so it is set first)
+      const today = landed.current;
+      if (today) {
+        const text = landedLabel(f.landed);
+        if (today.textContent !== text) today.textContent = text;
+        today.hidden = text === "";
+      }
       const ctx = el.getContext("2d");
       if (!ctx) return;
       const w = box.clientWidth;
@@ -288,8 +308,7 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }
         el.height = Math.round(h * dpr);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const f = frame(state.current, performance.now(), d, { reducedMotion: rm });
-      paint(ctx, f, w, h, resolve, d.breathDepth);
+      paint(ctx, f, w, h, resolve, d.breathDepth, d.landedDots);
       // the cluster's count is text, so it is an element placed beside its dot
       const label = count.current;
       const cluster = f.dots.find((dot) => dot.kind === "cluster");
@@ -329,7 +348,8 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }
 
   // facts go into the engine when the data changes, not per frame
   useEffect(() => {
-    state.current = advance(state.current, runs, performance.now(), dials, { reducedMotion });
+    // the engine never reads a clock: the wall time this fold stands for is handed to it
+    state.current = advance(state.current, runs, performance.now(), dials, { reducedMotion, wallNow: live.current.clockMs ?? Date.now() });
     kick.current();
   }, [runs, dials, reducedMotion]);
 
@@ -349,6 +369,9 @@ export function SwarmField({ runs, dials, visible, reducedMotion, tall = false }
       <canvas ref={canvas} role="img" aria-label={label} className="absolute inset-0 size-full" />
       <div className="pointer-events-none absolute inset-x-0 top-0 grid grid-cols-5 pt-2 text-center text-xs text-muted-foreground" aria-hidden>
         {STAGES.map((stage) => <span key={stage}>{stage}</span>)}
+      </div>
+      <div className="pointer-events-none absolute inset-x-0 top-0 grid grid-cols-5 pt-6 text-center">
+        <span ref={landed} hidden data-slot="swarm-landed" className="col-start-5 text-sm text-muted-foreground" />
       </div>
       <span ref={count} hidden className="pointer-events-none absolute top-0 left-0 text-xs text-muted-foreground" />
       <span ref={probe} hidden aria-hidden />

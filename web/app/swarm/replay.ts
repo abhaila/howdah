@@ -19,7 +19,11 @@ export function runsAt(replay: Replay, tMs: number): SwarmRun[] {
       if (Date.parse(change.at) > tMs) break;
       state = change;
     }
-    if (state !== null) out.push({ id: run.id, status: state.status, stage: state.stage, ending: state.ending });
+    if (state === null) continue;
+    const r: SwarmRun = { id: run.id, status: state.status, stage: state.stage, ending: state.ending };
+    // HOW-161: when it landed, so the done lane ages the dot by the replayed moment
+    if (state.landed_at !== undefined) r.landed_at = state.landed_at;
+    out.push(r);
   }
   return out;
 }
