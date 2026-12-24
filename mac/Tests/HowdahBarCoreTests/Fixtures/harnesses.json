@@ -1,0 +1,94 @@
+{
+    "checked_at": "2026-12-24T13:50:28.671Z",
+    "harnesses": [
+        {
+            "name": "claude",
+            "tier": "core",
+            "binary": "claude",
+            "login": "claude auth login",
+            "installed": true,
+            "version": "2.1.348 (Claude Code)",
+            "auth": "in",
+            "usable": true
+        },
+        {
+            "name": "codex",
+            "tier": "core",
+            "binary": "codex",
+            "login": "codex login",
+            "installed": false,
+            "auth": "unknown",
+            "usable": false,
+            "reason": "not on PATH \u2014 install codex"
+        },
+        {
+            "name": "cursor",
+            "tier": "optional",
+            "binary": "cursor-agent",
+            "login": "cursor-agent login",
+            "installed": false,
+            "auth": "unknown",
+            "usable": false,
+            "reason": "not on PATH \u2014 install cursor-agent"
+        },
+        {
+            "name": "opencode",
+            "tier": "internal",
+            "binary": "claude",
+            "login": "claude auth login",
+            "installed": null,
+            "auth": "not-probed",
+            "usable": false,
+            "reason": "runs through the claude executor; not probed on its own"
+        }
+    ],
+    "default": {
+        "effective": "claude"
+    },
+    "chain": {
+        "effective": [
+            "claude",
+            "codex",
+            "cursor"
+        ]
+    },
+    "overrides": [],
+    "resolution": [
+        {
+            "id": "fallback",
+            "label": "Allowance fallback",
+            "detail": "When a harness runs out, the step is retried as a new visit on the next harness in the fallback chain."
+        },
+        {
+            "id": "run-override",
+            "label": "Run override",
+            "detail": "The harness chosen when the run was launched (--harness, or the launch form)."
+        },
+        {
+            "id": "step-tuning",
+            "label": "Step tuning",
+            "detail": "A step's harness set on the graph screen (tuning.json)."
+        },
+        {
+            "id": "step-graph",
+            "label": "The graph's step setting",
+            "detail": "A harness the graph file itself names on that step."
+        },
+        {
+            "id": "graph-tuning",
+            "label": "Graph tuning",
+            "detail": "A whole-graph harness set on the graph screen (tuning.json)."
+        },
+        {
+            "id": "graph-default",
+            "label": "The graph's default",
+            "detail": "The harness the graph file names for all its steps."
+        },
+        {
+            "id": "default-harness",
+            "label": "Default harness",
+            "detail": "This page's default (config.json defaultHarness), else claude. HOWDAH_HARNESS beats it for one run."
+        }
+    ],
+    "reviewer_note": "A review step moves off the author's harness onto the next set-up harness in the fallback chain, unless the step itself names one (in the graph or in step tuning)."
+}

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TARGETS, hostTarget, packedPaths, type Target } from "./build";
 import { parseChecksums, renderFormula, tarballName } from "./formula";
+import { caskArgs, renderCask } from "./cask";
 import { stagePackage } from "./npm/stage";
 import { cacheDir, ensureBinary, readPackage, targetFor } from "./npm/lib/launcher.mjs";
 
@@ -37,6 +38,40 @@ describe("the Homebrew formula", () => {
   test("a release missing a platform, or a bad version, is refused", () => {
     expect(() => parseChecksums(`${sums["linux-x64"]}  howdah-linux-x64.tar.gz\n`)).toThrow(/missing howdah-darwin-arm64\.tar\.gz, howdah-darwin-x64\.tar\.gz/);
     expect(() => renderFormula({ version: "v1", checksums: sums })).toThrow(/not a version/);
+  });
+});
+
+describe("the Homebrew cask (HOW-162)", () => {
+  const sha = "a".repeat(64);
+  test("names the release's DMG by version, with its sha256, for arm64 on Sonoma or later", () => {
+    const rb = renderCask({ version: "1.2.3", sha256: sha });
+    expect(rb).toContain('cask "howdah-app" do');
+    expect(rb).toContain('version "1.2.3"');
+    expect(rb).toContain(`sha256 "${sha}"`);
+    expect(rb).toContain('url "https://github.com/abhaila/howdah/releases/download/v#{version}/HowdahBar-#{version}.dmg"');
+    expect(rb).toContain('app "HowdahBar.app"');
+    expect(rb).toContain('depends_on macos: ">= :sonoma"');
+    expect(rb).toContain("depends_on arch: :arm64");
+    // the caveats say it is unsigned and how the server agent is removed; zap removes the plist
+    expect(rb).toContain("right-click → Open");
+    expect(rb).toContain("launchctl bootout gui/$(id -u)/dev.howdah.server");
+    expect(rb).toContain('"~/Library/LaunchAgents/dev.howdah.server.plist",');
+    expect(renderCask({ version: "1.2.3", sha256: sha, repo: "o/r" })).toContain("https://github.com/o/r/releases/download/");
+  });
+
+  test("a bad version or sha256 is refused", () => {
+    expect(() => renderCask({ version: "v1", sha256: sha })).toThrow(/not a version/);
+    expect(() => renderCask({ version: "1.2.3", sha256: "abc" })).toThrow(/not a sha256/);
+  });
+
+  test("the sha256 is the DMG's own, and the DMG must be the version's", () => {
+    const dir = mkdtempSync(join(tmpdir(), "howdah-cask-"));
+    const dmg = join(dir, "HowdahBar-1.2.3.dmg");
+    writeFileSync(dmg, "not really a disk image");
+    const args = caskArgs(["--version", "1.2.3", "--dmg", dmg]);
+    expect(args.sha256).toBe(createHash("sha256").update("not really a disk image").digest("hex"));
+    expect(() => caskArgs(["--version", "1.2.4", "--dmg", dmg])).toThrow(/is not HowdahBar-1\.2\.4\.dmg/);
+    expect(() => caskArgs(["--dmg", dmg])).toThrow(/--version/);
   });
 });
 

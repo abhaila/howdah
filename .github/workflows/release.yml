@@ -2,12 +2,22 @@
 # from an empty directory, and — on a version tag — publish it three ways: a GitHub release, the
 # Homebrew tap, and the npm launcher that `bunx howdah` runs.
 #
-# Running it by hand (workflow_dispatch) builds and smokes but publishes nothing.
+# HOW-162: it also builds the Mac app (job `mac-app`): HowdahBar.app with that arm64 binary
+# inside it (the app starts the server through a LaunchAgent), in an unsigned DMG, and the
+# Homebrew cask `howdah-app` naming it. Both are uploaded as the `howdah-mac` artifact.
+#
+# Running it by hand (workflow_dispatch) builds and smokes but publishes nothing: the
+# artifacts are the proof.
 #
 # Two publish steps need a secret each and are SKIPPED without it, so the release itself never
 # fails for a missing one:
-#   HOMEBREW_TAP_TOKEN  push access to abhaila/homebrew-howdah (the formula lands in Formula/howdah.rb)
+#   HOMEBREW_TAP_TOKEN  push access to abhaila/homebrew-howdah (the formula lands in Formula/howdah.rb,
+#                       the cask in Casks/howdah-app.rb)
 #   NPM_TOKEN           publish rights to the `howdah` package
+# The Mac app's updates (Sparkle) are off unless configured, and the build succeeds either way:
+#   vars.SPARKLE_FEED_URL, vars.SPARKLE_PUBLIC_ED_KEY  (repo VARIABLES, public by nature) are
+#                       written into the app's Info.plist; without both the updater is off
+#   SPARKLE_PRIVATE_KEY (secret) signs appcast.xml with generate_appcast; without it, no appcast
 name: release
 
 on:
@@ -75,9 +85,83 @@ jobs:
           mkdir -p dist/linux && tar -xzf dist/howdah-linux-x64.tar.gz -C dist/linux
           HOWDAH_BINARY=dist/linux/howdah bun test install/binary.test.ts
 
+  mac-app:
+    # HOW-162. macOS 14+ arm64 only, like the cask says. Ad-hoc signed: Developer ID signing and
+    # notarisation wait for HOW-158.
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      SPARKLE_FEED_URL: ${{ vars.SPARKLE_FEED_URL }}
+      SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+      HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
+      # the same release as mac/Package.swift's exact pin, checked before it runs
+      SPARKLE_VERSION: 2.11.1
+      SPARKLE_SHA256: d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/download-artifact@v4
+        with:
+          name: howdah-dist
+          path: dist
+      - name: the macOS arm64 binary, as downloaded
+        run: |
+          (cd dist && shasum -a 256 -c checksums.txt)
+          mkdir -p dist/darwin && tar -xzf dist/howdah-darwin-arm64.tar.gz -C dist/darwin
+          echo "VERSION=$(bun -e 'console.log(require("./package.json").version)')" >> "$GITHUB_ENV"
+      - name: build HowdahBar.app with the binary inside
+        run: mac/build-app.sh --binary dist/darwin/howdah --version "$VERSION"
+      - name: build the DMG
+        run: mac/build-dmg.sh --out dist/mac
+      - name: smoke the DMG
+        run: |
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "dist/mac/HowdahBar-$VERSION.dmg"
+          app="$mnt/HowdahBar.app"
+          test -L "$mnt/Applications"
+          codesign --verify --deep --strict "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+          "$app/Contents/Resources/howdah" --version | tee /dev/stderr | grep -q "^howdah $VERSION "
+          test -d "$app/Contents/Frameworks/Sparkle.framework"
+          hdiutil detach "$mnt"
+      - name: render the cask
+        run: bun install/cask.ts --version "$VERSION" --dmg "dist/mac/HowdahBar-$VERSION.dmg" --repo "$GITHUB_REPOSITORY" > dist/mac/howdah-app.rb
+      - name: appcast (Sparkle)
+        if: env.HAS_SPARKLE_KEY == 'true'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          tools="$(mktemp -d)"
+          curl -sSL -o "$tools/sparkle.tar.xz" "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+          echo "$SPARKLE_SHA256  $tools/sparkle.tar.xz" | shasum -a 256 -c
+          tar -xJf "$tools/sparkle.tar.xz" -C "$tools"
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SPARKLE_PRIVATE_KEY" > "$key"
+          feed="$(mktemp -d)"
+          cp "dist/mac/HowdahBar-$VERSION.dmg" "$feed/"
+          "$tools/bin/generate_appcast" --ed-key-file "$key" \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/" "$feed"
+          cp "$feed/appcast.xml" dist/mac/appcast.xml
+      - name: appcast skipped
+        if: env.HAS_SPARKLE_KEY != 'true'
+        run: echo "SPARKLE_PRIVATE_KEY not set — appcast skipped"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: howdah-mac
+          if-no-files-found: error
+          path: |
+            dist/mac/*.dmg
+            dist/mac/howdah-app.rb
+            dist/mac/appcast.xml
+
   publish:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, smoke-linux]
+    needs: [build, smoke-linux, mac-app]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -90,22 +174,27 @@ jobs:
         with:
           name: howdah-dist
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: howdah-mac
+          path: dist/mac
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt dist/howdah.rb --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt dist/howdah.rb dist/mac/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
       - name: Homebrew tap
         if: env.HAS_TAP_TOKEN == 'true'
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/abhaila/homebrew-howdah.git" tap
-          mkdir -p tap/Formula
+          mkdir -p tap/Formula tap/Casks
           cp dist/howdah.rb tap/Formula/howdah.rb
+          cp dist/mac/howdah-app.rb tap/Casks/howdah-app.rb
           cd tap
           git config user.name "howdah release"
           git config user.email "release@howdah.invalid"
-          git add Formula/howdah.rb
+          git add Formula/howdah.rb Casks/howdah-app.rb
           git diff --cached --quiet || git commit -m "howdah ${GITHUB_REF_NAME#v}"
           git push
       - uses: actions/setup-node@v4

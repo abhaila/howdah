@@ -25,6 +25,7 @@ final class App: NSObject, NSApplicationDelegate {
     private var window: WindowController?
     private var dock: DockTileController?
     private let notchAsks = NotchAsksController()
+    private var updater: Updater?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let home = App.savedHome()
@@ -56,6 +57,12 @@ final class App: NSObject, NSApplicationDelegate {
         self.window = window
         self.dock = dock
         NSApp.mainMenu = makeMainMenu(settings: settings, target: self)
+
+        // HOW-162: updates, only in a build configured for them
+        if let updater = Updater.makeIfConfigured() {
+            controller.addUpdatesItem(updater.menuItem())
+            self.updater = updater
+        }
 
         // HOW-157: the notch variant of the panel, and what opens it for a new ask
         let notch = NotchPresentation(settings: settings)
@@ -128,6 +135,8 @@ final class App: NSObject, NSApplicationDelegate {
         client = next
         Task {
             await previous?.stop()
+            // HOW-162: start the server through its LaunchAgent first, when this app carries one
+            await Task.detached { _ = ServerAgent.ensure(home: home) }.value
             await next.start()
         }
     }
@@ -135,10 +144,27 @@ final class App: NSObject, NSApplicationDelegate {
     private func show(_ state: ClientState, from home: URL) {
         // a report from a client that has since been replaced is not drawn
         guard controller?.home == home else { return }
+        if case .connected(let base, _) = state, connectedBase != base { checkHarnesses(at: base, home: home) }
+        if case .connected(let base, _) = state { connectedBase = base } else { connectedBase = nil; controller?.showMissingCLI(nil) }
         controller?.show(state)
         panel?.update(state)
         window?.update(state)
         dock?.show(state)
+    }
+
+    /// HOW-162: once per connection, which core CLI the server cannot find. A read-only GET.
+    private var connectedBase: URL?
+
+    private func checkHarnesses(at base: URL, home: URL) {
+        Task {
+            let rows = try? decodeHarnesses(await URLSessionTransport().get(base.appendingPathComponent("api/harnesses")))
+            let sentence = rows.flatMap(missingCLISentence)
+            log("harnesses missing=\(sentence == nil ? "none" : sentence!)")
+            await MainActor.run {
+                guard self.controller?.home == home, self.connectedBase == base else { return }
+                self.controller?.showMissingCLI(sentence)
+            }
+        }
     }
 
     private func showSwarm(_ feed: SwarmFeed?, from home: URL) {
