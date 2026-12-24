@@ -88,6 +88,26 @@ export function lastPrState(events: readonly LoggedEvent[]): string | null {
 }
 
 /**
+ * HOW-161: when a merged run LANDED — the `ts` of the probe that first saw MERGED, i.e. the first
+ * of the last unbroken stretch of `pr.state === "MERGED"` writes (a run that re-polled MERGED is
+ * dated by its first sighting), else its `run-finished`. Null unless the run's ending is merged.
+ * Derived from the log, like the ending; the swarm's done lane dims a landed dot by its age.
+ */
+export function landedAt(events: readonly LoggedEvent[], ending: Ending | null): string | null {
+  if (ending !== "merged") return null;
+  let first: string | null = null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e?.type !== "node-finished") continue;
+    const state = e.writes?.["pr.state"];
+    if (typeof state !== "string") continue;
+    if (state !== "MERGED") break;
+    first = e.ts;
+  }
+  return first ?? events.findLast((e) => e.type === "run-finished")?.ts ?? null;
+}
+
+/**
  * How a run ended, or null while it is live. In order: an outcome of `failed` is `failed`
  * whatever the pull request says; a run that ended any other way with its PR MERGED is
  * `merged`, CLOSED is `closed`; otherwise success is `finished` and aborted is `aborted`. A run
@@ -120,7 +140,8 @@ export function swarmOf(events: readonly LoggedEvent[], status: RunStatus, outco
   return { stage: stageOf(step), ending };
 }
 
-export interface SwarmState { stage: Stage; status: RunStatus; ending: Ending | null }
+/** `landed_at` (HOW-161) is present only while the ending is merged */
+export interface SwarmState { stage: Stage; status: RunStatus; ending: Ending | null; landed_at?: string }
 export interface SwarmChange extends SwarmState { at: string }
 export interface ReplayRun {
   id: string;
@@ -144,7 +165,9 @@ export interface ReplayDeps {
 const stateAt = (events: LoggedEvent[], end: number): SwarmState => {
   const prefix = events.slice(0, end);
   const { status, outcome } = deriveStatus(prefix);
-  return { status, ...swarmOf(prefix, status, outcome) };
+  const swarm = swarmOf(prefix, status, outcome);
+  const landed = landedAt(prefix, swarm.ending);
+  return { status, ...swarm, ...(landed !== null ? { landed_at: landed } : {}) };
 };
 
 const same = (a: SwarmState | null, b: SwarmState): boolean =>

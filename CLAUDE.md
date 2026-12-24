@@ -1264,7 +1264,12 @@ summaries (HOW-146's `stage` and `ending`) into timestamped facts when the data 
 give equal frames; colours are token NAMES. `swarm/field.tsx` only paints: on a canvas, only
 while visible and only while the engine says something moves, resolving each token through a
 probe element (every token is a `light-dark()` pair, so the custom property is not a colour);
-what is READ — the stage names, the cluster's count — is DOM text. The dials are
+what is READ — the stage names, the cluster's count, "N landed today" — is DOM text. HOW-161:
+a run that MERGED in the last `landedHours` stays in done as a small still dot whose strength is
+a pure function of its age (`landedStrength`), dated by the server's `landed_at` (web/swarm.ts
+`landedAt`, the probe that first saw MERGED) against the wall clock the CALLER hands `advance`
+as `wallNow` (a replay's moment while one plays); landed dots never count toward `maxDots`, and
+only the newest `landedDots` are drawn. The dials are
 `web/public/motion/swarm.json`, numbers only, imported as the engine's defaults. THE PANEL
 ACKNOWLEDGES ONE THING: the ask whose card it has drawn, and only while SHOWN
 (`panel/shown.ts` `decidePanelAck`). Shown is the app's `window` CustomEvent `howdah:shown`

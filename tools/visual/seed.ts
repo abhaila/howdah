@@ -569,6 +569,17 @@ await run("implement-ticket-mhs2ev1d", {
   prUrl: "https://github.com/acme/acme-web/pull/830", pr: () => "MERGED",
 }, [9 * 24 * 60, 9 * 24 * 60 - 70], "finished, with evidence that FAILED to capture", "finished success");
 
+// HOW-161: two runs that merged in the last few hours, so the swarm's done lane has landed dots
+// and its "N landed today" count (every other merged run here is older than the 12-hour window)
+await run("implement-ticket-mhx1ld01", {
+  name: "HOW-445 Retry-After on 503s", inputs: { goal: "Send Retry-After on every 503 from the gateway", work: "HOW-445: clients back off blindly on a 503; the gateway knows how long the drain takes." },
+  prUrl: "https://github.com/acme/acme-api/pull/4201", pr: () => "MERGED",
+}, [3 * 60, 2 * 60 + 20], "merged today (a landed dot in the swarm's done lane)", "finished success");
+await run("implement-ticket-mhx1ld02", {
+  name: "HOW-447 Trim the audit log export", inputs: { goal: "Drop the debug columns from the audit log CSV export", work: "HOW-447: the export carries three internal columns customers should not see." },
+  prUrl: "https://github.com/acme/acme-api/pull/4203", pr: () => "MERGED",
+}, [70, 25], "merged today (a landed dot in the swarm's done lane)", "finished success");
+
 // O2. mid-turn asks that are not questions: a permission, and an MCP server asking to be connected ---------
 {
   const id = "quick-task-mhv6pm3x";

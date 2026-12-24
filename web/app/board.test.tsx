@@ -29,7 +29,7 @@ const iso = (agoMs: number) => new Date(NOW - agoMs).toISOString();
 function row(over: Partial<RunBoardRow> & Pick<RunBoardRow, "id" | "status">): RunBoardRow {
   return {
     graph: "implement-ticket", name: null, parent: null, feature: null, goal: over.id, started_at: iso(3_600_000), last_event_at: iso(1000),
-    waiting_since: null, needs_input_reason: null, failure: null, paused: false, outcome: null, stage: "build", ending: null,
+    waiting_since: null, needs_input_reason: null, failure: null, paused: false, outcome: null, stage: "build", ending: null, landed_at: null,
     current: null, last_activity_at: null, cost_usd: 0, cost_partial: false, commits: null, pr: null, park: null,
     ...over,
   };

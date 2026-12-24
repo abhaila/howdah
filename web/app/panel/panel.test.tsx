@@ -48,7 +48,7 @@ const focusTab = (focused: boolean) => { document.hasFocus = () => focused; };
 const summary = (id: string, over: Partial<RunSummary> = {}): RunSummary => ({
   id, graph: "implement-ticket", name: null, parent: null, feature: null, goal: "g", status: "running",
   started_at: "2026-12-14T00:00:00.000Z", last_event_at: "2026-12-14T00:00:00.000Z", waiting_since: null,
-  needs_input_reason: null, failure: null, paused: false, outcome: null, stage: "build", ending: null, ...over,
+  needs_input_reason: null, failure: null, paused: false, outcome: null, stage: "build", ending: null, landed_at: null, ...over,
 });
 
 /** a run parked where a reply would be refused: the card offers "Retry this step" */

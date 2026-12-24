@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { GRAPHS } from "../graphs/index";
 import type { LoggedEvent } from "../log/events";
 import { deriveStatus, deriveSummary } from "./derive";
-import { endingOf, lastPrState, parseReplayWindow, replayFold, stageOf, STAGES, STEP_STAGE, swarmOf, type ReplayDeps } from "./swarm";
+import { endingOf, landedAt, lastPrState, parseReplayWindow, replayFold, stageOf, STAGES, STEP_STAGE, swarmOf, type ReplayDeps } from "./swarm";
 
 const T0 = Date.parse("2026-12-14T00:00:00.000Z");
 const at = (min: number) => new Date(T0 + min * 60_000);
@@ -131,6 +131,35 @@ describe("swarmOf", () => {
   });
 });
 
+describe("landedAt (HOW-161)", () => {
+  const ending = (events: LoggedEvent[]) => swarm(events).ending;
+  test("a merged run landed when the probe first saw MERGED", () => {
+    const events = log(start, ...probe("REVIEW_WAIT"), ...probe("MERGED", 2), started("cleanup_merged"), end("success"));
+    expect(landedAt(events, ending(events))).toBe(events[4]!.ts);
+  });
+  test("re-polled MERGED: the first of the last unbroken stretch wins", () => {
+    const events = log(start, ...probe("MERGED"), ...probe("MERGED", 2), ...probe("MERGED", 3), end("success"));
+    expect(landedAt(events, ending(events))).toBe(events[2]!.ts);
+  });
+  test("one probe is its own date; a merged ending with no MERGED write is dated by run-finished", () => {
+    const events = log(start, ...probe("MERGED"), end("success"));
+    expect(landedAt(events, "merged")).toBe(events[2]!.ts);
+    const bare = log(start, end("success"));
+    expect(landedAt(bare, "merged")).toBe(bare[1]!.ts);
+  });
+  test("null unless the ending is merged: an open, a closed and a live run", () => {
+    const open = log(start, ...probe("OPEN"), end("success"));
+    const closed = log(start, ...probe("CLOSED"), end("aborted"));
+    const live = log(start, ...probe("MERGED"));
+    for (const events of [open, closed, live]) expect(landedAt(events, ending(events))).toBeNull();
+  });
+  test("deriveSummary carries it", () => {
+    const events = log(start, ...probe("MERGED"), end("success"));
+    expect(deriveSummary("r", events).landed_at).toBe(events[2]!.ts);
+    expect(deriveSummary("r", log(start, started("delivery.publish"))).landed_at).toBeNull();
+  });
+});
+
 /** fake deps over in-memory logs, counting every read */
 function fakeDeps(logs: Record<string, { mtime: Date | null; events: LoggedEvent[] }>) {
   const calls = { mtimeMs: [] as string[], firstTs: [] as string[], events: [] as string[] };
@@ -174,7 +203,7 @@ describe("replayFold", () => {
         { at: at(5).toISOString(), stage: "build", status: "failed-recoverable", ending: "failed" },
         { at: at(6).toISOString(), stage: "build", status: "running", ending: null },
         { at: at(8).toISOString(), stage: "publish", status: "running", ending: null },
-        { at: at(12).toISOString(), stage: "done", status: "done", ending: "merged" },
+        { at: at(12).toISOString(), stage: "done", status: "done", ending: "merged", landed_at: at(11).toISOString() },
       ],
     }]);
   });

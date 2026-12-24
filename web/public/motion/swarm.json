@@ -15,5 +15,9 @@
   "particlesPerLane": 44,
   "trailLength": 0.05,
   "clusterScale": 1.25,
-  "replaySpeed": 600
+  "replaySpeed": 600,
+  "landedHours": 12,
+  "landedFaint": 0.25,
+  "landedDots": 6,
+  "landedScale": 0.7
 }
