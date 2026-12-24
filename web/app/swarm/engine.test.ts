@@ -336,3 +336,37 @@ describe("a lane glides: a move interrupted by the next change keeps its speed",
     expect(dot(s2, mid + D.laneSpringMs, "a").x).toBeCloseTo(0.5, 5);
   });
 });
+
+describe("HOW-161: the done lane keeps the runs that landed today", () => {
+  // the wall time `now = 0` stands for; the merge time comes from the run summary
+  const WALL = Date.parse("2026-12-24T12:00:00Z");
+  const hoursAgo = (h: number) => new Date(WALL - h * 3_600_000).toISOString();
+  const opts = { ...MOTION, wallNow: WALL } as unknown as typeof MOTION;
+  const landed = (id: string, h: number) => ({ ...run(id, "done", "done", "merged"), landed_at: hoursAgo(h) }) as SwarmRun;
+
+  test("a run that merged an hour ago, already merged on the first fold, is a still dot in done with no burst", () => {
+    const s = advance(null, [landed("m", 1), run("a")], 0, D, opts);
+    for (const t of [0, D.laneSpringMs, D.laneSpringMs + D.burstMs, 60_000]) {
+      const f = frame(s, t, D, opts);
+      expect(f.bursts).toHaveLength(0);
+      const m = f.dots.find((d) => d.id === "m");
+      expect(m).toBeDefined();
+      expect(m).toMatchObject({ speed: 0, particles: [], breathing: false });
+      expect(m!.x).toBeCloseTo(0.9, 5);
+    }
+  });
+
+  test("a live merge glides into done and bursts, then stays instead of vanishing", () => {
+    const s0 = advance(null, [run("a"), run("m", "running", "publish")], 0, D, opts);
+    const s1 = advance(s0, [run("a"), landed("m", 0)], 1000, D, opts);
+    expect(frame(s1, 1000 + D.laneSpringMs + D.burstMs / 2, D, opts).bursts).toHaveLength(1);
+    const later = frame(s1, 10_000, D, opts);
+    expect(later.bursts).toHaveLength(0);
+    expect(later.dots.map((d) => d.id)).toContain("m");
+  });
+
+  test("a run that merged more than 12 hours ago is gone", () => {
+    const s = advance(null, [landed("old", 13), run("a")], 0, D, opts);
+    expect(frame(s, 0, D, opts).dots.map((d) => d.id)).toEqual(["a"]);
+  });
+});
